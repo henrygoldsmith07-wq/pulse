@@ -6,3 +6,6 @@ export * from "./contradictions.js";
 export * from "./counterfactuals.js";
 export * from "./candidates.js";
 export { discoverRelationships, type DiscoveryOptions, type DiscoveryReport } from "./engine.js";
+export * from "./rigour.js";
+export * from "./families.js";
+export * from "./associations.js";

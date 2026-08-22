@@ -22,6 +22,8 @@ import { dailySeries, type DailySeries } from "../metrics/compute.js";
 import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
 import { solveLeastSquares } from "../statistics/correlation.js";
 import { mean, median, stdDev } from "../statistics/descriptive.js";
+import { intervalCoverage, predictionIntervals } from "./evaluation.js";
+import type { CoverageReport, PredictionIntervalSet } from "./evaluation.js";
 
 export interface FeatureRow {
   date: string;
@@ -49,12 +51,24 @@ export interface PredictionModel {
     persistence: ValidationScore;
     /** Predict the trailing median. */
     rollingMedian: ValidationScore;
+    /**
+     * Predict the same weekday one week earlier. Optional so previously
+     * persisted models (and any consumer constructing this shape) stay valid.
+     */
+    seasonalNaive?: ValidationScore;
   };
-  /** True only when the model clearly beats both baselines on enough data. */
+  /** True only when the model clearly beats all three baselines on enough data. */
   publishable: boolean;
   /** Why it is or is not publishable, in the user's language. */
   verdict: string;
   limitations: string[];
+  /** Training-feature means, retained to explain individual forecasts. Optional. */
+  trainMeans?: number[];
+  trainStds?: number[];
+  /** Empirical residual intervals from the walk-forward run. Optional. */
+  intervals?: PredictionIntervalSet;
+  /** How often walk-forward observations fell inside those intervals. Optional. */
+  coverage?: CoverageReport;
 }
 
 export interface PredictionOptions {
@@ -145,6 +159,9 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
   const actuals: number[] = [];
   const persistencePredictions: number[] = [];
   const medianPredictions: number[] = [];
+  const seasonalPredictions: number[] = [];
+  const seasonalActuals: number[] = [];
+  const targetByDate = new Map(rows.map((row) => [row.date, row.target]));
 
   for (let split = minTrain; split < rows.length; split += 1) {
     const train = rows.slice(0, split);
@@ -162,13 +179,24 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
     // previous_value and trailing_median are features 0 and 1 by construction.
     persistencePredictions.push(test.features[0]!);
     medianPredictions.push(test.features[1]!);
+    // Seasonal-naive is scored only when last week's same weekday exists;
+    // its n can therefore fall short of the other scores by design.
+    const lagWeekValue = targetByDate.get(addDays(test.date, -7));
+    if (lagWeekValue !== undefined) {
+      seasonalPredictions.push(lagWeekValue);
+      seasonalActuals.push(test.target);
+    }
   }
 
   const validation = score(predictions, actuals);
   const persistence = score(persistencePredictions, actuals);
   const rollingMedian = score(medianPredictions, actuals);
+  const seasonalNaive = score(seasonalPredictions, seasonalActuals);
 
-  const bestBaseline = Math.min(persistence.mae, rollingMedian.mae);
+  // Beating the best baseline implies beating all three; a NaN seasonal-naive
+  // (no complete weeks) simply drops out of the comparison.
+  const baselineMaes = [persistence.mae, rollingMedian.mae, seasonalNaive.mae].filter(Number.isFinite);
+  const bestBaseline = Math.min(...baselineMaes);
   const improvement = bestBaseline > 0 ? (bestBaseline - validation.mae) / bestBaseline : 0;
 
   const publishable = validation.n >= 25 && validation.r2 > 0 && improvement >= minImprovement;
@@ -176,7 +204,7 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
   if (validation.r2 <= 0) limitations.push("The model explains none of the out-of-sample variance.");
   if (improvement < minImprovement) {
     limitations.push(
-      `It beats simply predicting your recent typical value by ${(improvement * 100).toFixed(1)}%, which is below the ${(minImprovement * 100).toFixed(0)}% bar for showing a prediction at all.`,
+      `It beats the strongest of the three simple baselines by ${(improvement * 100).toFixed(1)}%, which is below the ${(minImprovement * 100).toFixed(0)}% bar for showing a prediction at all.`,
     );
   }
   limitations.push("Predictions describe patterns in your past behaviour and will degrade whenever your routine changes.");
@@ -186,18 +214,38 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
   const fullDesign = rows.map((row) => [1, ...row.features]);
   const coefficients = solveRidge(fullDesign, rows.map((row) => row.target), ridge);
 
+  // Feature statistics retained so per-forecast contributions (see
+  // evaluation.ts contributionsFor) can standardise against training scales.
+  const trainMeans = featureNames.map((_, j) => mean(rows.map((row) => row.features[j] ?? NaN)));
+  const trainStds = featureNames.map((_, j) => stdDev(rows.map((row) => row.features[j] ?? NaN)));
+
+  // Intervals and coverage come straight from the retained walk-forward
+  // residuals — in-sample residuals would flatter every band.
+  let intervals: PredictionIntervalSet | undefined;
+  let coverage: CoverageReport | undefined;
+  if (predictions.length >= 20) {
+    intervals = predictionIntervals(predictions.map((value, i) => value - actuals[i]!));
+    coverage = intervalCoverage(
+      predictions.map((value, i) => ({ predicted: value, observed: actuals[i]! })),
+      (predicted, level) => intervals!.bounds(predicted, level),
+    );
+  }
+
   return {
     targetMetricId: options.targetMetricId,
     featureNames,
     coefficients,
     trainedOn: rows.length,
     validation,
-    baselines: { persistence, rollingMedian },
+    baselines: { persistence, rollingMedian, seasonalNaive },
     publishable,
     verdict: publishable
-      ? `Validated on ${validation.n} out-of-sample days, beating the best simple baseline by ${(improvement * 100).toFixed(1)}% on average error.`
+      ? `Validated on ${validation.n} out-of-sample days, beating all three simple baselines by ${(improvement * 100).toFixed(1)}% on average error.`
       : `Not shown: this model does not predict your ${options.targetMetricId} better than a simple rule of thumb.`,
     limitations,
+    trainMeans,
+    trainStds,
+    ...(intervals && coverage ? { intervals, coverage } : {}),
   };
 }
 
@@ -214,7 +262,7 @@ function unpublishable(
     coefficients: [],
     trainedOn: 0,
     validation: empty,
-    baselines: { persistence: empty, rollingMedian: empty },
+    baselines: { persistence: empty, rollingMedian: empty, seasonalNaive: empty },
     publishable: false,
     verdict,
     limitations,
