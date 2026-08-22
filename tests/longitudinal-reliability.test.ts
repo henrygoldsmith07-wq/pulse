@@ -17,6 +17,7 @@ import { reconcileEvents } from "../src/connectors/reconcile.js";
 import { buildDiscoveryInbox } from "../src/discovery/inbox.js";
 import { benjaminiHochberg } from "../src/statistics/multiple.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
+import { createSyntheticPulse } from "../src/synthetic/harness.js";
 import type { Finding } from "../src/discovery/finding.js";
 import type { PulseEvent } from "../src/events/schema.js";
 
@@ -434,5 +435,180 @@ describe("internal evidence metrics", () => {
     expect(metrics.experiments.completionRate).toBeDefined();
     expect(metrics.connectors.uptime).toBeDefined();
     expect(metrics.note).toMatch(/not proof of health improvement/);
+  });
+});
+
+describe("observational purity of monitoring reads", () => {
+  async function seededPulse(): Promise<ReturnType<typeof setupPulse>> {
+    return setupPulse();
+  }
+
+  async function setupPulse() {
+    // A realistic synthetic user is the smallest seed that reliably publishes
+    // findings — the tiny hand-rolled patterns above exercise gates, not
+    // discoveries. The harness pins its own clock just after the data.
+    const harness = await createSyntheticPulse({ days: 180, seed: "observational-purity" });
+    harness.pulse.discover();
+    return harness;
+  }
+
+  function snapshot(p: Pulse) {
+    return {
+      findings: p.findings().length,
+      scans: p.insightHistory.size(),
+      rejected: p.export().rejected.length,
+      hypotheses: p.hypotheses.size(),
+      contradictions: p.contradictions.size(),
+      libraryEntries: p.causalLibrary.snapshot().entries.length,
+      valueRevision: p.value.revision,
+      events: p.store.size,
+    };
+  }
+
+  it("evidenceMetrics() never rescans or mutates any ledger", async () => {
+    const { pulse } = await seededPulse();
+    expect(pulse.findings().length).toBeGreaterThan(0);
+    // The first monitoring read may initialise the recommendation funnel
+    // ledger (a deliberate post-#249 behaviour), so the stability contract is
+    // anchored after that warm-up: every subsequent read is a pure read.
+    const first = pulse.evidenceMetrics();
+
+    // Metrics are still real: family size comes from the cached last scan.
+    expect(first.discoveries.familySize).toBeGreaterThan(0);
+
+    const before = snapshot(pulse);
+    const second = pulse.evidenceMetrics();
+    const third = pulse.evidenceMetrics();
+    expect(third.discoveries.familySize).toBe(second.discoveries.familySize);
+    expect(snapshot(pulse)).toEqual(before);
+  });
+
+  it("evidenceMetrics() works before any scan without creating one", () => {
+    const pulse = new Pulse({ timezone: "UTC" });
+    const metrics = pulse.evidenceMetrics();
+    expect(metrics.discoveries.total).toBe(0);
+    expect(pulse.insightHistory.size()).toBe(0);
+    expect(pulse.findings().length).toBe(0);
+  });
+
+  it("repeated discoveryInbox() and explainRecommendation() reads never write the value ledger", async () => {
+    const { pulse } = await seededPulse();
+    const recs = pulse.recommendations(); // recording call — by design
+    pulse.discoveryInbox(); // warm-up: funnel entries may be registered here
+    if (recs.length) {
+      const expl = pulse.explainRecommendation(recs[0]!.id);
+      expect(expl).not.toBeNull();
+    }
+    const revision = pulse.value.revision;
+    const before = snapshot(pulse);
+
+    pulse.discoveryInbox();
+    if (recs.length) pulse.explainRecommendation(recs[0]!.id);
+
+    // A repeat observation must not advance the funnel, bump the revision,
+    // or touch any other ledger.
+    expect(pulse.value.revision).toBe(revision);
+    expect(snapshot(pulse)).toEqual(before);
+  });
+
+  it("explainFinding() does not mutate ledgers", async () => {
+    const { pulse } = await seededPulse();
+    const before = snapshot(pulse);
+    for (const finding of pulse.findings()) pulse.explainFinding(finding.id);
+    expect(snapshot(pulse)).toEqual(before);
+  });
+});
+
+describe("historical replay isolation", () => {
+  it("quality({ through }) judges only pre-cutoff data and ignores future sources", async () => {
+    const pulse = new Pulse({ timezone: "UTC", now: () => Date.parse("2025-07-15T12:00:00Z") });
+    const past = Array.from({ length: 10 }, (_, i) => {
+      const date = addDays("2025-06-01", i);
+      return mkEvent({ occurredAt: `${date}T10:00:00.000Z`, localDate: date, metrics: { accuracy: 0.8 } });
+    });
+    // A source that only exists in the future relative to the cutoff.
+    const futureSource = mkEvent({
+      occurredAt: "2025-07-20T10:00:00.000Z",
+      localDate: "2025-07-20",
+      source: "garmin",
+      metrics: { steps: 9000 },
+      attributes: {},
+    });
+    futureSource.source = "garmin";
+    await pulse.store.put([...past, futureSource]);
+
+    const asOf = pulse.quality({ through: "2025-06-20" });
+    const current = pulse.quality();
+
+    // The future source is invisible to the replay.
+    expect(asOf.some((q) => q.source === "garmin")).toBe(false);
+    expect(current.some((q) => q.source === "garmin")).toBe(true);
+
+    // Freshness is judged against the cutoff, not the current clock:
+    // as-of June 20 the June data is 10 days stale (warning), while today
+    // it is 35 days stale (critical cap).
+    const reviseAsOf = asOf.find((q) => q.source === "revise")!;
+    const reviseNow = current.find((q) => q.source === "revise")!;
+    expect(reviseNow.score).toBeLessThanOrEqual(0.44);
+    expect(reviseAsOf.score).toBeGreaterThan(reviseNow.score);
+  });
+
+  it("discover({ through }) grades with as-of quality — no future leakage into confidence", async () => {
+    const pulse = new Pulse({ timezone: "UTC", now: () => Date.parse("2025-08-15T12:00:00Z") });
+    // Scan window fully inside the past.
+    const evs = Array.from({ length: 24 }, (_, i) => {
+      const date = addDays("2025-06-01", i);
+      return mkEvent({ occurredAt: `${date}T10:00:00.000Z`, localDate: date, metrics: { accuracy: i % 2 === 0 ? 0.9 : 0.6 }, attributes: { method: i % 3 === 0 ? "a" : "b" } });
+    });
+    // Future junk from the same source would poison current quality
+    // (out-of-range values drag validity down) but must not touch the replay.
+    const poison = Array.from({ length: 40 }, (_, i) => {
+      const date = addDays("2025-08-01", i % 5);
+      return mkEvent({ occurredAt: `${date}T1${i % 9}:00:00.000Z`, localDate: date, metrics: { accuracy: 42 } });
+    });
+    await pulse.store.put([...evs, ...poison]);
+
+    const report = pulse.discover({ through: "2025-06-25" });
+    for (const finding of report.findings) {
+      // No finding may carry a data-quality limitation caused by future data.
+      expect(finding.confidence.limitations.some((l) => l.includes("data quality"))).toBe(false);
+      // And every cited window lies within the cutoff.
+      for (const evidence of finding.evidence) {
+        if (evidence.dateRange) expect(evidence.dateRange.to <= "2025-06-25").toBe(true);
+      }
+    }
+    // The replay left current-quality inputs untouched.
+    expect(pulse.quality().some((q) => q.source === "revise")).toBe(true);
+  });
+
+  it("connectorDashboard({ asOf }) snapshots health at the cutoff", async () => {
+    const pulse = new Pulse({ timezone: "UTC", now: () => Date.parse("2025-07-15T12:00:00Z") });
+    const conn = defineReaderConnector<{ id: string }>({
+      id: "garmin", name: "Garmin", version: "1.0.0", category: "wellbeing", description: "x",
+      cadence: "daily",
+      scopes: [{ id: "activity", description: "x", readsContent: false }],
+      emits: [{ type: "health.activity", category: "exercise", description: "x", metrics: [{ key: "steps", unit: "count", description: "x" }] }],
+      reader: createArrayReader([{ id: "1" }], () => "2025-06-19T10:00:00Z"),
+      map: () => [{ source: "garmin", type: "health.activity", category: "exercise", occurredAt: "2025-06-19T10:00:00.000Z", metrics: { steps: 5000 } }],
+      timestampOf: () => "2025-06-19T10:00:00Z",
+    });
+    pulse.registerConnector(conn);
+    pulse.connect("garmin");
+    // The sync itself happens "today" relative to the fixed clock.
+    await pulse.sync("garmin", { timezone: "UTC", now: () => Date.parse("2025-07-15T12:00:00Z") });
+
+    const live = pulse.connectorDashboard();
+    const liveCard = live.cards.find((c) => String(c.source) === "garmin")!;
+    expect(liveCard.lastAttemptedSync).not.toBeNull();
+    // 26 days since the last event on a daily-cadence source → silent.
+    expect(liveCard.freshness).toBe("silent");
+
+    const snapshot = pulse.connectorDashboard({ asOf: "2025-06-20" });
+    const snapCard = snapshot.cards.find((c) => String(c.source) === "garmin")!;
+    // The July sync report is from the future relative to the snapshot.
+    expect(snapCard.lastAttemptedSync).toBeNull();
+    // As of June 20 the June 19 event was only ~1 day old → not silent.
+    expect(snapCard.freshness).not.toBe("silent");
+    expect(snapshot.generatedAt <= new Date(Date.parse("2025-07-15T12:00:00Z")).toISOString()).toBe(true);
   });
 });

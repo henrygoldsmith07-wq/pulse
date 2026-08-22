@@ -37,6 +37,8 @@ import { daysBetween } from "../events/time.js";
 import { evaluateCandidate, generateCandidates, type Candidate, type CandidateContext, type EvaluatedCandidate } from "./candidates.js";
 import { compareFindings, validateFinding, type Confounder, type Finding, type NextAction } from "./finding.js";
 import { counterfactualForComparison, counterfactualForCorrelation } from "./counterfactuals.js";
+import { assignFamily } from "./families.js";
+import { negativeOutcomeCheck } from "./rigour.js";
 
 export interface DiscoveryOptions {
   registry: MetricRegistry;
@@ -48,6 +50,13 @@ export interface DiscoveryOptions {
   exposureWindowsHours?: readonly number[];
   maxLagDays?: number;
   splitAttributes?: readonly string[];
+  /**
+   * Negative-control outcome metrics: outcomes the exposure should NOT move.
+   * When set, every published finding whose exposure also tracks a control
+   * carries an explicit suspicion limitation — the cheapest honest test of
+   * "is this discovery or just this person's everything-moves-together week".
+   */
+  negativeControlMetricIds?: readonly string[];
   /** Deterministic clock. */
   now?: () => number;
   /** Cap on findings returned. */
@@ -112,7 +121,10 @@ export function discoverRelationships(
   // scan — are reported to the user.
   const byOutcome = new Map<string, EvaluatedCandidate[]>();
   for (const result of evaluated) {
-    const key = result.candidate.outcomeMetricId;
+    // Families are derived, not assumed: metrics sharing a derivation signal
+    // or an editorial family tag correct together, and the fallback key is
+    // exactly the per-outcome grouping this scan has always used.
+    const key = assignFamily(result.candidate, options.registry);
     const bucket = byOutcome.get(key);
     if (bucket) bucket.push(result);
     else byOutcome.set(key, [result]);
@@ -149,6 +161,19 @@ export function discoverRelationships(
       if (problems.length) {
         rejected.push({ candidate: result.candidate, reason: `Failed evidence checks: ${problems.join("; ")}` });
         continue;
+      }
+      if (options.negativeControlMetricIds?.length && result.candidate.exposureMetricId) {
+        const control = negativeOutcomeCheck(
+          events,
+          options.registry,
+          result.candidate.exposureMetricId,
+          options.negativeControlMetricIds,
+        );
+        if (control.suspicious) {
+          finding.confidence.limitations.push(
+            `Negative-control check: ${result.candidate.exposureMetricId} also tracks a control outcome it should not move — treat the direction as suspect`,
+          );
+        }
       }
       findings.push(finding);
     }

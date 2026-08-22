@@ -12,7 +12,7 @@
 
 import type { PulseEvent, SourceId } from "./events/schema.js";
 import { MemoryEventStore, type PersistenceAdapter } from "./events/store.js";
-import { addDays, localDate } from "./events/time.js";
+import { addDays, localDate, toInstant } from "./events/time.js";
 import { SyncEngine, type SyncOptions, type SyncReport } from "./connectors/sync.js";
 import type { Connector } from "./connectors/types.js";
 import { buildConnectorDashboard, type ConnectorDashboard } from "./connectors/dashboard.js";
@@ -37,10 +37,21 @@ import type { Finding } from "./discovery/finding.js";
 import { HypothesisTracker, type Hypothesis } from "./hypotheses/tracker.js";
 import {
   designExperiment,
+  extendedAssignments,
   replicateDesign,
   type DesignOptions,
   type ExperimentDesign,
 } from "./experiments/design.js";
+import {
+  DeviationLedger,
+  VersionLedger,
+  assertUnchanged,
+  deviationReport,
+  lockDesign,
+  type DesignLock,
+  type DeviationEntry,
+} from "./experiments/governance.js";
+import { metaAnalyse, type MetaAnalysis, type MetaRun } from "./experiments/meta.js";
 import {
   instantiateExperimentTemplate,
   listExperimentTemplates,
@@ -93,6 +104,12 @@ export interface PulseOptions {
   recommendationAdapter?: RecommendationValueAdapter;
   /** Persists finding corrections, dismissals and muted topics. */
   feedbackAdapter?: FeedbackAdapter;
+  /**
+   * Negative-control outcome metrics: outcomes no exposure should move.
+   * When set, every discovery whose exposure also tracks a control carries
+   * an explicit suspicion limitation in its confidence grade.
+   */
+  negativeControlMetricIds?: readonly string[];
   registry?: MetricRegistry;
   now?: () => number;
   /** Expected weekly cadence per source, used by the quality scorer. */
@@ -103,6 +120,8 @@ export class Pulse {
   readonly store: MemoryEventStore;
   readonly consent: ConsentRegistry;
   readonly registry: MetricRegistry;
+  /** Outcomes no exposure should move; drives the discovery negative-control limitation. */
+  readonly negativeControlMetricIds: readonly string[];
   readonly feedback: FeedbackStore;
   readonly hypotheses: HypothesisTracker;
   readonly replication: ReplicationLedger;
@@ -122,6 +141,14 @@ export class Pulse {
   private readonly expectedCadence: Record<string, number>;
   private readonly authoredClaims = new Map<string, ClaimNode>();
   private cachedFindings: Finding[] = [];
+  /** The last full discovery report, kept so monitoring reads never re-scan. */
+  private lastDiscoveryReport: DiscoveryReport | null = null;
+  /** Pre-registration locks: the fingerprint frozen when each design was registered. */
+  private readonly designLocks = new Map<string, DesignLock>();
+  /** Versioned protocols: every stored revision of each experiment design. */
+  private readonly designVersions = new Map<string, VersionLedger>();
+  /** Protocol deviations recorded against live runs. */
+  private readonly deviations = new DeviationLedger();
   /** Questions the last scan asked and declined to publish — the searchable rejection trail. */
   private lastRejected: RejectedClaim[] = [];
   private historyPersistQueue: Promise<void> = Promise.resolve();
@@ -135,6 +162,7 @@ export class Pulse {
     this.store = new MemoryEventStore(options.adapter);
     this.consent = new ConsentRegistry(this.now);
     this.registry = options.registry ?? createDefaultRegistry();
+  this.negativeControlMetricIds = [...(options.negativeControlMetricIds ?? [])];
     this.feedback = new FeedbackStore(this.now, options.feedbackAdapter ?? undefined);
     this.hypotheses = new HypothesisTracker(this.now);
     this.replication = new ReplicationLedger(this.now);
@@ -217,14 +245,22 @@ export class Pulse {
 
   // --- VALIDATE ---------------------------------------------------------
 
-  quality(): SourceQuality[] {
+  /**
+   * Source quality. With `through`, quality is judged only on the data that
+   * existed at the historical cutoff — freshness is measured against the
+   * replay moment, and sync telemetry from after the cutoff is ignored —
+   * so a historical scan can never be graded by the future.
+   */
+  quality(options: { through?: string } = {}): SourceQuality[] {
+    const through = options.through;
     const context: QualityContext = {
-      nowMs: this.now(),
+      nowMs: through ? this.cutoffInstant(through) : this.now(),
       timezone: this.timezone,
       definitions: this.registry.list(),
     };
     const perSource = new Map<SourceId, Partial<QualityContext>>();
     for (const [source, report] of this.syncReports) {
+      if (through && !this.atOrBeforeCutoff(report.finishedAt, through)) continue;
       perSource.set(source, {
         syncReport: report,
         ...(this.expectedCadence[String(source)] !== undefined
@@ -232,24 +268,71 @@ export class Pulse {
           : {}),
       });
     }
-    return scoreAll(this.store.all(), context, perSource);
+    const events = through
+      ? this.store.all().filter((event) => this.beforeCutoff(event.occurredAt, through))
+      : this.store.all();
+    return scoreAll(events, context, perSource);
+  }
+
+  /**
+   * The instant a `through` cut-off refers to. A bare date means "everything
+   * strictly before that local day starts", matching discovery's string
+   * filter; a full timestamp is its own instant.
+   */
+  private cutoffInstant(through: string): number {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(through)) return Date.parse(`${through}T00:00:00.000Z`);
+    const ms = Date.parse(through);
+    return Number.isFinite(ms) ? ms : this.now();
+  }
+
+  /** Strictly before the cutoff (bare-date cutoffs exclude their whole day). */
+  private beforeCutoff(iso: string, through: string): boolean {
+    return toInstant(iso) < this.cutoffInstant(through);
+  }
+
+  /** At or before the cutoff — used for metadata such as sync-report times. */
+  private atOrBeforeCutoff(iso: string, through: string): boolean {
+    return toInstant(iso) <= this.cutoffInstant(through);
   }
 
   /**
    * Returns connector state in the same shape as the health dashboard.
    * Keeping this on the facade means the UI cannot accidentally calculate
    * freshness from a different clock or a different event set.
+   *
+   * With `asOf`, returns a point-in-time snapshot: only events and sync
+   * reports that existed at the cutoff are visible, and freshness is judged
+   * against the cutoff rather than the current clock.
    */
-  connectorDashboard(options: { windowDays?: number } = {}): ConnectorDashboard {
-    return buildConnectorDashboard(this.listConnectors(), this.store.all(), {
-      timezone: this.timezone,
-      now: this.now,
-      ...(options.windowDays !== undefined ? { windowDays: options.windowDays } : {}),
-      syncReports: [...this.syncReports.values()],
-      connectedSources: this.listConnectors()
-        .filter((connector) => this.consent.isGranted(connector.id))
-        .map((connector) => connector.id),
-    });
+  connectorDashboard(options: { windowDays?: number; asOf?: string } = {}): ConnectorDashboard {
+    const asOf = options.asOf;
+    if (!asOf) {
+      return buildConnectorDashboard(this.listConnectors(), this.store.all(), {
+        timezone: this.timezone,
+        now: this.now,
+        ...(options.windowDays !== undefined ? { windowDays: options.windowDays } : {}),
+        syncReports: [...this.syncReports.values()],
+        connectedSources: this.listConnectors()
+          .filter((connector) => this.consent.isGranted(connector.id))
+          .map((connector) => connector.id),
+      });
+    }
+    const cutoffMs = Math.min(this.cutoffInstant(asOf), this.now());
+    return buildConnectorDashboard(
+      this.listConnectors(),
+      this.store.all().filter((event) => this.beforeCutoff(event.occurredAt, asOf)),
+      {
+        timezone: this.timezone,
+        now: () => cutoffMs,
+        ...(options.windowDays !== undefined ? { windowDays: options.windowDays } : {}),
+        syncReports: [...this.syncReports.values()].filter((report) =>
+          this.atOrBeforeCutoff(report.finishedAt, asOf),
+        ),
+        connectedSources: this.listConnectors()
+          .filter((connector) => this.consent.isGranted(connector.id))
+          .map((connector) => connector.id),
+      },
+    );
   }
 
   // --- ANALYSE / DISCOVER -----------------------------------------------
@@ -266,12 +349,17 @@ export class Pulse {
     // given only the data available up to that moment?
     const through = options.through;
     const scanEvents = through ? events.filter((event) => event.occurredAt <= through) : events;
+    // A historical scan is graded by the data that existed at the cutoff —
+    // quality computed from the full current dataset would leak the future
+    // into the replay's confidence grades.
+    const qualities = through ? this.quality({ through }) : this.quality();
     const report = discoverRelationships(scanEvents, {
       registry: this.registry,
-      qualities: this.quality(),
+      qualities,
       now: this.now,
       ...(options.limit !== undefined ? { limit: options.limit } : {}),
       ...(options.fdrLevel !== undefined ? { fdrLevel: options.fdrLevel } : {}),
+      ...(this.negativeControlMetricIds.length ? { negativeControlMetricIds: this.negativeControlMetricIds } : {}),
     });
     report.findings = this.replication.annotate(report.findings);
     // Contradictions override replication status: a claim seen pointing both
@@ -317,6 +405,9 @@ export class Pulse {
       },
     });
     this.persistInsightHistory();
+    // Cached for monitoring reads: evidenceMetrics() and friends must be able
+    // to report scan totals without triggering another scan.
+    this.lastDiscoveryReport = report;
     return report;
   }
 
@@ -533,6 +624,15 @@ export class Pulse {
       throw new MutuallyExclusiveConflictError(design, exclusive);
     }
     this.designs.set(design.id, design);
+    // A stored design is a pre-registration: its analysis-relevant fields are
+    // fingerprinted now, the snapshot opens the version ledger, and any later
+    // mutation of the stored record is a protocol violation caught at
+    // analysis time — never a silent amendment of a running experiment.
+    const at = localDate(this.now(), this.timezone);
+    this.designLocks.set(design.id, lockDesign(design, at));
+    const ledger = this.designVersions.get(design.id) ?? new VersionLedger();
+    ledger.append(design, { at, reason: "designed" });
+    this.designVersions.set(design.id, ledger);
     this.hypotheses.linkExperiment(hypothesis.id, design.id);
     if (hypothesis.status === "proposed") {
       this.hypotheses.transition(hypothesis.id, "testing", `Experiment ${design.id} designed`);
@@ -552,6 +652,11 @@ export class Pulse {
   analyseExperiment(designId: string): ExperimentResult {
     const design = this.designs.get(designId);
     if (!design) throw new Error(`Unknown experiment: ${designId}`);
+    // Pre-registration check: the stored design must still match the
+    // fingerprint frozen when it was registered. An edited protocol is a
+    // protocol violation, never a silent amendment of a running experiment.
+    const lock = this.designLocks.get(designId);
+    if (lock) assertUnchanged(design, lock);
     const hypothesis = this.hypotheses.get(design.hypothesisId);
 
     const qualities = this.quality();
@@ -561,6 +666,13 @@ export class Pulse {
       dataQuality: qualities.length ? Math.min(...qualities.map((quality) => quality.score)) : 0.8,
       now: this.now,
     });
+    // The deviation reading travels with the result so the UI can show the
+    // run's discipline next to its effect — a verdict is not just the number.
+    result.governance = deviationReport(
+      this.deviations,
+      design,
+      extendedAssignments(design, result.effectiveEndDate ?? design.endDate),
+    );
     this.experimentResults.set(designId, result);
 
     // A contradicted hypothesis is still allowed to run its experiment: a
@@ -587,6 +699,43 @@ export class Pulse {
 
   experimentResultsList(): ExperimentResult[] {
     return [...this.experimentResults.values()].sort((a, b) => a.analysedAt.localeCompare(b.analysedAt));
+  }
+
+  /**
+   * Records a protocol deviation against a live run. The ledger is the only
+   * write path — the analysis reads it, so a deviation logged late still
+   * reaches the next verdict's governance note.
+   */
+  recordDeviation(input: { designId: string; date: string; kind: DeviationEntry["kind"]; detail?: string }): DeviationEntry {
+    return this.deviations.record(input);
+  }
+
+  /** One design's (or every design's) protocol deviations, oldest first. */
+  listDeviations(designId?: string): DeviationEntry[] {
+    return this.deviations.list(designId);
+  }
+
+  /** Every stored revision of one experiment design, oldest first. */
+  experimentVersionHistory(designId: string) {
+    return this.designVersions.get(designId)?.history() ?? [];
+  }
+
+  /**
+   * Fixed-effect meta-analysis across a hypothesis's repeated runs. Returns
+   * null below two runs: pooling one number with itself is theatre, not
+   * evidence, and the honest answer for k=1 is the run itself.
+   */
+  metaAnalysis(hypothesisId: string): MetaAnalysis | null {
+    const runs: MetaRun[] = this.experimentResultsList()
+      .filter((result) => result.hypothesisId === hypothesisId)
+      .map((result) => ({
+        experimentId: result.experimentId,
+        observedEffect: result.observedEffect,
+        differenceCi: result.differenceCi,
+        comparison: { effect: { ci: result.comparison?.effect?.ci ?? null } },
+      }));
+    if (runs.length < 2) return null;
+    return metaAnalyse(runs, { label: hypothesisId });
   }
 
   // --- RECOMMEND --------------------------------------------------------
@@ -802,7 +951,10 @@ export class Pulse {
   }
 
   evidenceMetrics(): EvidenceMetrics {
-    const lastReport = this.cachedFindings.length ? this.discover({ limit: 1 }) : null;
+    // Reads the cached last scan: calling evidenceMetrics() must never
+    // truncate `cachedFindings` via a limited re-run, add an insight-history
+    // scan, extend the rejection trail, or move any ledger.
+    const report = this.lastDiscoveryReport;
     const inbox = this.discoveryInbox();
     const retired = inbox.filter((i) => i.state === "retired").length;
     return buildEvidenceMetrics({
@@ -816,8 +968,8 @@ export class Pulse {
       results: this.experimentResultsList(),
       syncReports: [...this.syncReports.values()],
       connectedCount: this.listConnectors().filter((c) => this.consent.isGranted(c.id)).length,
-      familySize: lastReport?.familySize ?? this.cachedFindings.length,
-      expectedFalseDiscoveries: lastReport?.expectedFalseDiscoveries ?? 0,
+      familySize: report?.familySize ?? this.cachedFindings.length,
+      expectedFalseDiscoveries: report?.expectedFalseDiscoveries ?? 0,
     });
   }
 

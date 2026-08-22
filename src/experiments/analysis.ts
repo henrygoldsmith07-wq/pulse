@@ -18,6 +18,7 @@
 
 import type { PulseEvent } from "../events/schema.js";
 import { daysBetween, localDate } from "../events/time.js";
+import type { DeviationReport } from "./governance.js";
 import { observationsFor, type MetricObservation } from "../metrics/compute.js";
 import type { MetricRegistry } from "../metrics/registry.js";
 import { mannWhitneyU, pairedTTest, welchTTest, wilcoxonSignedRank, type ComparisonResult } from "../statistics/comparisons.js";
@@ -135,6 +136,8 @@ export interface ExperimentResult {
   /** Blocks used, for crossover designs. */
   blocks: { block: number; condition: "A" | "B"; n: number; mean: number }[];
   achievedPower: number;
+  /** Protocol deviations recorded against the run, summarised for display. Attached by the Pulse facade, not computed here. */
+  governance?: DeviationReport;
 }
 
 export interface AnalysisOptions {
