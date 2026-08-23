@@ -153,6 +153,21 @@ export class MemoryEventStore {
     return removed;
   }
 
+  /**
+   * Privacy primitive: erase exactly the events selected upstream
+   * (`selectEvents`), by dedupe key. Selection itself never lives here — the
+   * facade composes filters and shows a summary first, so a typo in a filter
+   * deletes nothing instead of deleting the wrong everything.
+   */
+  async deleteByIds(dedupeKeys: readonly string[]): Promise<number> {
+    let removed = 0;
+    for (const key of dedupeKeys) {
+      if (this.byDedupeKey.delete(key)) removed += 1;
+    }
+    await this.persist();
+    return removed;
+  }
+
   async clear(): Promise<void> {
     this.byDedupeKey.clear();
     this.cursors.clear();

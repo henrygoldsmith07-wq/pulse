@@ -17,11 +17,20 @@
 import { mean, median, stdDev } from "../statistics/descriptive.js";
 import { mannWhitneyU, welchTTest, type ComparisonResult } from "../statistics/comparisons.js";
 import { partialCorrelation, pearson } from "../statistics/correlation.js";
-import { timeBucket, type MetricObservation } from "../metrics/compute.js";
-import { daysBetween } from "../events/time.js";
+import { timeBucket, type DailySeries, type MetricObservation } from "../metrics/compute.js";
+import { addDays, daysBetween } from "../events/time.js";
+import { seasonalAdjustment } from "../timeseries/context.js";
 import type { Confounder } from "./finding.js";
 
 const BALANCE_ALPHA = 0.1; // Deliberately lax: we want to *catch* imbalance, not prove it.
+
+/**
+ * The retention bar an association must clear for a confounder to be called
+ * controlled — the same bar `stratifiedEffect` and
+ * `safeguards.confounderSensitivity` apply: if adjusting moves the estimate
+ * below 67% of its raw size, the confounder substantially explains it.
+ */
+export const SERIES_RETENTION_THRESHOLD = 0.67;
 
 export interface ConfounderCheckOptions {
   /** Attribute keys to test for compositional imbalance, e.g. `subject_id`. */
@@ -271,11 +280,24 @@ export function countUncontrolled(confounders: readonly Confounder[]): number {
  * Confounder assessment for a daily lagged correlation.
  *
  * A correlation between two daily series has no groups to balance, but it has
- * the same two structural threats: a shared time trend (both metrics drifting
- * together over the period) and a shared weekly rhythm (both dipping at
- * weekends). Partial correlation controlling for those tells us whether the
- * association is anything more than that, and the result is reported with the
- * same vocabulary as the group-comparison checks.
+ * the same structural threats: a shared time trend (both metrics drifting
+ * together over the period) and a shared weekly rhythm (both moving in a
+ * seven-day cycle). Two independent adjustments are run and BOTH must hold
+ * before the association is treated as more than shared structure:
+ *
+ *   1. partial correlation removing the linear trend and the weekday/weekend
+ *      split — catches drift and the coarse weekend dip;
+ *   2. full weekly-cycle removal via `seasonalAdjustment` (periodDays = 7,
+ *      the same machinery the timeseries module uses elsewhere — not a
+ *      re-implementation), because partialling a weekend DUMMY cannot absorb
+ *      a weekly SINUSOID: a wave that peaks midweek is nearly identical
+ *      across the weekend split, so the dummy leaves it — and the spurious
+ *      association it manufactures — untouched.
+ *
+ * Day-of-week counts as controlled only when the weekly-cycle-adjusted
+ * residual correlation stays at or above `SERIES_RETENTION_THRESHOLD` of the
+ * raw one with its sign intact; if stripping the weekly cycle guts the
+ * association, that cycle was the association.
  */
 export function assessSeriesConfounders(
   driver: readonly number[],
@@ -301,27 +323,64 @@ export function assessSeriesConfounders(
 
   const trendAdjusted = partialCorrelation(driver, outcome, [dayIndex]);
   const fullyAdjusted = partialCorrelation(driver, outcome, [dayIndex, isWeekend]);
-  const retained = Math.abs(raw.r) > 0 ? Math.abs(fullyAdjusted.r) / Math.abs(raw.r) : 0;
-  const survives = Math.sign(fullyAdjusted.r) === Math.sign(raw.r) && retained >= 0.67;
+
+  const driverWeekly = seasonalAdjustment(seriesOnDayGrid("driver", dayIndex, driver), { periodDays: 7 });
+  const outcomeWeekly = seasonalAdjustment(seriesOnDayGrid("outcome", dayIndex, outcome), { periodDays: 7 });
+  const weeklyAdjusted = pearson(driverWeekly.series.values, outcomeWeekly.series.values);
+
+  const rawAbs = Math.abs(raw.r);
+  const retentionAfterTrendWeekend = rawAbs > 0 ? Math.abs(fullyAdjusted.r) / rawAbs : 1;
+  const retentionAfterWeeklyCycle =
+    rawAbs > 0 && Number.isFinite(weeklyAdjusted.r) ? Math.abs(weeklyAdjusted.r) / rawAbs : 0;
+
+  // Each adjustment keeps the confounder off the hook only when it left the
+  // association pointing the same way at >= 67% of its raw size. The finding
+  // as a whole needs both to hold; each confounder entry reports its own.
+  const survivedTrendWeekend =
+    Math.sign(fullyAdjusted.r) === Math.sign(raw.r) && retentionAfterTrendWeekend >= SERIES_RETENTION_THRESHOLD;
+  const survivedWeeklyCycle =
+    Number.isFinite(weeklyAdjusted.r) &&
+    Math.sign(weeklyAdjusted.r) === Math.sign(raw.r) &&
+    retentionAfterWeeklyCycle >= SERIES_RETENTION_THRESHOLD;
 
   return {
-    survivesAdjustment: survives,
+    survivesAdjustment: survivedTrendWeekend && survivedWeeklyCycle,
     confounders: [
       {
         id: "secular-trend",
         name: "Improvement over time",
         description: "Both metrics may simply be drifting in the same direction over the period.",
-        status: Math.abs(trendAdjusted.r) >= Math.abs(raw.r) * 0.67 ? "controlled" : "uncontrolled",
+        status: survivedTrendWeekend ? "controlled" : "uncontrolled",
         detail: `rho ${raw.r.toFixed(2)} raw, ${trendAdjusted.r.toFixed(2)} after removing the time trend`,
       },
       {
         id: "day-of-week",
         name: "Weekly rhythm",
-        description: "Both metrics may dip at weekends, producing an association with no direct link.",
-        status: survives ? "controlled" : "uncontrolled",
-        detail: `rho ${raw.r.toFixed(2)} raw, ${fullyAdjusted.r.toFixed(2)} after removing both the trend and the weekday/weekend pattern`,
+        description: "Both metrics may share a seven-day cycle, producing an association with no direct link.",
+        status: survivedWeeklyCycle ? "controlled" : "uncontrolled",
+        detail:
+          `rho ${raw.r.toFixed(2)} raw, ${fullyAdjusted.r.toFixed(2)} after trend and weekday/weekend split, ` +
+          `${Number.isFinite(weeklyAdjusted.r) ? weeklyAdjusted.r.toFixed(2) : "n/a"} after removing the full weekly cycle`,
       },
     ],
+  };
+}
+
+/**
+ * Wraps an aligned daily series for `seasonalAdjustment`. Dates are
+ * reconstructed on a fixed epoch from `dayIndex`, whose values ARE calendar-
+ * day offsets from the first aligned date — so the period-7 cycle keys come
+ * out identical to the real calendar's, gaps included, without threading the
+ * original date strings through this API.
+ */
+function seriesOnDayGrid(label: string, dayIndex: readonly number[], values: readonly number[]): DailySeries {
+  const epoch = "1970-01-01";
+  return {
+    metricId: `series-confounder-${label}`,
+    aggregation: "mean",
+    dates: dayIndex.map((days) => addDays(epoch, days)),
+    values: [...values],
+    counts: values.map(() => 1),
   };
 }
 
