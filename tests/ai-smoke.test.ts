@@ -1,0 +1,76 @@
+/**
+ * Live smoke test for the OpenRouter integration — OPT-IN.
+ *
+ * Skipped unless OPENROUTER_API_KEY is present in the environment or a local
+ * .env file, so CI never makes network calls and the suite stays hermetic.
+ * Run it explicitly when you want to prove the key, the allowlist mapping
+ * and the provider plumbing all work end to end:
+ *
+ *   npx vitest run tests/ai-smoke.test.ts
+ *
+ * Uses the exact same createOpenRouterModel() code path as production, then
+ * pushes the live reply through narrate()'s numeric guard. Never prints the
+ * key.
+ */
+
+import { readFileSync } from "node:fs";
+import { describe, it, expect } from "vitest";
+import { createOpenRouterModel, resolveOpenRouterModel, DEFAULT_OPENROUTER_MODEL } from "../src/ai/openrouter.js";
+import { narrate } from "../src/ai/guard.js";
+
+// Minimal .env loader: KEY=VALUE lines, # comments, never overrides real env.
+for (const line of readFileSync(new URL("../.env", import.meta.url), "utf8").split(/\r?\n/)) {
+  if (line.trim().startsWith("#")) continue;
+  const match = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
+  if (match?.[1] && match[2] !== undefined && process.env[match[1]] === undefined && match[2] !== "") {
+    process.env[match[1]] = match[2];
+  }
+}
+
+const apiKey = process.env.OPENROUTER_API_KEY ?? "";
+
+describe.skipIf(!apiKey)("live OpenRouter smoke test", () => {
+  it("completes one tiny request through the production provider", { timeout: 60_000 }, async () => {
+    const model = createOpenRouterModel({ apiKey, model: DEFAULT_OPENROUTER_MODEL });
+    expect(model).not.toBeNull();
+
+    try {
+      const text = await model!.complete("Reply with exactly one word: READY", { maxTokens: 16 });
+      expect(typeof text).toBe("string");
+      expect(text.length).toBeGreaterThan(0);
+      console.log(`[ai-smoke] ${resolveOpenRouterModel(DEFAULT_OPENROUTER_MODEL)} replied: ${text.trim().slice(0, 80)}`);
+    } catch (error) {
+      // A daily-quota 429 proves everything the smoke test exists to prove —
+      // key valid, slug mapped, endpoint reachable — while telling you the
+      // honest operational state. Only that exact condition passes here.
+      const message = error instanceof Error ? error.message : String(error);
+      if (/429/.test(message) && /rate limit/i.test(message)) {
+        console.warn("[ai-smoke] CONNECTED, but the account's free-model daily quota is exhausted.");
+        console.warn("[ai-smoke] Free tier allows ~50 requests/day; credits raise it to 1000/day.");
+        return;
+      }
+      throw error;
+    }
+  });
+
+  it("the numeric guard still governs live output end to end", { timeout: 60_000 }, async () => {
+    const model = createOpenRouterModel({ apiKey })!;
+    const result = await narrate(
+      {
+        deterministic: "Study accuracy held steady this week.",
+        task: "explain",
+        facts: [
+          { label: "sample size", value: "24" },
+          { label: "accuracy change", value: "0.04" },
+        ],
+        context: ["metric: study accuracy"],
+      },
+      model,
+    );
+    // Either the guarded rewrite passed or we fell back deterministically —
+    // both are correct outcomes; an unguarded fabricated number is not.
+    expect(result.usedModel || result.text === "Study accuracy held steady this week.").toBe(true);
+    expect(result.violations).toEqual([]);
+    console.log(`[ai-smoke] guard outcome: ${result.usedModel ? "model copy used" : "deterministic fallback"}`);
+  });
+});

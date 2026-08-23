@@ -69,6 +69,8 @@ import {
 } from "./experiments/calendar.js";
 import { rankRecommendations, type Recommendation } from "./recommendations/rank.js";
 import { CalibrationLedger, type CalibrationAdapter } from "./history/calibration.js";
+import { createOpenRouterModel } from "./ai/openrouter.js";
+import { narrate, type LanguageModel, type NarrativeRequest, type NarrativeResult } from "./ai/guard.js";
 import { PredictionOutcomeLedger, type PredictionLedgerAdapter } from "./predictions/tracker.js";
 import { selectEvents, summariseSelection, type SelectionFilter, type SelectionSummary } from "./events/select.js";
 import { FeedbackStore, type FeedbackAdapter } from "./recommendations/feedback.js";
@@ -112,6 +114,15 @@ export interface PulseOptions {
   /** Persists the prediction-vs-outcome ledger. */
   predictionAdapter?: PredictionLedgerAdapter;
   /**
+   * The language model behind narrative rewrites. Three states, each honest:
+   *  - undefined (default): auto-configure from the environment — an
+   *    OpenRouter model when OPENROUTER_API_KEY is set, offline otherwise.
+   *  - null: force offline even when a key exists. No data leaves the device.
+   *  - a LanguageModel: use exactly this (the seam every AI feature runs
+   *    through; the numeric guard still applies downstream).
+   */
+  aiModel?: LanguageModel | null;
+  /**
    * Negative-control outcome metrics: outcomes no exposure should move.
    * When set, every discovery whose exposure also tracks a control carries
    * an explicit suspicion limitation in its confidence grade.
@@ -139,6 +150,8 @@ export class Pulse {
   readonly calibration: CalibrationLedger;
   /** Issued predictions resolved against observed outcomes. */
   readonly predictions: PredictionOutcomeLedger;
+  /** The configured language model; undefined means narrate() stays deterministic. */
+  readonly aiModel: LanguageModel | null | undefined;
   readonly insightCollections: InsightCollectionStore;
   readonly causalLibrary: CausalHypothesisLibrary;
   readonly timezone: string;
@@ -182,6 +195,7 @@ export class Pulse {
     this.insightHistory = new InsightHistory(options.historyAdapter);
   this.calibration = new CalibrationLedger(options.calibrationAdapter);
   this.predictions = new PredictionOutcomeLedger(options.predictionAdapter);
+  this.aiModel = options.aiModel !== undefined ? options.aiModel : createOpenRouterModel();
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
     this.syncEngine = new SyncEngine(this.store, this.consent);
@@ -974,6 +988,17 @@ export class Pulse {
     const finding = rec.sourceKind === "finding" ? this.cachedFindings.find((f) => f.id === rec.sourceId) ?? null : null;
     const findingExpl = finding ? this.explainFinding(finding.id) : null;
     return explainRecommendation(rec, findingExpl);
+  }
+
+  /**
+   * Narrative rewrite through the configured language model. The numeric
+   * guard always applies downstream: whatever the model returns may only
+   * rephrase numbers this engine actually computed, and any failure — no
+   * model, network error, refusal, invented figure — degrades to the
+   * deterministic copy. AI here is a phrasing upgrade, never an authority.
+   */
+  narrate(request: NarrativeRequest): Promise<NarrativeResult> {
+    return narrate(request, this.aiModel ?? undefined);
   }
 
   evidenceMetrics(): EvidenceMetrics {
