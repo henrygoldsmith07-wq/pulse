@@ -16,6 +16,12 @@
  * reach the page rather than only the console. See `boot.ts`.
  */
 
+// The stylesheet has to be imported by a module Vite actually walks, or it
+// is never bundled and never reaches the page. index.html carries no <link>,
+// and nothing else imported it, so styles.css (and the two files it
+// @imports) shipped as dead code and the app rendered unstyled.
+import "./styles.css";
+
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
