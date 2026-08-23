@@ -1,0 +1,265 @@
+﻿/**
+ * Real-user mode: the engine wired to this device's actual data.
+ *
+ * Everything here is the honest path the demo only imitates: an encrypted
+ * vault namespace (so demo and real data can never mix), the real sibling-app
+ * connectors, a first import with visible progress, incremental syncs on an
+ * interval, and analysis over whatever actually arrived.
+ *
+ * The same-origin connectors read the sibling apps' own storage on this
+ * origin â€” Revise, Arise, Forq, French, Habit, Rapport, Reflect. Nothing is
+ * fetched from a network except Revise's own history endpoint; wearable and
+ * health-platform sources need credentials and connect through the settings
+ * surface later.
+ */
+
+import { Pulse } from "../pulse.js";
+import type { PersistenceAdapter } from "../events/store.js";
+import {
+  createEncryptedAdapter,
+  createEncryptedBlobAdapter,
+  createLocalStorageBlobStorage,
+} from "../privacy/encryption.js";
+import type { InsightHistorySnapshot } from "../history/insight-history.js";
+import type { CausalLibrarySnapshot } from "../hypotheses/library.js";
+import type { RecommendationValueSnapshot } from "../recommendations/value.js";
+import type { FeedbackSnapshot } from "../recommendations/feedback.js";
+import type { Connector } from "../connectors/types.js";
+import {
+  createReviseCloudConnector,
+  createAriseSameOriginConnector,
+  createForqSameOriginConnector,
+  createFrenchSameOriginConnector,
+  createHabitSameOriginConnector,
+  createRapportSameOriginConnector,
+  createReflectSameOriginConnector,
+} from "../connectors/index.js";
+
+/**
+ * The real vault lives under its own localStorage namespace. The demo keeps
+ * its legacy keys untouched, so exploring the demo can never write synthetic
+ * rows into a real person's evidence base.
+ */
+export const REAL_STORAGE_KEYS = {
+  events: "pulse.real.events",
+  history: "pulse.real.insight-history",
+  library: "pulse.real.causal-library",
+  value: "pulse.real.recommendation-value",
+  feedback: "pulse.real.feedback",
+} as const;
+
+export interface VaultAdapters {
+  events: PersistenceAdapter;
+  history: ReturnType<typeof createEncryptedBlobAdapter<InsightHistorySnapshot>>;
+  library: ReturnType<typeof createEncryptedBlobAdapter<CausalLibrarySnapshot>>;
+  value: ReturnType<typeof createEncryptedBlobAdapter<RecommendationValueSnapshot>>;
+  feedback: ReturnType<typeof createEncryptedBlobAdapter<FeedbackSnapshot>>;
+}
+
+export function buildVaultAdapters(passphrase: string): VaultAdapters {
+  return {
+    events: createEncryptedAdapter(createLocalStorageBlobStorage(REAL_STORAGE_KEYS.events), passphrase),
+    history: createEncryptedBlobAdapter<InsightHistorySnapshot>(
+      createLocalStorageBlobStorage(REAL_STORAGE_KEYS.history),
+      passphrase,
+    ),
+    library: createEncryptedBlobAdapter<CausalLibrarySnapshot>(
+      createLocalStorageBlobStorage(REAL_STORAGE_KEYS.library),
+      passphrase,
+    ),
+    value: createEncryptedBlobAdapter<RecommendationValueSnapshot>(
+      createLocalStorageBlobStorage(REAL_STORAGE_KEYS.value),
+      passphrase,
+    ),
+    feedback: createEncryptedBlobAdapter<FeedbackSnapshot>(
+      createLocalStorageBlobStorage(REAL_STORAGE_KEYS.feedback),
+      passphrase,
+    ),
+  };
+}
+
+/** A source offered at first-run, with how to build its real connector. */
+export interface RealSource {
+  id: string;
+  label: string;
+  /** What it is, in one line for the picker. */
+  description: string;
+  /** Sensitive sources stay unchecked until explicitly asked for. */
+  sensitive?: boolean;
+  build: () => Connector;
+}
+
+/** The sources a real installation can connect right now, no credentials needed. */
+export function availableSources(): RealSource[] {
+  return [
+    {
+      id: "revise",
+      label: "Revise",
+      description: "Study sessions, accuracy and confidence from Revise.",
+      build: () => createReviseCloudConnector(),
+    },
+    {
+      id: "arise",
+      label: "Arise",
+      description: "Training sessions and readiness from Arise.",
+      build: () => createAriseSameOriginConnector(),
+    },
+    {
+      id: "forq",
+      label: "Forq",
+      description: "Meals and day plans from Forq.",
+      build: () => createForqSameOriginConnector(),
+    },
+    {
+      id: "le-studio-french",
+      label: "Le Studio French",
+      description: "Speaking practice and reviews from Le Studio.",
+      build: () => createFrenchSameOriginConnector(),
+    },
+    {
+      id: "habit",
+      label: "Habit",
+      description: "Daily check-ins from Habit.",
+      build: () => createHabitSameOriginConnector(),
+    },
+    {
+      id: "rapport",
+      label: "Rapport",
+      description: "Drills and challenges from Rapport.",
+      build: () => createRapportSameOriginConnector(),
+    },
+    {
+      id: "reflect",
+      label: "Reflect",
+      description: "Journal entries â€” mood, energy, stress. Free text never leaves this device.",
+      sensitive: true,
+      build: () => createReflectSameOriginConnector(),
+    },
+  ];
+}
+
+/** Builds the real engine against the vault's encrypted adapters. */
+export async function createRealPulse(passphrase: string): Promise<Pulse> {
+  const adapters = buildVaultAdapters(passphrase);
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const pulse = new Pulse({
+    timezone,
+    adapter: adapters.events,
+    historyAdapter: adapters.history,
+    libraryAdapter: adapters.library,
+    recommendationAdapter: adapters.value,
+    feedbackAdapter: adapters.feedback,
+    // aiModel stays auto: an NVIDIA/OpenRouter key in the environment upgrades
+    // narrative phrasing, and its absence degrades to deterministic copy.
+  });
+  await pulse.load();
+  return pulse;
+}
+
+/** How far back the first import reaches. One year is enough to find seasons; more is noise. */
+const DEFAULT_IMPORT_DAYS = 365;
+
+function startDateFor(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
+export interface ImportProgress {
+  id: string;
+  state: "connecting" | "done" | "failed";
+  detail?: string;
+}
+
+/**
+ * Connects and backfills the chosen sources, reporting per-source progress.
+ * A failing source is recorded and skipped â€” one broken app must not stop
+ * the others, and the failure is stated rather than swallowed.
+ */
+export async function importSources(
+  pulse: Pulse,
+  ids: readonly string[],
+  options: { days?: number; timezone?: string; onProgress?: (progress: ImportProgress) => void } = {},
+): Promise<{ connected: string[]; failed: { id: string; error: string }[] }> {
+  const catalog = new Map(availableSources().map((source) => [source.id, source]));
+  const start = startDateFor(options.days ?? DEFAULT_IMPORT_DAYS);
+  const connected: string[] = [];
+  const failed: { id: string; error: string }[] = [];
+
+  for (const id of ids) {
+    const source = catalog.get(id);
+    if (!source) {
+      failed.push({ id, error: "Unknown source" });
+      continue;
+    }
+    options.onProgress?.({ id, state: "connecting" });
+    try {
+      pulse.registerConnector(source.build());
+      pulse.connect(id);
+      await pulse.backfill(id, start);
+      connected.push(id);
+      options.onProgress?.({ id, state: "done" });
+    } catch (error) {
+      failed.push({ id, error: error instanceof Error ? error.message : String(error) });
+      options.onProgress?.({ id, state: "failed", detail: failed[failed.length - 1]!.error });
+    }
+  }
+  return { connected, failed };
+}
+
+export interface SyncOutcome {
+  synced: string[];
+  failed: { id: string; error: string }[];
+}
+
+/** Incremental sync across everything already connected. Errors are per-source. */
+export async function syncAll(pulse: Pulse): Promise<SyncOutcome> {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const synced: string[] = [];
+  const failed: { id: string; error: string }[] = [];
+  for (const connector of pulse.listConnectors()) {
+    if (!pulse.consent.isGranted(connector.id)) continue;
+    try {
+      await pulse.sync(connector.id, { timezone });
+      synced.push(connector.id);
+    } catch (error) {
+      failed.push({ id: connector.id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { synced, failed };
+}
+
+/**
+ * Continuous sync + incremental analysis. The first tick runs immediately
+ * (startup should refresh even if the interval has not elapsed), later ticks
+ * fire on the interval and whenever the tab becomes visible again. Returns a
+ * stop function â€” the caller owns the lifecycle.
+ */
+export function startAutoSync(pulse: Pulse, options: { intervalMs?: number } = {}): () => void {
+  const intervalMs = options.intervalMs ?? 5 * 60_000;
+
+  let running = false;
+  const tick = async (): Promise<void> => {
+    if (running) return;
+    running = true;
+    try {
+      await syncAll(pulse);
+      // Analysis re-runs over everything so far; discover() itself is the
+      // incremental boundary (it reads the whole store, but the ledgers it
+      // feeds are idempotent under replay).
+      pulse.discover();
+    } finally {
+      running = false;
+    }
+  };
+
+  void tick();
+  const timer = setInterval(() => void tick(), intervalMs);
+  const onVisible = (): void => {
+    if (document.visibilityState === "visible") void tick();
+  };
+  document.addEventListener("visibilitychange", onVisible);
+
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
+}
