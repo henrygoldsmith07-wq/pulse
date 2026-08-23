@@ -117,7 +117,31 @@ export interface ValidationResult {
 
 const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const TYPE_RE = /^[a-z0-9-]+\.[a-z0-9-]+(\.[a-z0-9-]+)?$/;
+
+/**
+ * Upper bound on an event type's length. Mirrors `MAX_META_VALUE_LENGTH` in
+ * the audit log: a bounded field cannot become a covert free-text channel,
+ * and no connector-emitted type comes anywhere near the cap.
+ */
+export const MAX_TYPE_LENGTH = 64;
+
+/**
+ * Event-type grammar (fixes D4).
+ *
+ * The previous grammar (`/^[a-z0-9-]+\.[a-z0-9-]+(\.[a-z0-9-]+)?$/`) refused
+ * underscores, yet real connectors emit them (`forq.plan_day`,
+ * `chrono.calendar_event`, `chrono.day_shape`, `calendar.day_shape`), so
+ * `normaliseEvent` threw and sync silently counted those records as rejected.
+ * The grammar below accepts exactly the family connectors, synthetic
+ * generators and the metric catalogue actually declare: a lowercase
+ * namespace segment, a mandatory dot, then lowercase alphanumeric segments
+ * joined by *single* underscores, dots or (for user-named file imports such
+ * as `import.sleep-diary`, which `IMPORT_TYPE_RE` in tabular.ts admits)
+ * single hyphens. Hyphens stay out of the namespace segment and every
+ * separator must be followed by at least one character, so uppercase, empty,
+ * whitespace, leading/trailing/doubled separators and emoji all fail.
+ */
+const TYPE_RE = /^[a-z][a-z0-9]*\.[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -153,6 +177,8 @@ export function validateEvent(candidate: unknown): ValidationResult {
 
   if (typeof e.type === "string" && !TYPE_RE.test(e.type)) {
     err("type", `type must be namespaced lowercase, e.g. "revise.review" (received "${e.type}")`);
+  } else if (typeof e.type === "string" && e.type.length > MAX_TYPE_LENGTH) {
+    err("type", `type may be at most ${MAX_TYPE_LENGTH} characters (received ${e.type.length})`);
   }
 
   if (!EVENT_CATEGORIES.includes(e.category as EventCategory)) {

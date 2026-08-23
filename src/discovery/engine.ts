@@ -4,7 +4,8 @@
  * The pipeline, in order, and every step is a filter:
  *   1. generate candidates    — only questions worth asking
  *   2. evaluate               — with minimum-sample gates
- *   3. correct for the family — Benjamini-Hochberg across everything tested
+ *   3. correct for the family — Benjamini-Hochberg by default (Benjamini-
+ *      Yekutieli on request), across everything tested
  *   4. require a real effect  — statistical significance alone is not a finding
  *   5. check confounders      — and re-estimate within strata
  *   6. replicate out of sample — split the period in half
@@ -16,14 +17,14 @@
 
 import type { PulseEvent, SourceId } from "../events/schema.js";
 import { hash128 } from "../events/hash.js";
-import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
-import { benjaminiHochberg } from "../statistics/multiple.js";
+import type { MetricRegistry } from "../metrics/registry.js";
+import { benjaminiHochberg, benjaminiYekutieli } from "../statistics/multiple.js";
 import { gradeConfidence } from "../statistics/confidence.js";
 import { causalityCaveat } from "../statistics/confidence.js";
 import { magnitudeForD, type EffectSize } from "../statistics/effects.js";
-import { mean } from "../statistics/descriptive.js";
 import { isAdequatelyPowered } from "../statistics/power.js";
-import { autocorrelationControl, effectStability, independentHoldoutPeriods, outlierSensitivity } from "../statistics/safeguards.js";
+import { effectiveSampleSize } from "../statistics/robustness.js";
+import { autocorrelationControl, effectStability, outlierSensitivity } from "../statistics/safeguards.js";
 import type { SourceQuality } from "../quality/score.js";
 import { qualityForSources } from "../quality/score.js";
 import {
@@ -35,16 +36,36 @@ import {
 } from "./confounders.js";
 import { daysBetween } from "../events/time.js";
 import { evaluateCandidate, generateCandidates, type Candidate, type CandidateContext, type EvaluatedCandidate } from "./candidates.js";
-import { compareFindings, validateFinding, type Confounder, type Finding, type NextAction } from "./finding.js";
+import { compareFindings, validateFinding, type Confounder, type Finding } from "./finding.js";
 import { counterfactualForComparison, counterfactualForCorrelation } from "./counterfactuals.js";
 import { assignFamily } from "./families.js";
 import { negativeOutcomeCheck } from "./rigour.js";
+import { phrase, proposeNextAction } from "./phrasing.js";
+import { checkHoldout, checkReplication } from "./holdout.js";
+
+/**
+ * Lag-1 autocorrelation above which nominal p-values are treated as
+ * anti-conservative and widened by the ESS inflation factor before family
+ * correction. At rho ≤ 0.5 the inflation factor stays within the noise of
+ * the ESS estimate itself, so no widening is applied — ordinary weakly
+ * autocorrelated data keeps exactly the behaviour it always had.
+ */
+const AR_WIDEN_LAG1_RHO = 0.5;
 
 export interface DiscoveryOptions {
   registry: MetricRegistry;
   qualities?: readonly SourceQuality[];
   /** FDR level for the family. */
   fdrLevel?: number;
+  /**
+   * Family-correction variant. "bh" (Benjamini-Hochberg, default) controls
+   * the false discovery rate when tests are independent or positively
+   * associated; "by" (Benjamini-Yekutieli) divides every threshold by the
+   * dependence factor c(m) = Σ 1/i and stays valid under arbitrary
+   * dependence, at a real cost in power. Choose "by" when the family's
+   * p-values are known or feared to lean on each other.
+   */
+  fdrMethod?: "bh" | "by";
   /** Minimum |standardised effect| worth reporting. */
   minEffect?: number;
   exposureWindowsHours?: readonly number[];
@@ -76,6 +97,15 @@ export interface DiscoveryReport {
   candidatesGenerated: number;
   candidatesEvaluated: number;
   fdrLevel: number;
+  /** Which family-correction procedure ran ("bh" by default). */
+  fdrMethod: "bh" | "by";
+  /**
+   * How many candidate p-values were widened for serial dependence before
+   * the family correction saw them (see the ESS widening note in
+   * `discoverRelationships`). Zero unless daily outcome series showed high
+   * lag-1 autocorrelation.
+   */
+  essWidenedCandidates: number;
   expectedFalseDiscoveries: number;
 }
 
@@ -84,6 +114,7 @@ export function discoverRelationships(
   options: DiscoveryOptions,
 ): DiscoveryReport {
   const fdrLevel = options.fdrLevel ?? 0.05;
+  const fdrMethod = options.fdrMethod ?? "bh";
   const minEffect = options.minEffect ?? 0.2;
   const now = options.now ?? Date.now;
 
@@ -112,13 +143,42 @@ export function discoverRelationships(
     evaluated.push(result);
   }
 
+  // --- Serial-dependence widening (before the family sees any p-value) ----
+  // Under strong positive autocorrelation the nominal p-values of the daily
+  // lag scans are anti-conservative roughly n/ESS-fold: the test still
+  // divides by n although the outcome series carries only ESS independent
+  // observations, and the best-of-lag scan multiplies looks. The single,
+  // documented mitigation: where the aligned OUTCOME series shows high lag-1
+  // autocorrelation (> AR_WIDEN_LAG1_RHO), each candidate's p-value is
+  // widened by the ESS inflation factor (robustness.effectiveSampleSize)
+  // BEFORE family correction. Weakly autocorrelated series pass through
+  // untouched — inflation is never applied below the rho gate, so every
+  // default expectation on ordinary data holds unchanged. Group comparisons
+  // have no daily series and are never widened.
+  const widenedP = new Map<EvaluatedCandidate, number>();
+  let essWidenedCandidates = 0;
+  for (const result of evaluated) {
+    let p = result.pValue;
+    const series = result.alignedOutcome;
+    if (series && series.length >= 8) {
+      const ess = effectiveSampleSize(series);
+      if (ess.lag1Rho > AR_WIDEN_LAG1_RHO && Number.isFinite(ess.inflation)) {
+        p = Math.min(1, p * Math.max(1, ess.inflation));
+        essWidenedCandidates += 1;
+      }
+    }
+    widenedP.set(result, p);
+  }
+
   // Benjamini-Hochberg controls the false discovery rate *within a family of
   // related hypotheses*. "What affects my study accuracy" and "what affects my
   // French pronunciation" are separate questions asked of separate data, and
   // pooling them into one family over-corrects: an effect on one outcome would
   // be penalised for every unrelated question asked about another. So the
   // family is one outcome metric, and both numbers — the family and the total
-  // scan — are reported to the user.
+  // scan — are reported to the user. Benjamini-Yekutieli is available for
+  // families whose p-values cannot be assumed even positively associated; it
+  // trades power for validity under arbitrary dependence.
   const byOutcome = new Map<string, EvaluatedCandidate[]>();
   for (const result of evaluated) {
     // Families are derived, not assumed: metrics sharing a derivation signal
@@ -132,9 +192,11 @@ export function discoverRelationships(
 
   const findings: Finding[] = [];
   let expectedFalseDiscoveries = 0;
+  const correctionMethod = fdrMethod === "by" ? benjaminiYekutieli : benjaminiHochberg;
+  const correctionMethodName = fdrMethod === "by" ? "benjamini_yekutieli" : "benjamini_hochberg";
 
   for (const family of byOutcome.values()) {
-    const corrected = benjaminiHochberg(family, (item) => item.pValue, fdrLevel);
+    const corrected = correctionMethod(family, (item) => widenedP.get(item) ?? item.pValue, fdrLevel);
     expectedFalseDiscoveries += corrected.summary.expectedFalseDiscoveries;
 
     for (const entry of corrected.results) {
@@ -154,7 +216,7 @@ export function discoverRelationships(
         continue;
       }
 
-      const finding = composeFinding(result, entry.adjustedP, corrected.summary.familySize, events, options, now());
+      const finding = composeFinding(result, entry.adjustedP, corrected.summary.familySize, events, options, now(), correctionMethodName);
       if (!finding) continue;
 
       const problems = validateFinding(finding);
@@ -190,6 +252,8 @@ export function discoverRelationships(
     candidatesGenerated: candidates.length,
     candidatesEvaluated: evaluated.length,
     fdrLevel,
+    fdrMethod,
+    essWidenedCandidates,
     expectedFalseDiscoveries,
   };
 }
@@ -201,6 +265,7 @@ function composeFinding(
   events: readonly PulseEvent[],
   options: DiscoveryOptions,
   nowMs: number,
+  correctionMethodName: string,
 ): Finding | null {
   const registry = options.registry;
   const outcome = registry.require(result.candidate.outcomeMetricId);
@@ -211,9 +276,15 @@ function composeFinding(
 
   let confounders: Confounder[] = [];
   let adjustmentSurvived = true;
+  /**
+   * Why adjustment failed, when the reason is not the shrinkage the default
+   * message describes (e.g. there were no comparable strata to adjust within
+   * at all). Null keeps the long-standing "difference disappears" wording.
+   */
+  let adjustmentFailureNote: string | null = null;
 
   if (result.candidate.kind === "lagged-correlation" && result.alignedDates) {
-    // A daily correlation has no groups to balance, but it has the same two
+    // A daily correlation has no groups to balance, but it has the same
     // structural threats: a shared trend and a shared weekly rhythm.
     const origin = result.alignedDates[0]!;
     const dayIndex = result.alignedDates.map((date) => daysBetween(origin, date));
@@ -231,10 +302,26 @@ function composeFinding(
     });
     // Time of day is the confounder worth actually adjusting for; for the
     // time-of-day question itself that would be circular, so it is skipped.
+    //
+    // The gate reads the confounder's POST-ADJUSTMENT status, not merely the
+    // stratified estimate: when every exposed session sits in one hour band
+    // there are no comparable strata, `applyAdjustment` records exactly that,
+    // and an uncontrolled confounder must fail this finding even though no
+    // shrinkage was measurable. This is the suite's pinned invariant — never
+    // endorse an experiment while a confounder could not be ruled out.
     if (result.candidate.kind !== "time-of-day") {
       const adjustment = stratifiedEffect(result.groupA, result.groupB);
       confounders = applyAdjustment(confounders, "time-of-day", adjustment);
-      if (adjustment.usableStrata >= 2) adjustmentSurvived = adjustment.survivesAdjustment;
+      const timeOfDay = confounders.find((confounder) => confounder.id === "time-of-day");
+      if (timeOfDay?.status === "uncontrolled") {
+        adjustmentSurvived = false;
+        adjustmentFailureNote =
+          adjustment.usableStrata >= 2
+            ? null
+            : "Time of day could not be controlled: sessions fall in too few comparable hour bands to adjust within";
+      } else if (adjustment.usableStrata >= 2) {
+        adjustmentSurvived = adjustment.survivesAdjustment;
+      }
     }
   }
 
@@ -298,7 +385,9 @@ function composeFinding(
     confidence.limitations.push("The comparison is underpowered; treat the size of the effect as provisional");
   }
   if (!adjustmentSurvived) {
-    confidence.limitations.push("Most of the difference disappears once time of day is held constant");
+    confidence.limitations.push(
+      adjustmentFailureNote ?? "Most of the difference disappears once time of day is held constant",
+    );
   }
   if (!holdout.independent) {
     confidence.limitations.push(`Holdout check: ${holdout.reason ?? "not enough holdout data"} — treat as exploratory until a later window confirms it`);
@@ -338,7 +427,7 @@ function composeFinding(
       pValue: result.pValue,
       adjustedP,
       familySize,
-      correctionMethod: "benjamini_hochberg",
+      correctionMethod: correctionMethodName,
     },
     counterfactual,
     confidence,
@@ -356,176 +445,6 @@ function composeFinding(
       },
     ],
     tags: [result.candidate.kind, outcome.category, ...(driver ? [driver.category] : []), stageTag],
-  };
-}
-
-/**
- * Out-of-sample check: does the effect point the same way in both halves of
- * the period? Cheap, and it catches the most common artefact — an effect that
- * exists only in one burst of unusual weeks.
- */
-function checkReplication(result: EvaluatedCandidate): boolean {
-  if (result.groupA.length < 16 || result.groupB.length < 16) return false;
-  const all = [...result.groupA, ...result.groupB].sort((a, b) => a.localDate.localeCompare(b.localDate));
-  const midpoint = all[Math.floor(all.length / 2)]!.localDate;
-
-  const direction = (aValues: number[], bValues: number[]): number =>
-    aValues.length >= 4 && bValues.length >= 4 ? Math.sign(mean(aValues) - mean(bValues)) : 0;
-
-  const early = direction(
-    result.groupA.filter((o) => o.localDate < midpoint).map((o) => o.value),
-    result.groupB.filter((o) => o.localDate < midpoint).map((o) => o.value),
-  );
-  const late = direction(
-    result.groupA.filter((o) => o.localDate >= midpoint).map((o) => o.value),
-    result.groupB.filter((o) => o.localDate >= midpoint).map((o) => o.value),
-  );
-  return early !== 0 && early === late;
-}
-
-function checkHoldout(result: EvaluatedCandidate): { independent: boolean; holdoutReplicates: boolean; reason?: string } {
-  if (result.groupA.length < 16 || result.groupB.length < 16) return { independent: false, holdoutReplicates: false, reason: "Not enough days for a holdout split" };
-  const allDates = [...new Set([...result.groupA, ...result.groupB].map((o) => o.localDate))].sort();
-  const holdoutInfo = independentHoldoutPeriods(allDates, { holdoutFraction: 0.2, holdoutDays: 7 });
-  if (!holdoutInfo.independent) return { independent: false, holdoutReplicates: false, reason: holdoutInfo.reason };
-  const holdoutSet = new Set(holdoutInfo.holdoutDates);
-  const trainSet = new Set(holdoutInfo.trainDates);
-  const direction = (aValues: number[], bValues: number[]): number =>
-    aValues.length >= 4 && bValues.length >= 4 ? Math.sign(mean(aValues) - mean(bValues)) : 0;
-  const train = direction(
-    result.groupA.filter((o) => trainSet.has(o.localDate)).map((o) => o.value),
-    result.groupB.filter((o) => trainSet.has(o.localDate)).map((o) => o.value),
-  );
-  const holdout = direction(
-    result.groupA.filter((o) => holdoutSet.has(o.localDate)).map((o) => o.value),
-    result.groupB.filter((o) => holdoutSet.has(o.localDate)).map((o) => o.value),
-  );
-  return { independent: true, holdoutReplicates: train !== 0 && train === holdout };
-}
-
-interface Phrasing {
-  title: string;
-  statement: string;
-  sampleDescription: string;
-}
-
-/**
- * Deterministic phrasing.
- *
- * Every sentence a user reads about numbers is assembled here from the
- * computed values. The AI layer may later restate a finding, but it is given
- * these numbers and forbidden from producing new ones.
- */
-function phrase(result: EvaluatedCandidate, outcomeName: string, driverName?: string): Phrasing {
-  if (result.candidate.kind === "lagged-correlation" && result.correlation) {
-    const lag = result.lagDays ?? 0;
-    const when = lag === 0 ? "on the same day" : `${lag} day${lag === 1 ? "" : "s"} later`;
-    const direction = result.correlation.r > 0 ? "higher" : "lower";
-    return {
-      title: `${driverName} tracks with ${outcomeName.toLowerCase()} ${when}`,
-      statement: `Across ${result.sampleSize} days, days with more ${driverName?.toLowerCase()} were associated with ${direction} ${outcomeName.toLowerCase()} ${when} (${result.correlation.effect.label}).`,
-      sampleDescription: `${result.sampleSize} days with data for both`,
-    };
-  }
-
-  const comparison = result.comparison;
-  const higher = (comparison?.difference ?? 0) > 0;
-  const observations = result.observationCount ?? result.sampleSize;
-  // Counts quoted to the user are independent sittings, matching the n the
-  // statistics were computed on. Quoting raw item counts next to a p-value
-  // computed on sittings would overstate the evidence.
-  const countA = result.clusterCountA ?? result.groupA.length;
-  const countB = result.clusterCountB ?? result.groupB.length;
-  const relative = Number.isFinite(result.relativeDifference)
-    ? `${Math.abs(result.relativeDifference * 100).toFixed(1)}% ${higher ? "higher" : "lower"}`
-    : `${higher ? "higher" : "lower"}`;
-
-  const groupPhrase = result.groupALabel || "one group";
-  const versusPhrase = result.groupBLabel || "the rest";
-
-  return {
-    title: `${outcomeName} is ${higher ? "higher" : "lower"} ${groupPhrase}`,
-    statement: `Across ${result.sampleSize} separate sittings (${observations} recorded items), ${outcomeName.toLowerCase()} ${groupPhrase} was ${relative} than ${versusPhrase} (${comparison?.effect.label ?? "effect not estimable"}, ${countA} vs ${countB} sittings).`,
-    sampleDescription: `${countA} sittings ${groupPhrase} vs ${countB} ${versusPhrase}`,
-  };
-}
-
-function proposeNextAction(
-  result: EvaluatedCandidate,
-  confidenceLevel: string,
-  adjustmentSurvived: boolean,
-  outcome: MetricDefinition,
-): NextAction | null {
-  // Direction gate. `groupA` is the higher-scoring side by construction, so on
-  // a lower-is-better metric (calibration error, stress) it is the side to
-  // *avoid*. Without this check the engine cheerfully recommends doing more of
-  // whatever makes things worse.
-  const groupAIsBetter =
-    outcome.direction === "higher-better" ? true : outcome.direction === "lower-better" ? false : null;
-
-  if (groupAIsBetter === false) {
-    return {
-      kind: "observe",
-      summary: `Treat ${result.groupALabel} as the condition to avoid for ${outcome.name.toLowerCase()}`,
-      rationale: `${outcome.name} is better when lower, and it is higher ${result.groupALabel}. Acting on this means doing less of it, not more — worth confirming before you change anything.`,
-      effortHours: 0,
-    };
-  }
-
-  // An effect that vanishes under adjustment is not worth a fortnight of the
-  // user's life; more data will not fix a confound.
-  if (!adjustmentSurvived) {
-    return {
-      kind: "observe",
-      summary: "Keep watching this one rather than acting on it",
-      rationale: "The difference largely disappears once time of day is held constant, so it may not be a real effect of the behaviour itself.",
-      effortHours: 0,
-    };
-  }
-
-  if (confidenceLevel === "very-low") {
-    return {
-      kind: "collect-more-data",
-      summary: "Collect more sessions before drawing a conclusion",
-      rationale: `The pattern is suggestive but the evidence is thin at ${result.sampleSize} observations.`,
-      effortHours: 0,
-    };
-  }
-
-  if (result.candidate.kind === "exposure-window" && result.candidate.exposureMetricId) {
-    return {
-      kind: "run-experiment",
-      summary: `Run a crossover experiment to test whether ${result.groupALabel} genuinely changes the outcome`,
-      rationale: "The association is strong enough and the behaviour is something you control, which is exactly when an experiment is worth the effort.",
-      effortHours: 2,
-      experimentDesignId: `crossover:${result.candidate.id}`,
-    };
-  }
-
-  if (groupAIsBetter === null) {
-    return {
-      kind: "observe",
-      summary: "Watch this pattern as more data arrives",
-      rationale: `${outcome.name} has no inherently better direction, so there is nothing here to optimise towards.`,
-      effortHours: 0,
-    };
-  }
-
-  if (result.candidate.kind === "time-of-day" || result.candidate.kind === "attribute-split") {
-    return {
-      kind: "run-experiment",
-      summary: `Deliberately schedule sessions ${result.groupALabel} for two weeks and measure the difference`,
-      rationale: "You choose when and how you study, so this can be tested directly rather than only observed.",
-      effortHours: 1,
-      experimentDesignId: `before-after:${result.candidate.id}`,
-    };
-  }
-
-  return {
-    kind: "observe",
-    summary: "Watch this pattern as more data arrives",
-    rationale: "Not something you directly control, so there is no clean experiment to run.",
-    effortHours: 0,
   };
 }
 

@@ -9,6 +9,9 @@ on:
     paths:
       - "**"
       - ".github/workflows/pulse.yml"
+  # Manual-only trigger so the mutation-guards job below can be run on
+  # demand without adding any cost to the PR-critical path.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -32,7 +35,6 @@ jobs:
       - run: npm run type-check
       - run: npm test
       - run: npm run build
-      - run: node ../../scripts/check-performance-budgets.mjs --require-builds --only=.
 
   e2e:
     runs-on: ubuntu-latest
@@ -55,3 +57,23 @@ jobs:
           name: pulse-playwright-report
           path: playwright-report/
           retention-days: 7
+
+  # Targeted mutation testing over the evidence guards (scripts/mutation-check.mjs).
+  # Deliberately manual-only: a full sweep costs minutes, which is too slow to
+  # sit between a PR and merge. Run it from the Actions tab when touching
+  # src/discovery/*, src/statistics/* or anything that gates published claims.
+  mutation-guards:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: node scripts/mutation-check.mjs

@@ -68,6 +68,9 @@ import {
   type ExperimentCalendar,
 } from "./experiments/calendar.js";
 import { rankRecommendations, type Recommendation } from "./recommendations/rank.js";
+import { CalibrationLedger, type CalibrationAdapter } from "./history/calibration.js";
+import { PredictionOutcomeLedger, type PredictionLedgerAdapter } from "./predictions/tracker.js";
+import { selectEvents, summariseSelection, type SelectionFilter, type SelectionSummary } from "./events/select.js";
 import { FeedbackStore, type FeedbackAdapter } from "./recommendations/feedback.js";
 import {
   RecommendationValueTracker,
@@ -104,6 +107,10 @@ export interface PulseOptions {
   recommendationAdapter?: RecommendationValueAdapter;
   /** Persists finding corrections, dismissals and muted topics. */
   feedbackAdapter?: FeedbackAdapter;
+  /** Persists the confidence-calibration ledger (grades vs later outcomes). */
+  calibrationAdapter?: CalibrationAdapter;
+  /** Persists the prediction-vs-outcome ledger. */
+  predictionAdapter?: PredictionLedgerAdapter;
   /**
    * Negative-control outcome metrics: outcomes no exposure should move.
    * When set, every discovery whose exposure also tracks a control carries
@@ -128,6 +135,10 @@ export class Pulse {
   readonly contradictions: ContradictionLedger;
   readonly value: RecommendationValueTracker;
   readonly insightHistory: InsightHistory;
+  /** Confidence grades vs later outcomes — the calibration honesty loop. */
+  readonly calibration: CalibrationLedger;
+  /** Issued predictions resolved against observed outcomes. */
+  readonly predictions: PredictionOutcomeLedger;
   readonly insightCollections: InsightCollectionStore;
   readonly causalLibrary: CausalHypothesisLibrary;
   readonly timezone: string;
@@ -169,6 +180,8 @@ export class Pulse {
     this.contradictions = new ContradictionLedger(this.now);
     this.value = new RecommendationValueTracker(this.now, options.recommendationAdapter ?? null);
     this.insightHistory = new InsightHistory(options.historyAdapter);
+  this.calibration = new CalibrationLedger(options.calibrationAdapter);
+  this.predictions = new PredictionOutcomeLedger(options.predictionAdapter);
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
     this.syncEngine = new SyncEngine(this.store, this.consent);
@@ -178,6 +191,8 @@ export class Pulse {
   async load(): Promise<void> {
     await this.store.load();
     await this.insightHistory.load();
+  await this.calibration.load();
+  await this.predictions.load();
     await this.insightCollections.load();
     await this.causalLibrary.load();
     await this.value.load();
@@ -419,6 +434,7 @@ export class Pulse {
   private persistInsightHistory(): void {
     this.historyPersistQueue = this.historyPersistQueue
       .then(() => this.insightHistory.persist())
+      .then(() => this.calibration.persist())
       .catch((error: unknown) => {
         console.error("Pulse: failed to persist insight history", error);
       });
@@ -689,6 +705,16 @@ export class Pulse {
         result.verdict,
         design.replicatedFromDesignId ? `replication of ${design.replicatedFromDesignId}` : undefined,
       );
+      // And it is a calibration data point: this confidence grade, resolved
+      // against reality. The ledger answers "how often has 'high' meant
+      // high?" — the question every grade implicitly promises to answer.
+      this.calibration.record({
+        grade: result.confidence.level,
+        claimId: hypothesis.originFindingId,
+        resolvedAs:
+          result.verdict === "supported" ? "held" : result.verdict === "refuted" ? "reversed" : "unclear",
+        at: new Date(this.now()).toISOString(),
+      });
     }
     // And it lands in the causal library under the belief it tested, moving
     // that belief's standing when the verdict is decisive.
@@ -978,6 +1004,21 @@ export class Pulse {
       sourcePrecedence: options.sourcePrecedence,
       connectedSources: this.listConnectors().filter((c) => this.consent.isGranted(c.id)).map((c) => c.id),
     });
+  }
+
+  /**
+   * Selective deletion, confirmation-first by construction. The filter is
+   * evaluated twice on purpose: callers show `summariseSelection(matching)`
+   * before committing, so the user confirms exactly what will go — a typo in
+   * a filter must narrow the deletion, never widen it.
+   */
+  async deleteEvents(
+    filter: SelectionFilter,
+  ): Promise<{ summary: SelectionSummary; removed: number }> {
+    const { matching } = selectEvents(this.store.all(), filter);
+    const summary = summariseSelection(matching);
+    const removed = await this.store.deleteByIds(matching.map((event) => event.dedupeKey));
+    return { summary, removed };
   }
 
   // --- PRIVACY ----------------------------------------------------------
