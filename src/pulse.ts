@@ -69,6 +69,8 @@ import {
 } from "./experiments/calendar.js";
 import { rankRecommendations, type Recommendation } from "./recommendations/rank.js";
 import { CalibrationLedger, type CalibrationAdapter } from "./history/calibration.js";
+import { ForqOutcomeLedger, type ForqOutcomeAdapter } from "./forq/ledger.js";
+import { forqOutcomeReport, type ForqOutcomeReport } from "./forq/insights.js";
 import { createNVIDIAModel } from "./ai/nvidia.js";
 import { createOpenRouterModel } from "./ai/openrouter.js";
 import { narrate, type LanguageModel, type NarrativeRequest, type NarrativeResult } from "./ai/guard.js";
@@ -114,6 +116,8 @@ export interface PulseOptions {
   calibrationAdapter?: CalibrationAdapter;
   /** Persists the prediction-vs-outcome ledger. */
   predictionAdapter?: PredictionLedgerAdapter;
+  /** Persists the Forq outcome ledger (one immutable record per planned meal). */
+  forqAdapter?: ForqOutcomeAdapter;
   /**
    * The language model behind narrative rewrites. Three states, each honest:
    *  - undefined (default): auto-configure from the environment — an
@@ -152,6 +156,8 @@ export class Pulse {
   readonly calibration: CalibrationLedger;
   /** Issued predictions resolved against observed outcomes. */
   readonly predictions: PredictionOutcomeLedger;
+  /** One immutable outcome record per planned Forq meal. */
+  readonly forqOutcomes: ForqOutcomeLedger;
   /** The configured language model; undefined means narrate() stays deterministic. */
   readonly aiModel: LanguageModel | null | undefined;
   readonly insightCollections: InsightCollectionStore;
@@ -197,6 +203,7 @@ export class Pulse {
     this.insightHistory = new InsightHistory(options.historyAdapter);
   this.calibration = new CalibrationLedger(options.calibrationAdapter);
   this.predictions = new PredictionOutcomeLedger(options.predictionAdapter);
+  this.forqOutcomes = new ForqOutcomeLedger(options.forqAdapter);
   this.aiModel = options.aiModel !== undefined ? options.aiModel : createNVIDIAModel() ?? createOpenRouterModel();
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
@@ -209,6 +216,7 @@ export class Pulse {
     await this.insightHistory.load();
   await this.calibration.load();
   await this.predictions.load();
+  await this.forqOutcomes.load();
     await this.insightCollections.load();
     await this.causalLibrary.load();
     await this.value.load();
@@ -1001,6 +1009,17 @@ export class Pulse {
    */
   narrate(request: NarrativeRequest): Promise<NarrativeResult> {
     return narrate(request, this.aiModel ?? undefined);
+  }
+
+  /**
+   * Answers the six outcome questions over every sealed Forq record: did
+   * Forq save money, do pantry-first meals get cooked, which recommendations
+   * waste less, does batch cooking save time, are cook-time estimates
+   * accurate, and what predicts a skipped meal. Sections below their
+   * minimum-sample floors come back null rather than as confident noise.
+   */
+  forqInsights(): ForqOutcomeReport {
+    return forqOutcomeReport(this.forqOutcomes.list());
   }
 
   evidenceMetrics(): EvidenceMetrics {
