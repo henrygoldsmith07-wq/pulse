@@ -14,12 +14,18 @@
  */
 
 import { Pulse } from "../pulse.js";
-import type { PersistenceAdapter } from "../events/store.js";
+import type { AnyPersistenceAdapter } from "../events/store.js";
 import {
-  createEncryptedAdapter,
   createEncryptedBlobAdapter,
-  createLocalStorageBlobStorage,
+  createRecordCipher,
 } from "../privacy/encryption.js";
+import {
+  createBrowserKvDriver,
+  createIdbBlobStorage,
+  createIdbRecordAdapter,
+  migrateToLatest,
+  type KvDriver,
+} from "../events/idb.js";
 import type { InsightHistorySnapshot } from "../history/insight-history.js";
 import type { CausalLibrarySnapshot } from "../hypotheses/library.js";
 import type { RecommendationValueSnapshot } from "../recommendations/value.js";
@@ -40,6 +46,7 @@ import {
  * its legacy keys untouched, so exploring the demo can never write synthetic
  * rows into a real person's evidence base.
  */
+/** Legacy note: real mode now lives in IndexedDB under the `pulse-real-vault` database. */
 export const REAL_STORAGE_KEYS = {
   events: "pulse.real.events",
   history: "pulse.real.insight-history",
@@ -48,33 +55,51 @@ export const REAL_STORAGE_KEYS = {
   feedback: "pulse.real.feedback",
 } as const;
 
-export interface VaultAdapters {
-  events: PersistenceAdapter;
-  history: ReturnType<typeof createEncryptedBlobAdapter<InsightHistorySnapshot>>;
-  library: ReturnType<typeof createEncryptedBlobAdapter<CausalLibrarySnapshot>>;
-  value: ReturnType<typeof createEncryptedBlobAdapter<RecommendationValueSnapshot>>;
-  feedback: ReturnType<typeof createEncryptedBlobAdapter<FeedbackSnapshot>>;
+interface SnapshotAdapterOf<T> {
+  load(): Promise<T | null>;
+  save(snapshot: T): Promise<void>;
 }
 
-export function buildVaultAdapters(passphrase: string): VaultAdapters {
+export interface VaultAdapters {
+  events: RecordStoreAdapterLike;
+  history: SnapshotAdapterOf<InsightHistorySnapshot>;
+  library: SnapshotAdapterOf<CausalLibrarySnapshot>;
+  value: SnapshotAdapterOf<RecommendationValueSnapshot>;
+  feedback: SnapshotAdapterOf<FeedbackSnapshot>;
+}
+
+/** Structural stand-in so the facade's union type is honoured without importing the full interface. */
+type RecordStoreAdapterLike = AnyPersistenceAdapter & { putEvents: unknown };
+
+/**
+ * Builds the real vault's persistence stack:
+ *
+ *   driver (IndexedDB → localStorage → memory, strongest available)
+ *     → schema migrations to latest
+ *       → events as per-record AES-GCM sealed rows (key derived once)
+ *         → snapshots (history/library/value/feedback) as encrypted blobs
+ *
+ * The driver is injectable so tests run the identical path on memory.
+ */
+export async function buildVaultAdapters(
+  passphrase: string,
+  options: { driver?: KvDriver } = {},
+): Promise<VaultAdapters> {
+  const kv = options.driver ?? createBrowserKvDriver("pulse-real-vault");
+  await migrateToLatest(kv);
+  const cipher = await createRecordCipher(passphrase);
+  const codec = {
+    encode: (value: unknown) => cipher.encrypt(value),
+    decode: <T>(payload: string) => cipher.decrypt<T>(payload),
+  };
+  const snapshotAdapter = <T>(storeName: string): SnapshotAdapterOf<T> =>
+    createEncryptedBlobAdapter(createIdbBlobStorage(kv, storeName), passphrase);
   return {
-    events: createEncryptedAdapter(createLocalStorageBlobStorage(REAL_STORAGE_KEYS.events), passphrase),
-    history: createEncryptedBlobAdapter<InsightHistorySnapshot>(
-      createLocalStorageBlobStorage(REAL_STORAGE_KEYS.history),
-      passphrase,
-    ),
-    library: createEncryptedBlobAdapter<CausalLibrarySnapshot>(
-      createLocalStorageBlobStorage(REAL_STORAGE_KEYS.library),
-      passphrase,
-    ),
-    value: createEncryptedBlobAdapter<RecommendationValueSnapshot>(
-      createLocalStorageBlobStorage(REAL_STORAGE_KEYS.value),
-      passphrase,
-    ),
-    feedback: createEncryptedBlobAdapter<FeedbackSnapshot>(
-      createLocalStorageBlobStorage(REAL_STORAGE_KEYS.feedback),
-      passphrase,
-    ),
+    events: createIdbRecordAdapter(kv, { cipher: codec }) as unknown as RecordStoreAdapterLike,
+    history: snapshotAdapter<InsightHistorySnapshot>("history"),
+    library: snapshotAdapter<CausalLibrarySnapshot>("library"),
+    value: snapshotAdapter<RecommendationValueSnapshot>("value"),
+    feedback: snapshotAdapter<FeedbackSnapshot>("feedback"),
   };
 }
 
@@ -140,7 +165,7 @@ export function availableSources(): RealSource[] {
 
 /** Builds the real engine against the vault's encrypted adapters. */
 export async function createRealPulse(passphrase: string): Promise<Pulse> {
-  const adapters = buildVaultAdapters(passphrase);
+  const adapters = await buildVaultAdapters(passphrase);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const pulse = new Pulse({
     timezone,
@@ -263,3 +288,4 @@ export function startAutoSync(pulse: Pulse, options: { intervalMs?: number } = {
     document.removeEventListener("visibilitychange", onVisible);
   };
 }
+

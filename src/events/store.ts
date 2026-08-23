@@ -10,6 +10,7 @@
 import type { PulseEvent, SourceId } from "./schema.js";
 import { migrateEvent, needsMigration, type AnyStoredEvent } from "./migrate.js";
 import { toInstant } from "./time.js";
+import type { RecordStoreAdapter } from "./idb.js";
 
 export interface EventQuery {
   sources?: readonly SourceId[];
@@ -46,14 +47,28 @@ export interface PersistenceAdapter {
   save(snapshot: { events: PulseEvent[]; cursors: SyncCursor[] }): Promise<void>;
 }
 
+/** Snapshot-style or record-style; the store adapts its write strategy to whichever it is given. */
+export type AnyPersistenceAdapter = PersistenceAdapter | RecordStoreAdapter;
+
+function isRecordAdapter(adapter: AnyPersistenceAdapter): adapter is RecordStoreAdapter {
+  return "putEvents" in adapter;
+}
+
 export class MemoryEventStore {
   private byDedupeKey = new Map<string, PulseEvent>();
   private cursors = new Map<SourceId, SyncCursor>();
-  private readonly adapter: PersistenceAdapter | null;
+  private readonly adapter: AnyPersistenceAdapter | null;
+  private readonly recordAdapter: RecordStoreAdapter | null;
   private loaded = false;
+  /** Keys changed since the last successful flush — a delta persist writes only these. */
+  private dirtyEvents = new Set<string>();
+  private deletedEventKeys = new Set<string>();
+  private dirtyCursors = new Set<SourceId>();
+  private deletedCursors = new Set<SourceId>();
 
-  constructor(adapter?: PersistenceAdapter) {
+  constructor(adapter?: AnyPersistenceAdapter) {
     this.adapter = adapter ?? null;
+    this.recordAdapter = adapter && isRecordAdapter(adapter) ? adapter : null;
   }
 
   /** Rehydrates from the adapter, migrating anything written by an older build. */
@@ -62,7 +77,16 @@ export class MemoryEventStore {
       this.loaded = true;
       return;
     }
-    const snapshot = await this.adapter.load();
+    let corrupted: { store: string; key: string }[] = [];
+    let snapshot: { events: AnyStoredEvent[]; cursors: SyncCursor[] } | null;
+    const record = this.recordAdapter;
+    if (record) {
+      const all = await record.loadAll();
+      snapshot = { events: all.events, cursors: all.cursors };
+      corrupted = all.corrupted;
+    } else {
+      snapshot = await (this.adapter as PersistenceAdapter).load();
+    }
     if (snapshot) {
       for (const stored of snapshot.events) {
         const event = needsMigration(stored) ? migrateEvent(stored) : (stored as unknown as PulseEvent);
@@ -70,12 +94,42 @@ export class MemoryEventStore {
       }
       for (const cursor of snapshot.cursors) this.cursors.set(cursor.source, cursor);
     }
+    if (corrupted.length > 0) {
+      // Quarantine is loud, never silent: integrity failures are stated with
+      // their keys so a human can decide between backup restore and removal.
+      console.error(
+        `Pulse: ${corrupted.length} persisted record(s) failed the integrity check and were skipped: ` +
+          corrupted.map((c) => `${c.store}/${c.key}`).join(", "),
+      );
+    }
     this.loaded = true;
   }
 
   private async persist(): Promise<void> {
     if (!this.adapter) return;
-    await this.adapter.save({ events: this.all(), cursors: [...this.cursors.values()] });
+    if (!this.recordAdapter) {
+      await (this.adapter as PersistenceAdapter).save({ events: this.all(), cursors: [...this.cursors.values()] });
+      return;
+    }
+    // Delta path: write exactly what changed since the last successful
+    // flush. Deletes go first so a key that was removed and re-added inside
+    // one window cannot resurrect stale bytes.
+    const deletes = [...this.deletedEventKeys];
+    const cursorDeletes = [...this.deletedCursors];
+    if (deletes.length) await this.recordAdapter.deleteEventKeys(deletes);
+    for (const source of cursorDeletes) await this.recordAdapter.deleteCursor(source);
+    const events = [...this.dirtyEvents]
+      .map((key) => this.byDedupeKey.get(key))
+      .filter((event): event is PulseEvent => Boolean(event));
+    if (events.length) await this.recordAdapter.putEvents(events);
+    const cursors = [...this.dirtyCursors]
+      .map((source) => this.cursors.get(source))
+      .filter((cursor): cursor is SyncCursor => Boolean(cursor));
+    if (cursors.length) await this.recordAdapter.putCursors(cursors);
+    this.dirtyEvents.clear();
+    this.deletedEventKeys.clear();
+    this.dirtyCursors.clear();
+    this.deletedCursors.clear();
   }
 
   /**
@@ -102,6 +156,13 @@ export class MemoryEventStore {
     // backfill over already-persisted data would otherwise re-encrypt the
     // entire store on every reload, for no gain.
     if (result.inserted === 0 && result.updated === 0) return result;
+    for (const event of events) {
+      // A re-added key is an upsert again, not a pending delete.
+      if (this.recordAdapter) {
+        this.dirtyEvents.add(event.dedupeKey);
+        this.deletedEventKeys.delete(event.dedupeKey);
+      }
+    }
     await this.persist();
     return result;
   }
@@ -130,10 +191,14 @@ export class MemoryEventStore {
     for (const [key, event] of this.byDedupeKey) {
       if (event.source === source) {
         this.byDedupeKey.delete(key);
+        this.dirtyEvents.delete(key);
+        if (this.recordAdapter) this.deletedEventKeys.add(key);
         removed += 1;
       }
     }
     this.cursors.delete(source);
+    this.dirtyCursors.delete(source);
+    if (this.recordAdapter) this.deletedCursors.add(source);
     await this.persist();
     return removed;
   }
@@ -146,6 +211,8 @@ export class MemoryEventStore {
       const at = toInstant(event.occurredAt);
       if (event.source === source && at >= from && at < to) {
         this.byDedupeKey.delete(key);
+        this.dirtyEvents.delete(key);
+        if (this.recordAdapter) this.deletedEventKeys.add(key);
         removed += 1;
       }
     }
@@ -162,13 +229,22 @@ export class MemoryEventStore {
   async deleteByIds(dedupeKeys: readonly string[]): Promise<number> {
     let removed = 0;
     for (const key of dedupeKeys) {
-      if (this.byDedupeKey.delete(key)) removed += 1;
+      if (this.byDedupeKey.delete(key)) {
+        this.dirtyEvents.delete(key);
+        if (this.recordAdapter) this.deletedEventKeys.add(key);
+        removed += 1;
+      }
     }
     await this.persist();
     return removed;
   }
 
   async clear(): Promise<void> {
+    if (this.recordAdapter) await this.recordAdapter.clearAll();
+    this.dirtyEvents.clear();
+    this.deletedEventKeys.clear();
+    this.dirtyCursors.clear();
+    this.deletedCursors.clear();
     this.byDedupeKey.clear();
     this.cursors.clear();
     await this.persist();
@@ -189,6 +265,10 @@ export class MemoryEventStore {
       return;
     }
     this.cursors.set(cursor.source, cursor);
+    if (this.recordAdapter) {
+      this.dirtyCursors.add(cursor.source);
+      this.deletedCursors.delete(cursor.source);
+    }
     await this.persist();
   }
 

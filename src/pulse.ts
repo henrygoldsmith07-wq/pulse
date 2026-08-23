@@ -11,7 +11,7 @@
  */
 
 import type { PulseEvent, SourceId } from "./events/schema.js";
-import { MemoryEventStore, type PersistenceAdapter } from "./events/store.js";
+import { MemoryEventStore, type AnyPersistenceAdapter } from "./events/store.js";
 import { addDays, localDate, toInstant } from "./events/time.js";
 import { SyncEngine, type SyncOptions, type SyncReport } from "./connectors/sync.js";
 import type { Connector } from "./connectors/types.js";
@@ -101,7 +101,7 @@ import { reconcileEvents } from "./connectors/reconcile.js";
 
 export interface PulseOptions {
   timezone?: string;
-  adapter?: PersistenceAdapter;
+  adapter?: AnyPersistenceAdapter;
   /** Persists the insight history; without one the history lives for the process. */
   historyAdapter?: InsightHistoryAdapter;
   /** Persists user-authored insight collections; without one they live for the process. */

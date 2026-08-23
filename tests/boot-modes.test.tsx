@@ -101,7 +101,7 @@ describe("the gate flow", () => {
       onUnlockVault: vi.fn().mockResolvedValue("ok" as const),
       listSources: fakeSources,
       buildPulse: vi.fn().mockImplementation(async (pass: string) => {
-        const adapters = buildVaultAdapters(pass); // not used by the fake pulse
+        const adapters = await buildVaultAdapters(pass); // not used by the fake pulse
         void adapters;
         return new Pulse({ timezone: "UTC" });
       }),
