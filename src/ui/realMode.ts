@@ -271,6 +271,10 @@ export function startAutoSync(pulse: Pulse, options: { intervalMs?: number } = {
       // incremental boundary (it reads the whole store, but the ledgers it
       // feeds are idempotent under replay).
       pulse.discover();
+      // And the pre-registered study observes: on calendar days with a due
+      // checkpoint this freezes an as-of observation; otherwise it is a
+      // cheap no-op.
+      await pulse.study.runDay(pulse);
     } finally {
       running = false;
     }
