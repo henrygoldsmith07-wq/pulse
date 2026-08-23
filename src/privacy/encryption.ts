@@ -165,3 +165,52 @@ export function createEncryptedBlobAdapter<T>(storage: BlobStorage, passphrase: 
     },
   };
 }
+
+/**
+ * A cipher with the key derived ONCE.
+ *
+ * `encryptJson` runs PBKDF2 (310k iterations) on every call — correct for
+ * rare whole-snapshot writes, ruinous for per-record writes where years of
+ * history means thousands of records. This derives the key a single time and
+ * then pays only for AES-GCM per record, with a fresh IV every time.
+ * Same trust model, sane cost curve.
+ */
+export interface RecordCipher {
+  encrypt(value: unknown): Promise<string>;
+  decrypt<T>(payload: string): Promise<T>;
+}
+
+export async function createRecordCipher(passphrase: string): Promise<RecordCipher> {
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+  const key = await deriveKey(passphrase, salt);
+  return {
+    async encrypt(value: unknown): Promise<string> {
+      const iv = globalThis.crypto.getRandomValues(new Uint8Array(IV_BYTES));
+      const plaintext = new TextEncoder().encode(JSON.stringify(value));
+      const ciphertext = await subtle().encrypt({ name: "AES-GCM", iv: iv as unknown as BufferSource }, key, plaintext);
+      return JSON.stringify({
+        format: "pulse-record",
+        version: 1,
+        algorithm: "AES-GCM",
+        iterations: PBKDF2_ITERATIONS,
+        salt: toBase64(salt),
+        iv: toBase64(iv),
+        ciphertext: toBase64(new Uint8Array(ciphertext)),
+      });
+    },
+    async decrypt<T>(payload: string): Promise<T> {
+      const blob = JSON.parse(payload) as EncryptedBlob;
+      let plaintext: ArrayBuffer;
+      try {
+        plaintext = await subtle().decrypt(
+          { name: "AES-GCM", iv: fromBase64(blob.iv) as unknown as BufferSource },
+          key,
+          fromBase64(blob.ciphertext) as unknown as BufferSource,
+        );
+      } catch {
+        throw new Error("Could not decrypt record: wrong passphrase, or the data has been altered");
+      }
+      return JSON.parse(new TextDecoder().decode(plaintext)) as T;
+    },
+  };
+}
