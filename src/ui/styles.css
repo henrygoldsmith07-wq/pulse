@@ -863,3 +863,33 @@ select {
 .standing-control label {
   font-weight: 600;
 }
+
+/* --- Vault gate (real-user mode) ------------------------------------------ */
+.gate { max-width: 34rem; margin: 4rem auto; padding: 0 1.25rem; }
+.gate__title { font-size: 1.6rem; margin-bottom: 0.25rem; }
+.gate__lede { color: #667085; margin-top: 0; }
+.gate__cards { display: grid; gap: 0.75rem; margin-top: 1.5rem; }
+.gate__card { display: flex; flex-direction: column; gap: 0.35rem; text-align: left; padding: 1rem 1.1rem;
+  border: 1px solid #d0d5dd; border-radius: 12px; background: #fff; cursor: pointer; }
+.gate__card--primary { border-color: #7f56d9; box-shadow: 0 1px 2px rgba(16,24,40,.06); }
+.gate__card-title { font-weight: 600; }
+.gate__card-sub { color: #667085; font-size: 0.92rem; }
+.gate__form { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 1.25rem; max-width: 22rem; }
+.gate__input, .gate__days input { padding: 0.55rem 0.7rem; border: 1px solid #d0d5dd; border-radius: 8px; font-size: 1rem; }
+.gate__error { color: #b42318; margin: 0.25rem 0 0; }
+.gate__submit { align-self: flex-start; margin-top: 0.4rem; padding: 0.55rem 1.1rem; border-radius: 8px;
+  border: none; background: #7f56d9; color: #fff; font-weight: 600; cursor: pointer; }
+.gate__submit:disabled { opacity: 0.5; cursor: default; }
+.gate__link { background: none; border: none; color: #7f56d9; margin-top: 1rem; cursor: pointer; padding: 0; }
+.gate__sources { list-style: none; padding: 0; display: grid; gap: 0.5rem; margin: 1.25rem 0; }
+.gate__source { display: grid; grid-template-columns: auto auto 1fr; gap: 0.5rem 0.6rem; align-items: center;
+  padding: 0.6rem 0.75rem; border: 1px solid #eaecf0; border-radius: 10px; }
+.gate__source-label { font-weight: 600; }
+.gate__source-desc { grid-column: 2 / 4; color: #667085; font-size: 0.9rem; }
+.gate__badge { justify-self: end; font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px;
+  background: #fef0c7; color: #93370d; }
+.gate__days { display: inline-flex; gap: 0.5rem; align-items: center; color: #475467; }
+.gate__progress { list-style: none; padding: 0; font-size: 0.9rem; color: #475467; }
+.gate__progress-row--failed { color: #b42318; }
+.gate__progress-row--done { color: #067647; }
+.gate__note { color: #98a2b3; font-size: 0.85rem; }

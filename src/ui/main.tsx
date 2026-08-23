@@ -1,20 +1,29 @@
 /**
- * Browser entry point.
+ * Browser entry point — two boot modes behind one gate.
  *
- * Boots against the synthetic benchmark user so the app is explorable with no
- * accounts, no network and no real personal data. Real connectors are wired in
- * exactly the same way — `createSyntheticPulse` differs only in which reader
- * each connector is given.
+ * REAL: create/unlock this device's encrypted vault, connect sibling apps,
+ * import history, sync continuously and analyse real data. The passphrase
+ * unlocks AES-GCM adapters for every persisted store; nothing readable ever
+ * touches localStorage.
  *
- * The order below is deliberate: the fallback that ships in index.html must be
- * on screen before the engine takes the main thread, and a failure must reach
- * the page rather than only the console. See `boot.ts`.
+ * DEMO (`?mode=demo`, or one click from the gate): boots the synthetic
+ * benchmark user so the app is explorable with no accounts, no network and
+ * no real personal data. The demo keeps its own storage namespace and its
+ * fixed demo passphrase; a real vault can never be polluted by it.
+ *
+ * The order below is deliberate: the fallback that ships in index.html must
+ * be on screen before heavy work takes the main thread, and any failure must
+ * reach the page rather than only the console. See `boot.ts`.
  */
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
 import { afterPaint, renderBootFailure } from "./boot.js";
+import { PulseGate } from "./VaultGate.js";
+import { resolveBootMode, vaultExists } from "./vault.js";
+import { startAutoSync } from "./realMode.js";
+import type { Pulse } from "../pulse.js";
 import { addDays, localDayEnd } from "../events/time.js";
 import {
   createEncryptedAdapter,
@@ -25,8 +34,6 @@ import type { InsightHistorySnapshot } from "../history/insight-history.js";
 import type { CausalLibrarySnapshot } from "../hypotheses/library.js";
 import type { RecommendationValueSnapshot } from "../recommendations/value.js";
 import type { FeedbackSnapshot } from "../recommendations/feedback.js";
-import type { Pulse } from "../pulse.js";
-import "./styles.css";
 
 function rootElement(): Element {
   const container = document.getElementById("root");
@@ -34,24 +41,54 @@ function rootElement(): Element {
   return container;
 }
 
+let renderedRoot: ReturnType<typeof createRoot> | null = null;
+
+/** Renders the analysis UI once; later calls (StrictMode replays) reuse the root. */
+function renderRealApp(container: Element, pulse: Pulse): void {
+  // Continuous sync + incremental analysis belong to the real mode's
+  // lifecycle; stopping is moot because the page owns us.
+  startAutoSync(pulse);
+  renderedRoot ??= createRoot(container);
+  renderedRoot.render(
+    <StrictMode>
+      <App pulse={pulse} />
+    </StrictMode>,
+  );
+}
+
 async function boot(): Promise<void> {
   const container = rootElement();
-
-  // Hand the browser a frame to paint the fallback. Generating and scanning
-  // 180 days blocks everything that follows, so without this yield the reader
-  // waits on a blank page for the whole boot.
   await afterPaint();
 
-  // The synthetic harness pulls in every demo connector and generator. Keep
-  // that work out of the initial entry chunk so the fallback can paint before
-  // the demo engine is downloaded and constructed.
+  const mode = resolveBootMode(new URLSearchParams(globalThis.location?.search ?? ""), vaultExists());
+
+  if (mode === "demo") {
+    await bootDemoInto(container);
+    return;
+  }
+
+  renderedRoot ??= createRoot(container);
+  renderedRoot.render(
+    <StrictMode>
+      <PulseGate
+        initialMode={mode}
+        onDemo={() => {
+          void bootDemoInto(container);
+        }}
+        onReal={(pulse) => renderRealApp(container, pulse)}
+      />
+    </StrictMode>,
+  );
+}
+
+/**
+ * The synthetic benchmark user: identical wiring to real mode except which
+ * reader each connector is given. Kept byte-for-byte behaviourally stable —
+ * it is the demo contract, not scaffolding to refactor in passing.
+ */
+async function bootDemoInto(container: Element): Promise<void> {
   const { createSyntheticPulse } = await import("../synthetic/harness.js");
 
-  // The demo carries synthetic data only, so the at-rest key is a fixed demo
-  // passphrase — a real deployment would prompt for one. The event store,
-  // insight history, causal library, recommendation outcomes and finding
-  // corrections all go through AES-GCM adapters, so localStorage receives
-  // ciphertext rather than events or snapshots.
   const eventsAdapter = createEncryptedAdapter(
     createLocalStorageBlobStorage("pulse.events"),
     "pulse-demo-synthetic-only",
@@ -80,20 +117,11 @@ async function boot(): Promise<void> {
     recommendationAdapter,
     feedbackAdapter,
     includeHabit: true,
-    // Planted so the demo's insight history shows the habit correlation the
-    // connector exists to surface; see the generator's ground truth.
     habitAccuracyBoost: 0.16,
   });
 
-  // Restore the persisted stores before the scans below run. The deterministic
-  // backfill in `createSyntheticPulse` replays as duplicates once the events
-  // are on disk, so a reload merges rather than duplicates, and the history is
-  // replayed against what is already recorded.
   await pulse.load();
 
-  // Reconstruct the insight history as the data accumulated, so the history
-  // view shows the journey — insights appearing, strengthening and fading —
-  // rather than a single point-in-time photograph.
   const timezone = user.timezone;
   const throughDay = (dayIndex: number): string =>
     new Date(localDayEnd(addDays(user.startDate, dayIndex), timezone)).toISOString();
@@ -101,16 +129,14 @@ async function boot(): Promise<void> {
   pulse.discover({ through: throughDay(119) });
   pulse.discover();
 
-  // Seed the causal library with the strongest current findings so the tab
-  // has a working record to show. Promotions are idempotent, so a reload that
-  // replays the whole boot never duplicates them.
   for (const finding of pulse.findings().slice(0, 3)) {
     pulse.promoteFindingToLibrary(finding);
   }
 
   seedDemoClaims(pulse);
 
-  createRoot(container).render(
+  renderedRoot ??= createRoot(container);
+  renderedRoot.render(
     <StrictMode>
       <App pulse={pulse} />
     </StrictMode>,
