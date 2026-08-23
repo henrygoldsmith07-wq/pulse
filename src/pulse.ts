@@ -71,6 +71,8 @@ import { rankRecommendations, type Recommendation } from "./recommendations/rank
 import { CalibrationLedger, type CalibrationAdapter } from "./history/calibration.js";
 import { ForqOutcomeLedger, type ForqOutcomeAdapter } from "./forq/ledger.js";
 import { forqOutcomeReport, type ForqOutcomeReport } from "./forq/insights.js";
+import { StudyRunner, chainAnalysis, type StudyAdapter, type StudyStatus } from "./study/runner.js";
+import { protocolFingerprint, STUDY_PROTOCOL, type ProtocolDoc } from "./study/protocol.js";
 import { createNVIDIAModel } from "./ai/nvidia.js";
 import { createOpenRouterModel } from "./ai/openrouter.js";
 import { narrate, type LanguageModel, type NarrativeRequest, type NarrativeResult } from "./ai/guard.js";
@@ -118,6 +120,8 @@ export interface PulseOptions {
   predictionAdapter?: PredictionLedgerAdapter;
   /** Persists the Forq outcome ledger (one immutable record per planned meal). */
   forqAdapter?: ForqOutcomeAdapter;
+  /** Persists longitudinal study checkpoints (pre-registered observation calendar). */
+  studyAdapter?: StudyAdapter;
   /**
    * The language model behind narrative rewrites. Three states, each honest:
    *  - undefined (default): auto-configure from the environment — an
@@ -158,6 +162,8 @@ export class Pulse {
   readonly predictions: PredictionOutcomeLedger;
   /** One immutable outcome record per planned Forq meal. */
   readonly forqOutcomes: ForqOutcomeLedger;
+  /** The pre-registered longitudinal study over this device's real history. */
+  readonly study: StudyRunner;
   /** The configured language model; undefined means narrate() stays deterministic. */
   readonly aiModel: LanguageModel | null | undefined;
   readonly insightCollections: InsightCollectionStore;
@@ -204,6 +210,7 @@ export class Pulse {
   this.calibration = new CalibrationLedger(options.calibrationAdapter);
   this.predictions = new PredictionOutcomeLedger(options.predictionAdapter);
   this.forqOutcomes = new ForqOutcomeLedger(options.forqAdapter);
+  this.study = new StudyRunner(options.studyAdapter);
   this.aiModel = options.aiModel !== undefined ? options.aiModel : createNVIDIAModel() ?? createOpenRouterModel();
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
@@ -217,6 +224,7 @@ export class Pulse {
   await this.calibration.load();
   await this.predictions.load();
   await this.forqOutcomes.load();
+  await this.study.load();
     await this.insightCollections.load();
     await this.causalLibrary.load();
     await this.value.load();
@@ -1020,6 +1028,30 @@ export class Pulse {
    */
   forqInsights(): ForqOutcomeReport {
     return forqOutcomeReport(this.forqOutcomes.list());
+  }
+
+  /** The pre-registered protocol this study runs under. */
+  studyProtocol(): ProtocolDoc {
+    return STUDY_PROTOCOL;
+  }
+
+  /** The protocol's tamper seal — changes if measurement rules ever change. */
+  studyFingerprint(): string {
+    return protocolFingerprint();
+  }
+
+  /** Where the longitudinal study stands: phase, frozen checkpoints, chain screening. */
+  studyStatus(): StudyStatus {
+    return this.study.status(this);
+  }
+
+  /**
+   * Phase-3 cascade screening: does the evidence support
+   * exercise → sleep → readiness → study duration → accuracy as a chain,
+   * rather than only a raw first↔last correlation?
+   */
+  chainAnalysis(chain?: readonly string[]): ReturnType<typeof chainAnalysis> {
+    return chainAnalysis(this, chain);
   }
 
   evidenceMetrics(): EvidenceMetrics {
