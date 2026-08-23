@@ -20,3 +20,4 @@ export * from "./ask/index.js";
 export * from "./history/index.js";
 export * from "./synthetic/index.js";
 export * from "./validation/index.js";
+export * from "./forq/index.js";
