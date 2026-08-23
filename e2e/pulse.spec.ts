@@ -44,7 +44,11 @@ const test = base.extend<{ page: Page }>({
   page: async ({ browser }, use) => {
     if (!sharedPage) {
       sharedPage = await browser.newPage();
-      await sharedPage.goto("/");
+      // ?mode=demo, not "/": resolveBootMode() sends a visitor with no vault to
+      // the "choice" gate, so a bare "/" now stops on the chooser and never
+      // boots the synthetic user. This suite is entirely about the demo, so ask
+      // for it explicitly rather than depending on what the gate defaults to.
+      await sharedPage.goto("/?mode=demo");
       await expect(sharedPage.getByRole("heading", { name: "Pulse", level: 1 })).toBeVisible();
       // The demo boots against a synthetic user; wait for the engine to finish.
       await expect(sharedPage.getByRole("heading", { name: "What Pulse believes" })).toBeVisible({ timeout: 60_000 });
