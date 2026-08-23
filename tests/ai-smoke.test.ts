@@ -1,21 +1,30 @@
 /**
- * Live smoke test for the OpenRouter integration — OPT-IN.
+ * Live AI smoke test — OPT-IN.
  *
- * Skipped unless OPENROUTER_API_KEY is present in the environment or a local
- * .env file, so CI never makes network calls and the suite stays hermetic.
- * Run it explicitly when you want to prove the key, the allowlist mapping
- * and the provider plumbing all work end to end:
+ * Skipped unless NVIDIA_API_KEY or OPENROUTER_API_KEY is present in the
+ * environment or a local .env file, so CI never makes network calls. Run it
+ * explicitly when you want to prove the key, the allowlist mapping and the
+ * provider plumbing all work end to end:
  *
  *   npx vitest run tests/ai-smoke.test.ts
  *
- * Uses the exact same createOpenRouterModel() code path as production, then
+ * Uses the exact production provider code path (NVIDIA preferred), then
  * pushes the live reply through narrate()'s numeric guard. Never prints the
  * key.
  */
 
 import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
-import { createOpenRouterModel, resolveOpenRouterModel, DEFAULT_OPENROUTER_MODEL } from "../src/ai/openrouter.js";
+import {
+  createNVIDIAModel,
+  resolveNVIDIAModel,
+  DEFAULT_NVIDIA_MODEL,
+} from "../src/ai/nvidia.js";
+import {
+  createOpenRouterModel,
+  resolveOpenRouterModel,
+  DEFAULT_OPENROUTER_MODEL,
+} from "../src/ai/openrouter.js";
 import { narrate } from "../src/ai/guard.js";
 
 // Minimal .env loader: KEY=VALUE lines, # comments, never overrides real env.
@@ -27,34 +36,48 @@ for (const line of readFileSync(new URL("../.env", import.meta.url), "utf8").spl
   }
 }
 
-const apiKey = process.env.OPENROUTER_API_KEY ?? "";
+/** NVIDIA preferred; OpenRouter is the fallback plan. */
+const nvidiaSelector = process.env.NVIDIA_MODEL ?? DEFAULT_NVIDIA_MODEL;
+const openrouterSelector = process.env.OPENROUTER_MODEL ?? DEFAULT_OPENROUTER_MODEL;
+const provider = process.env.NVIDIA_API_KEY
+  ? ({
+      name: "NVIDIA",
+      create: () => createNVIDIAModel({ apiKey: process.env.NVIDIA_API_KEY }),
+      slug: () => resolveNVIDIAModel(nvidiaSelector),
+    } as const)
+  : process.env.OPENROUTER_API_KEY
+    ? ({
+        name: "OpenRouter",
+        create: () => createOpenRouterModel({ apiKey: process.env.OPENROUTER_API_KEY }),
+        slug: () => resolveOpenRouterModel(openrouterSelector),
+      } as const)
+    : null;
 
-describe.skipIf(!apiKey)("live OpenRouter smoke test", () => {
-  it("completes one tiny request through the production provider", { timeout: 60_000 }, async () => {
-    const model = createOpenRouterModel({ apiKey, model: DEFAULT_OPENROUTER_MODEL });
+describe.skipIf(!provider)("live AI smoke test", () => {
+  it("completes one tiny request through the production provider", { timeout: 90_000 }, async () => {
+    const model = provider!.create();
     expect(model).not.toBeNull();
 
     try {
       const text = await model!.complete("Reply with exactly one word: READY", { maxTokens: 16 });
       expect(typeof text).toBe("string");
       expect(text.length).toBeGreaterThan(0);
-      console.log(`[ai-smoke] ${resolveOpenRouterModel(DEFAULT_OPENROUTER_MODEL)} replied: ${text.trim().slice(0, 80)}`);
+      console.log(`[ai-smoke] ${provider!.name}/${provider!.slug()} replied: ${text.trim().slice(0, 80)}`);
     } catch (error) {
-      // A daily-quota 429 proves everything the smoke test exists to prove —
-      // key valid, slug mapped, endpoint reachable — while telling you the
-      // honest operational state. Only that exact condition passes here.
+      // A quota 429 proves everything the smoke test exists to prove — key
+      // valid, slug mapped, endpoint reachable — while telling you the honest
+      // operational state. Only that exact condition passes here.
       const message = error instanceof Error ? error.message : String(error);
       if (/429/.test(message) && /rate limit/i.test(message)) {
-        console.warn("[ai-smoke] CONNECTED, but the account's free-model daily quota is exhausted.");
-        console.warn("[ai-smoke] Free tier allows ~50 requests/day; credits raise it to 1000/day.");
+        console.warn(`[ai-smoke] CONNECTED, but ${provider!.name}'s rate/quota limit is currently exhausted.`);
         return;
       }
       throw error;
     }
   });
 
-  it("the numeric guard still governs live output end to end", { timeout: 60_000 }, async () => {
-    const model = createOpenRouterModel({ apiKey })!;
+  it("the numeric guard still governs live output end to end", { timeout: 90_000 }, async () => {
+    const model = provider!.create()!;
     const result = await narrate(
       {
         deterministic: "Study accuracy held steady this week.",
