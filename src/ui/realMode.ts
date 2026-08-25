@@ -30,6 +30,7 @@ import type { InsightHistorySnapshot } from "../history/insight-history.js";
 import type { CausalLibrarySnapshot } from "../hypotheses/library.js";
 import type { RecommendationValueSnapshot } from "../recommendations/value.js";
 import type { FeedbackSnapshot } from "../recommendations/feedback.js";
+import { applySavedAi } from "../ai/settings.js";
 import type { Connector } from "../connectors/types.js";
 import {
   createReviseCloudConnector,
@@ -174,10 +175,14 @@ export async function createRealPulse(passphrase: string): Promise<Pulse> {
     libraryAdapter: adapters.library,
     recommendationAdapter: adapters.value,
     feedbackAdapter: adapters.feedback,
-    // aiModel stays auto: an NVIDIA/OpenRouter key in the environment upgrades
-    // narrative phrasing, and its absence degrades to deterministic copy.
+    // AI mode is the user's explicit Settings choice (OFFLINE / BYOK / LOCAL);
+    // nothing auto-configures from project secrets in a browser build.
   });
   await pulse.load();
+
+  // Apply the user's OFFLINE / BYOK / LOCAL choice before anything renders.
+  await applySavedAi(pulse);
+
   return pulse;
 }
 
@@ -292,4 +297,5 @@ export function startAutoSync(pulse: Pulse, options: { intervalMs?: number } = {
     document.removeEventListener("visibilitychange", onVisible);
   };
 }
+
 

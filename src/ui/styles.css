@@ -912,3 +912,14 @@ select {
   cursor: pointer; padding: 0; }
 .settings__section { margin: 1.6rem 0; }
 .settings__section > h2 { margin-bottom: 0.25rem; }
+
+/* --- AI settings ------------------------------------------------------------ */
+.ai-settings__modes { display: grid; gap: 0.5rem; margin: 0.75rem 0; border: none; padding: 0; }
+.ai-settings__mode { display: flex; gap: 0.55rem; align-items: flex-start; }
+.ai-settings__mode span { color: #475467; }
+.ai-settings__byok, .ai-settings__local { display: grid; gap: 0.5rem; max-width: 24rem; margin: 0.75rem 0; }
+.ai-settings__byok select, .ai-settings__byok input, .ai-settings__local input {
+  padding: 0.5rem 0.65rem; border: 1px solid #d0d5dd; border-radius: 8px; font-size: 0.95rem; }
+.ai-settings__save { padding: 0.5rem 1rem; border-radius: 8px; border: none; background: #7f56d9;
+  color: #fff; font-weight: 600; cursor: pointer; }
+.ai-settings__status { color: #067647; }

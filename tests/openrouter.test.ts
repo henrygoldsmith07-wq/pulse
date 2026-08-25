@@ -245,9 +245,11 @@ describe("the Pulse facade narrate() seam", () => {
     expect(pulse.aiModel).toBeNull();
   });
 
-  it("auto-configures from the environment when a key exists", () => {
+  it("the constructor never self-configures — AI is opt-in via Settings or explicit injection", () => {
+    // Even with a project key in the environment, the facade stays
+    // deterministic until the user opts in (BYOK / LOCAL / explicit model).
     process.env.OPENROUTER_API_KEY = "env-key";
     const pulse = new Pulse({ timezone: "UTC" });
-    expect(pulse.aiModel).not.toBeNull();
+    expect(pulse.aiModel).toBeNull();
   });
 });
