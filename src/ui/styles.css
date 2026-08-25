@@ -893,3 +893,22 @@ select {
 .gate__progress-row--failed { color: #b42318; }
 .gate__progress-row--done { color: #067647; }
 .gate__note { color: #98a2b3; font-size: 0.85rem; }
+
+/* --- Primary navigation (Today / Discover / Test / Settings) --------------- */
+.primary-tabs { display: flex; gap: 0.6rem; list-style: none; padding: 0; margin: 0.75rem 0; flex-wrap: wrap; }
+.primary-tabs .tab--primary { display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem;
+  padding: 0.55rem 0.9rem; border-radius: 10px; border: 1px solid #d0d5dd; background: #fff; cursor: pointer; }
+.primary-tabs .tab__label { font-weight: 700; }
+.primary-tabs .tab__question { font-size: 0.78rem; color: #667085; }
+.primary-tabs .tab--active { border-color: #7f56d9; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
+.tabs--secondary { margin-top: -0.35rem; }
+.today { max-width: 46rem; }
+.today__header h2 { margin-bottom: 0.15rem; }
+.today__section { margin: 1.4rem 0; }
+.today__list { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
+.today__item { padding: 0.65rem 0.85rem; border: 1px solid #eaecf0; border-radius: 10px; background: #fff; }
+.today__item--highlight { border-left: 4px solid #7f56d9; font-weight: 500; }
+.today__discover { margin-top: 1rem; background: none; border: none; color: #7f56d9; font-size: 0.95rem;
+  cursor: pointer; padding: 0; }
+.settings__section { margin: 1.6rem 0; }
+.settings__section > h2 { margin-bottom: 0.25rem; }
