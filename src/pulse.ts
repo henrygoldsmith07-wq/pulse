@@ -72,6 +72,7 @@ import { CalibrationLedger, type CalibrationAdapter } from "./history/calibratio
 import { ForqOutcomeLedger, type ForqOutcomeAdapter } from "./forq/ledger.js";
 import { forqOutcomeReport, type ForqOutcomeReport } from "./forq/insights.js";
 import { computeRelationshipConfidence } from "./confidence/layers.js";
+import { selfAssess, type SelfAssessment } from "./evaluate/self-assessment.js";
 import { StudyRunner, chainAnalysis, type StudyAdapter, type StudyStatus } from "./study/runner.js";
 import { protocolFingerprint, STUDY_PROTOCOL, type ProtocolDoc } from "./study/protocol.js";
 import { narrate, type LanguageModel, type NarrativeRequest, type NarrativeResult } from "./ai/guard.js";
@@ -1094,6 +1095,16 @@ export class Pulse {
     options: { outcomeMetricId: string; exposureMetricId: string; windowDays?: number },
   ): ReturnType<typeof computeRelationshipConfidence> {
     return computeRelationshipConfidence(this, options);
+  }
+
+  /**
+   * Pulse graded on its own performance: prediction accuracy, recommendation
+   * outcomes, insight replication and experiment yields, broken down per
+   * subsystem with conservative grades and explicit recommend/no-recommend
+   * gates. Epistemic honesty as an interface.
+   */
+  selfAssessment(): SelfAssessment {
+    return selfAssess(this);
   }
 
   evidenceMetrics(): EvidenceMetrics {

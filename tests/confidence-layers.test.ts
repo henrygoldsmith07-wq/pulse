@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Layered data confidence: every layer sourced from its owning subsystem,
  * nulls where evidence is absent, weakest-layer readings, and facade wiring.
  */
@@ -24,7 +24,7 @@ describe("layered confidence over the synthetic user", () => {
     expect(discovery.findings.length).toBeGreaterThan(0);
 
     const finding = discovery.findings[0]!;
-    const [outcomeMetricId, exposureMetricId] = finding.metricIds;
+    const [outcomeMetricId, exposureMetricId] = finding.metricIds as [string, string];
     const layered = harness.pulse.relationshipConfidence({ outcomeMetricId, exposureMetricId });
 
     // Every standard layer is present, in order, plus action when linked.
@@ -89,7 +89,7 @@ describe("layered confidence over the synthetic user", () => {
     harness.pulse.discover();
     const recommendation = harness.pulse.recommendations()[0];
     if (!recommendation) return; // seed-dependent; the dedicated suite covers the maths
-    const [a, b] = recommendation.metricIds;
+    const [a, b] = recommendation.metricIds as [string, string];
     const layered = harness.pulse.relationshipConfidence({ outcomeMetricId: a, exposureMetricId: b ?? a });
     const action = layered.layers.find((l) => l.id === "action");
     expect(action).toBeDefined();
@@ -133,3 +133,4 @@ describe("assembly logic (pure)", () => {
     expect(report.reading).toMatch(/keep collecting/i);
   });
 });
+
