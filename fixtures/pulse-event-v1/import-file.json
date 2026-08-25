@@ -1,0 +1,22 @@
+{
+  "protocol": "pulse.export",
+  "exportVersion": 1,
+  "app": "file-import",
+  "appVersion": "1.0.0",
+  "generatedAt": "2026-08-15T12:00:00.000Z",
+  "events": [
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "file-import",
+      "sourceVersion": "1.0.0",
+      "id": "sleep-diary-2026-08-14",
+      "eventType": "import.sleep-diary.night",
+      "category": "wellbeing",
+      "occurredAt": "2026-08-14T23:30:00.000Z",
+      "timezone": "Europe/London",
+      "metrics": { "hours": 6.8 },
+      "attributes": { "device": "oura ring export" }
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "protocol": "pulse.export",
+  "exportVersion": 1,
+  "app": "revise",
+  "appVersion": "1.9.0",
+  "generatedAt": "2026-08-21T16:20:00.000Z",
+  "events": [
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "revise",
+      "sourceVersion": "1.9.0",
+      "id": "review-bio-2026-08-21-a",
+      "eventType": "revise.review",
+      "category": "study",
+      "occurredAt": "2026-08-21T15:40:00.000Z",
+      "timezone": "Europe/London",
+      "subject": "biology-paper-2",
+      "durationMs": 1320000,
+      "metrics": {
+        "accuracy": 0.86,
+        "questions": 24,
+        "response_time": 21.5
+      },
+      "attributes": {
+        "confidence": 4,
+        "method": "spaced"
+      }
+    }
+  ]
+}

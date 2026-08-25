@@ -163,6 +163,8 @@ export type {
 
 // --- Making sense of several sources at once -------------------------------
 export { reconcileEvents } from "./reconcile.js";
+export { createProtocolSourceConnector } from "./protocol.js";
+export type { ProtocolConnectorOptions, ProtocolStorageLike } from "./protocol.js";
 export type {
   DuplicateGroup,
   ReconcileOptions,
