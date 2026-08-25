@@ -67,9 +67,9 @@ const TABS: { id: TabId; label: string }[] = [
 export type PrimaryId = "today" | "discover" | "test";
 
 export const PRIMARY_TABS: { id: PrimaryId; label: string; question: string; defaultTab: TabId }[] = [
-  { id: "today", label: "Today", question: "What should I know or do?", defaultTab: "today" },
-  { id: "discover", label: "Discover", question: "What has Pulse learned?", defaultTab: "evidence" },
-  { id: "test", label: "Test", question: "What should we test?", defaultTab: "experiments" },
+  { id: "today", label: "Today", question: "Action.", defaultTab: "today" },
+  { id: "discover", label: "Discover", question: "What Pulse thinks it has learned.", defaultTab: "evidence" },
+  { id: "test", label: "Test", question: "Active experiments.", defaultTab: "experiments" },
 ];
 
 export const DISCOVER_TABS: TabId[] = ["evidence", "timeline", "history", "search", "insights"];
@@ -530,8 +530,8 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                 <article key={entry.signature} className="card history-entry">
                   <h3>{entry.title}</h3>
                   <p className="muted">
-                    First seen {entry.firstSeenAt.slice(0, 10)} Â· last seen {entry.lastSeenAt.slice(0, 10)} Â· present
-                    in {entry.appearances} of {entry.episodes.length} scan(s) Â· {REPLICATION_LABEL[entry.latestStatus]}
+                    First seen {entry.firstSeenAt.slice(0, 10)} · last seen {entry.lastSeenAt.slice(0, 10)} · present
+                    in {entry.appearances} of {entry.episodes.length} scan(s) · {REPLICATION_LABEL[entry.latestStatus]}
                   </p>
                   <ul className="history-episodes">
                     {entry.episodes.map((episode, index) => (
@@ -543,7 +543,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                             {episode.change === "reversed" && episode.previousEffectLabel
                               ? `${episode.previousEffectLabel} â†’ ${episode.finding.effect.label}`
                               : `effect ${episode.finding.effect.label}`}{" "}
-                            Â· {episode.finding.confidence.level} confidence Â· n={episode.finding.sampleSize}
+                            · {episode.finding.confidence.level} confidence · n={episode.finding.sampleSize}
                           </span>
                         ) : (
                           <span className="muted">{episode.note ?? "No longer meets the evidence bar"}</span>
@@ -557,7 +557,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
             <h2>Worth doing next</h2>
             <p className="muted">
-              Recommendation value: {funnel.recommended} shown Â· {funnel.accepted} accepted Â· {funnel.followed} followed Â·{" "}
+              Recommendation value: {funnel.recommended} shown · {funnel.accepted} accepted · {funnel.followed} followed ·{" "}
               {funnel.measured} measured ({funnel.helped} helped, {funnel.didNotHelp} did not)
             </p>
             {recommendations.length === 0 ? (
@@ -694,19 +694,8 @@ function TodayPanel({
     <section className="today" aria-labelledby="today-heading">
       <header className="today__header">
         <h2 id="today-heading">{greeting}</h2>
-        <p className="muted">What should you know or do today? Three things worth knowing, one thing worth doing.</p>
+        <p className="muted">One action worth taking, then three things worth knowing.</p>
       </header>
-
-      <section className="today__section" aria-labelledby="three-things-heading">
-        <h3 id="three-things-heading">3 things worth knowing</h3>
-        <ol className="today__list">
-          {threeThings.slice(0, 3).map((thing, index) => (
-            <li key={index} className={index === 0 ? "today__item today__item--highlight" : "today__item"}>
-              {thing}
-            </li>
-          ))}
-        </ol>
-      </section>
 
       <section className="today__section" aria-labelledby="recommended-heading">
         <h3 id="recommended-heading">Recommended today</h3>
@@ -757,8 +746,19 @@ function TodayPanel({
         )}
       </section>
 
+      <section className="today__section" aria-labelledby="three-things-heading">
+        <h3 id="three-things-heading">3 things worth knowing</h3>
+        <ol className="today__list">
+          {threeThings.slice(0, 3).map((thing, index) => (
+            <li key={index} className={index === 0 ? "today__item today__item--highlight" : "today__item"}>
+              {thing}
+            </li>
+          ))}
+        </ol>
+      </section>
+
       <button type="button" className="today__discover" onClick={() => setTab("evidence")}>
-        Discover â†’ What has Pulse learned?
+        Discover → What has Pulse learned?
       </button>
     </section>
   );
@@ -888,7 +888,7 @@ function HistoryPanel({
               </span>
             </header>
             <p className="muted">
-              First seen {formatDay(entry.firstSeenAt)} Â· last seen {formatDay(entry.lastSeenAt)} Â· {entry.appearances}{" "}
+              First seen {formatDay(entry.firstSeenAt)} · last seen {formatDay(entry.lastSeenAt)} · {entry.appearances}{" "}
               appearance(s) across {scanCount} scan(s)
             </p>
             <ol className="history-entry__episodes">
@@ -990,6 +990,69 @@ function ExperimentsPanel({
   return (
     <section role="tabpanel" id="panel-experiments" aria-labelledby="tab-experiments" tabIndex={-1}>
       <h2>Personal experiments</h2>
+      {calendar.entries.length > 0 ? (
+        <div className="card">
+          <p>
+            <strong>{calendar.summary.active}</strong> active ·{" "}
+            <strong>{calendar.summary.upcoming}</strong> upcoming ·{" "}
+            <strong>{calendar.summary.completed}</strong> awaiting analysis ·{" "}
+            <strong>{calendar.summary.analysed}</strong> analysed
+            {calendar.nextAnalysisDate ? <> — next analysis {calendar.nextAnalysisDate}</> : null}
+          </p>
+          {calendar.conflicts.length > 0 ? (
+            <div className="calendar__conflict" role="alert">
+              <p>
+                <strong>{calendar.conflicts.length === 1 ? "Scheduling conflict" : "Scheduling conflicts"}:</strong>{" "}
+                {calendar.conflicts.length === 1
+                  ? "one day has"
+                  : `${calendar.conflicts.length} days have`}{" "}
+                more than one experiment assigned — you would be asked to run both.
+              </p>
+              <ul>
+                {calendar.conflicts.map((conflict) => (
+                  <li key={conflict.date}>
+                    {conflict.date}: {conflict.titles.join(" and ")}
+                    {conflict.sameMetric ? <> both target {conflict.metricIds.join(", ")}</> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {calendar.active.some((entry) => entry.todayCondition) ? (
+            <ul>
+              {calendar.active
+                .filter((entry) => entry.todayCondition)
+                .map((entry) => (
+                  <li key={entry.design.id}>
+                    <strong>Today:</strong> {entry.design.title} — 
+                    {entry.todayCondition === "A" ? entry.design.conditionA.label : entry.design.conditionB.label}
+                    {entry.todayPeriod
+                      ? ` · Day ${entry.todayPeriod.dayInPeriod}/${entry.todayPeriod.period.dayCount}`
+                      : null}
+                    : {entry.todayInstruction}
+                  </li>
+                ))}
+            </ul>
+          ) : null}
+          {calendar.schedule.length > 0 ? (
+            <details>
+              <summary>Upcoming schedule ({calendar.schedule.length} assignments)</summary>
+              <ul>
+                {calendar.schedule.map((assignment) => (
+                  <li
+                    key={`${assignment.date}-${assignment.experimentId}`}
+                    className={conflictDates.has(assignment.date) ? "warn" : undefined}
+                  >
+                    {assignment.date}: {assignment.title} — {assignment.period}
+                    {conflictDates.has(assignment.date) ? " — conflicts with another experiment" : ""}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
+
       <section className="card" aria-labelledby="experiment-templates-heading">
         <h3 id="experiment-templates-heading">Experiment templates</h3>
         <p>
@@ -1007,7 +1070,7 @@ function ExperimentsPanel({
             {hypotheses.length === 0 ? <option value="">No testable hypotheses yet</option> : null}
             {hypotheses.map((hypothesis) => (
               <option key={hypothesis.id} value={hypothesis.id}>
-                {hypothesis.outcomeMetricId} Â· {hypothesis.status}
+                {hypothesis.outcomeMetricId} · {hypothesis.status}
               </option>
             ))}
           </select>
@@ -1020,7 +1083,7 @@ function ExperimentsPanel({
           >
             {templates.map((template) => (
               <option key={template.id} value={template.id}>
-                {template.name} Â· v{template.version}
+                {template.name} · v{template.version}
               </option>
             ))}
           </select>
@@ -1039,7 +1102,7 @@ function ExperimentsPanel({
         <ul>
           {templates.map((template) => (
             <li key={template.id}>
-              <strong>{template.name} Â· v{template.version}</strong> â€” {template.description}
+              <strong>{template.name} · v{template.version}</strong> — {template.description}
               <ul>
                 {template.caveats.map((caveat) => (
                   <li key={caveat}>{caveat}</li>
@@ -1050,67 +1113,7 @@ function ExperimentsPanel({
         </ul>
         {hypotheses.length === 0 ? <p className="muted">Templates become selectable after Pulse proposes a testable hypothesis.</p> : null}
       </section>
-      {calendar.entries.length > 0 ? (
-        <div className="card">
-          <p>
-            <strong>{calendar.summary.active}</strong> active Â· <strong>{calendar.summary.upcoming}</strong> upcoming Â·{" "}
-            <strong>{calendar.summary.completed}</strong> awaiting analysis Â· <strong>{calendar.summary.analysed}</strong>{" "}
-            analysed
-            {calendar.nextAnalysisDate ? <> â€” next analysis {calendar.nextAnalysisDate}</> : null}
-          </p>
-          {calendar.conflicts.length > 0 ? (
-            <div className="calendar__conflict" role="alert">
-              <p>
-                <strong>{calendar.conflicts.length === 1 ? "Scheduling conflict" : "Scheduling conflicts"}:</strong>{" "}
-                {calendar.conflicts.length === 1
-                  ? "one day has"
-                  : `${calendar.conflicts.length} days have`}{" "}
-                more than one experiment assigned â€” you would be asked to run both.
-              </p>
-              <ul>
-                {calendar.conflicts.map((conflict) => (
-                  <li key={conflict.date}>
-                    {conflict.date}: {conflict.titles.join(" and ")}
-                    {conflict.sameMetric ? <> â€” both target {conflict.metricIds.join(", ")}</> : null}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {calendar.active.some((entry) => entry.todayCondition) ? (
-            <ul>
-              {calendar.active
-                .filter((entry) => entry.todayCondition)
-                .map((entry) => (
-                  <li key={entry.design.id}>
-                    <strong>Today:</strong> {entry.design.title} â€”{" "}
-                    {entry.todayCondition === "A" ? entry.design.conditionA.label : entry.design.conditionB.label}
-                    {entry.todayPeriod
-                      ? ` Â· Day ${entry.todayPeriod.dayInPeriod}/${entry.todayPeriod.period.dayCount}`
-                      : null}
-                    : {entry.todayInstruction}
-                  </li>
-                ))}
-            </ul>
-          ) : null}
-          {calendar.schedule.length > 0 ? (
-            <details>
-              <summary>Upcoming schedule ({calendar.schedule.length} assignments)</summary>
-              <ul>
-                {calendar.schedule.map((assignment) => (
-                  <li
-                    key={`${assignment.date}-${assignment.experimentId}`}
-                    className={conflictDates.has(assignment.date) ? "warn" : undefined}
-                  >
-                    {assignment.date}: {assignment.title} â€” {assignment.period}
-                    {conflictDates.has(assignment.date) ? " â€” conflicts with another experiment" : ""}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
-        </div>
-      ) : null}
+
       {designs.length === 0 ? (
         <p className="empty">
           No experiments yet. Pulse proposes one when an association is strong enough and the behaviour is something you
@@ -1132,7 +1135,7 @@ function ExperimentsPanel({
                   <div>
                     <dt>Template</dt>
                     <dd>
-                      {design.templateId} Â· v{design.templateVersion ?? 1}
+                      {design.templateId} · v{design.templateVersion ?? 1}
                     </dd>
                   </div>
                 ) : null}
@@ -1164,7 +1167,7 @@ function ExperimentsPanel({
                     <ul>
                       {derivePeriods(design).map((period) => (
                         <li key={period.index}>
-                          Period {period.index}: {period.label} â€” {period.startDate} to {period.endDate} (
+                          Period {period.index}: {period.label} — {period.startDate} to {period.endDate} (
                           {period.dayCount} {period.dayCount === 1 ? "day" : "days"})
                         </li>
                       ))}
@@ -1418,7 +1421,7 @@ function EvidenceSearchPanel({
                         </span>{" "}
                       </>
                     ) : null}
-                    {hit.finding.effect.label} Â· {hit.finding.sampleDescription}
+                    {hit.finding.effect.label} · {hit.finding.sampleDescription}
                   </p>
                 ) : null}
                 {hit.finding && hit.signature && historySignatures.has(hit.signature) ? (
@@ -1593,7 +1596,7 @@ function ScanDetail({
         <span className="pill pill--kind-rejection">Scan record</span>
       </header>
       <p className="muted">
-        {formatDay(scan.at)} Â· {scan.eventCount} event(s) analysed
+        {formatDay(scan.at)} · {scan.eventCount} event(s) analysed
       </p>
       <dl className="finding__stats">
         <div>
@@ -1747,7 +1750,7 @@ function SourcesPanel({
           {dashboard.cards.map((card) => (
             <article className="connector-health-card" key={String(card.source)}>
               <div className="section-heading"><strong>{card.name}</strong><span className={`status status--${card.freshness === "fresh" ? "controlled" : card.freshness === "unknown" ? "checked-balanced" : "uncontrolled"}`}>{card.freshness}</span></div>
-              <p className="muted">{card.eventCount} events Â· {card.daysWithData}/{card.coverageDays} days covered</p>
+              <p className="muted">{card.eventCount} events · {card.daysWithData}/{card.coverageDays} days covered</p>
               {card.attention.length ? <details><summary>Recovery guidance ({card.attention.length})</summary><ul>{card.attention.map((item) => <li key={item.message} className={item.severity === "critical" ? "warn" : "muted"}>{item.message}{item.remedy ? ` â€” ${item.remedy}` : ""}</li>)}</ul></details> : <p className="muted">No recovery action needed.</p>}
             </article>
           ))}

@@ -361,7 +361,7 @@ describe("the app shell", () => {
     expect(screen.getAllByText(/Period 1: (Intervention A|Control B)/).length).toBeGreaterThan(0);
     // Today's assignment shows its position within the current period, both in
     // the today row and the schedule.
-    expect(screen.getAllByText(/Â· Day \d+\/\d+/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/· Day \d+\/\d+/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Day 1\/\d+/).length).toBeGreaterThan(0);
     cleanup();
   });
@@ -505,7 +505,7 @@ describe("the app shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create experiment from template" }));
 
     expect(screen.getByRole("heading", { name: /A\/B test:/ })).toBeTruthy();
-    expect(screen.getByText("balanced-daily-ab-v1 Â· v1")).toBeTruthy();
+    expect(screen.getByText("balanced-daily-ab-v1 · v1")).toBeTruthy();
     cleanup();
   });
 
