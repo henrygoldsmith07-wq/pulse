@@ -27,6 +27,7 @@ import { EvidencePanel } from "./EvidencePanel.js";
 import { LibraryPanel } from "./LibraryPanel.js";
 import { ProductTrustPanel, type FeedbackAction } from "./ProductTrustPanel.js";
 import { StatisticalInspector } from "./StatisticalInspector.js";
+import { AiSettingsSection } from "./AiSettings.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
 
 // "evidence" is the evidence graph; the searchable trail of findings and
@@ -774,6 +775,8 @@ function SettingsPanel({
 }): React.JSX.Element {
   return (
     <div className="settings">
+      <AiSettingsSection pulse={pulse} />
+
       <section className="settings__section" aria-labelledby="settings-sources-heading">
         <h2 id="settings-sources-heading">Sources, privacy and data quality</h2>
         <p className="muted">

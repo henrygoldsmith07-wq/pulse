@@ -123,12 +123,13 @@ describe("provider preference on the Pulse facade", () => {
     delete process.env.OPENROUTER_API_KEY;
   });
 
-  it("prefers NVIDIA when both keys exist", () => {
+  it("provider preference now lives in user settings, not the constructor", () => {
     process.env.NVIDIA_API_KEY = "nv-key";
     process.env.OPENROUTER_API_KEY = "or-key";
+    // The facade stays deterministic by default; the Settings UI's
+    // resolveAiModel() decides which provider — with the user's own key.
     const pulse = new Pulse({ timezone: "UTC" });
-    expect(pulse.aiModel).not.toBeNull();
-    // The preference is structural; identity is proven behaviourally below.
+    expect(pulse.aiModel).toBeNull();
   });
 
   it("uses an explicitly injected model over any environment configuration", () => {
