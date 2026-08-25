@@ -131,6 +131,11 @@ import { explainFinding, explainRecommendation, type ProvenanceExplanation } fro
 import { buildEvidenceMetrics, type EvidenceMetrics } from "./reports/evidence-metrics.js";
 import { reconcileEvents } from "./connectors/reconcile.js";
 
+export interface ExperimentStoreAdapter {
+  load(): Promise<{ designs: ExperimentDesign[]; results: ExperimentResult[] } | null>;
+  save(snapshot: { designs: ExperimentDesign[]; results: ExperimentResult[] }): Promise<void>;
+}
+
 export interface PulseOptions {
   timezone?: string;
   adapter?: AnyPersistenceAdapter;
@@ -197,6 +202,7 @@ export class Pulse {
   readonly forqOutcomes: ForqOutcomeLedger;
   /** The pre-registered longitudinal study over this device's real history. */
   readonly study: StudyRunner;
+  private readonly experimentsStore: ExperimentStoreAdapter | null;
   /** The configured language model; null means narrate() stays deterministic. */
   aiModel: LanguageModel | null;
   private readonly experimentsStore: ExperimentStoreAdapter | null;
@@ -245,6 +251,7 @@ export class Pulse {
   this.predictions = new PredictionOutcomeLedger(options.predictionAdapter);
   this.forqOutcomes = new ForqOutcomeLedger(options.forqAdapter);
   this.study = new StudyRunner(options.studyAdapter);
+  this.experimentsStore = options.experimentsAdapter ?? null;
   this.aiModel = options.aiModel !== undefined ? options.aiModel : null;
   this.experimentsStore = options.experimentsAdapter ?? null;
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
@@ -260,6 +267,13 @@ export class Pulse {
   await this.predictions.load();
   await this.forqOutcomes.load();
   await this.study.load();
+  if (this.experimentsStore) {
+    const stored = await this.experimentsStore.load();
+    if (stored) {
+      for (const design of stored.designs) this.designs.set(design.id, design);
+      for (const result of stored.results) this.experimentResults.set(result.experimentId, result);
+    }
+  }
     await this.insightCollections.load();
     await this.causalLibrary.load();
     await this.value.load();
@@ -1331,5 +1345,9 @@ export class Pulse {
     return report;
   }
 }
+
+
+
+
 
 
