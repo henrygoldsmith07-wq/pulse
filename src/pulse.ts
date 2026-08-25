@@ -76,6 +76,27 @@ import { protocolFingerprint, STUDY_PROTOCOL, type ProtocolDoc } from "./study/p
 import { narrate, type LanguageModel, type NarrativeRequest, type NarrativeResult } from "./ai/guard.js";
 import { PredictionOutcomeLedger, type PredictionLedgerAdapter } from "./predictions/tracker.js";
 import { selectEvents, summariseSelection, type SelectionFilter, type SelectionSummary } from "./events/select.js";
+import {
+  validateExport,
+  validatePulseEventV1,
+  toRawEventInput,
+  EXPORT_PROTOCOL,
+  EXPORT_VERSION,
+  type PulseEventExportV1,
+  type PulseEventV1,
+} from "./protocol/v1.js";
+import { normaliseEvent } from "./events/normalise.js";
+
+export interface ProtocolIngestResult {
+  app: string;
+  appVersion: string;
+  generatedAt: string;
+  offered: number;
+  accepted: number;
+  duplicates: number;
+  rejected: { id: string; issues: string[] }[];
+  storedIds: string[];
+}
 import { FeedbackStore, type FeedbackAdapter } from "./recommendations/feedback.js";
 import {
   RecommendationValueTracker,
@@ -1105,6 +1126,62 @@ export class Pulse {
     const summary = summariseSelection(matching);
     const removed = await this.store.deleteByIds(matching.map((event) => event.dedupeKey));
     return { summary, removed };
+  
+  }
+
+  /**
+   * Ingests a sibling app's Pulse Event Protocol export (V1). The envelope
+   * is validated first; valid records flow through the standard ingest
+   * pipeline (dedupe, local-date derivation, provenance), invalid ones are
+   * rejected WITH their issues rather than silently dropped - an app update
+   * that breaks the contract shows up here, loudly.
+   */
+  async ingestProtocolExport(
+    exportValue: unknown,
+    options: { ingestMode?: "live" | "backfill"; timezone?: string } = {},
+  ): Promise<ProtocolIngestResult> {
+    const { issues, eventIssues } = validateExport(exportValue);
+    if (!Array.isArray((exportValue as { events?: unknown })?.events)) {
+      throw new Error(`Protocol export rejected: ${issues.join("; ") || "events must be an array"}`);
+    }
+    const envelope = exportValue as PulseEventExportV1;
+    if (envelope.protocol !== EXPORT_PROTOCOL || envelope.exportVersion !== EXPORT_VERSION) {
+      throw new Error(`Protocol export rejected: ${issues.join("; ")}`);
+    }
+    const timezone = options.timezone ?? this.timezone;
+    const accepted: string[] = [];
+    const duplicates: string[] = [];
+    const rejected: { id: string; issues: string[] }[] = [];
+    const syncId = `protocol-${envelope.app}-${Date.parse(envelope.generatedAt) || Date.now()}`;
+
+    for (const [index, record] of envelope.events.entries()) {
+      const recordIssues = eventIssues.get(index) ?? validatePulseEventV1(record);
+      if (recordIssues.length > 0) {
+        rejected.push({ id: String((record as { id?: unknown })?.id ?? `#${index}`), issues: recordIssues });
+        continue;
+      }
+      const v1 = record as PulseEventV1;
+      const event = normaliseEvent(toRawEventInput(v1), {
+        connectorId: v1.source,
+        connectorVersion: v1.sourceVersion,
+        syncId,
+        ingestMode: options.ingestMode ?? "live",
+        timezone,
+      });
+      const put = await this.store.put([event]);
+      if (put.inserted > 0 || put.updated > 0) accepted.push(v1.id);
+      else if (put.duplicates > 0) duplicates.push(v1.id);
+    }
+    return {
+      app: String(envelope.app),
+      appVersion: String(envelope.appVersion),
+      generatedAt: String(envelope.generatedAt),
+      offered: envelope.events.length,
+      accepted: accepted.length,
+      duplicates: duplicates.length,
+      rejected,
+      storedIds: accepted,
+    };
   }
 
   // --- PRIVACY ----------------------------------------------------------
@@ -1179,4 +1256,5 @@ export class Pulse {
     return report;
   }
 }
+
 

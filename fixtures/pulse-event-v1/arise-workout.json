@@ -1,0 +1,45 @@
+{
+  "protocol": "pulse.export",
+  "exportVersion": 1,
+  "app": "arise",
+  "appVersion": "3.1.2",
+  "generatedAt": "2026-08-19T19:00:00.000Z",
+  "events": [
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "arise",
+      "sourceVersion": "3.1.2",
+      "id": "session-w4d2-push",
+      "eventType": "arise.workout",
+      "category": "exercise",
+      "occurredAt": "2026-08-19T17:10:00.000Z",
+      "timezone": "Europe/London",
+      "durationMs": 3120000,
+      "subject": "push",
+      "metrics": {
+        "volume": 6120,
+        "sets": 17,
+        "effort": 8
+      },
+      "attributes": {
+        "block": "w4"
+      }
+    },
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "arise",
+      "sourceVersion": "3.1.2",
+      "id": "readiness-2026-08-19",
+      "eventType": "arise.readiness",
+      "category": "wellbeing",
+      "occurredAt": "2026-08-19T06:55:00.000Z",
+      "timezone": "Europe/London",
+      "metrics": {
+        "readiness": 7,
+        "sleep_duration": 7.4
+      }
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "protocol": "pulse.export",
+  "exportVersion": 1,
+  "app": "chrono",
+  "appVersion": "0.9.4",
+  "generatedAt": "2026-08-18T23:55:00.000Z",
+  "events": [
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "chrono",
+      "sourceVersion": "0.9.4",
+      "id": "day-shape-2026-08-18",
+      "eventType": "chrono.day_shape",
+      "category": "schedule",
+      "occurredAt": "2026-08-18T22:00:00.000Z",
+      "timezone": "UTC",
+      "metrics": {
+        "booked_minutes": 315,
+        "fragmentation": 3,
+        "free_block_minutes": 95
+      }
+    },
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "chrono",
+      "sourceVersion": "0.9.4",
+      "id": "event-standup-2026-08-18",
+      "eventType": "chrono.calendar_event",
+      "category": "schedule",
+      "occurredAt": "2026-08-18T09:15:00.000Z",
+      "timezone": "UTC",
+      "durationMs": 900000,
+      "subject": "standup"
+    }
+  ]
+}

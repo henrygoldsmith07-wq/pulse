@@ -1,0 +1,20 @@
+{
+  "protocol": "pulse.export",
+  "exportVersion": 1,
+  "app": "revise",
+  "appVersion": "1.9.0",
+  "generatedAt": "2026-08-21T16:20:00.000Z",
+  "events": [
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "revise",
+      "sourceVersion": "1.9.0",
+      "id": "nonfinite-1",
+      "eventType": "revise.review",
+      "category": "study",
+      "occurredAt": "2026-08-21T15:40:00.000Z",
+      "metrics": { "accuracy": "high" }
+    }
+  ]
+}

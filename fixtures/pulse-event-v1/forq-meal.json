@@ -1,0 +1,51 @@
+{
+  "protocol": "pulse.export",
+  "exportVersion": 1,
+  "app": "forq",
+  "appVersion": "2.4.0",
+  "generatedAt": "2026-08-20T21:05:00.000Z",
+  "events": [
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "forq",
+      "sourceVersion": "2.4.0",
+      "id": "meal-2026-08-20-dinner-1",
+      "eventType": "forq.meal",
+      "category": "wellbeing",
+      "occurredAt": "2026-08-20T18:45:00.000Z",
+      "timezone": "Europe/London",
+      "durationMs": 1500000,
+      "metrics": {
+        "energy_kcal": 640,
+        "protein_g": 38,
+        "carbs_g": 72,
+        "fat_g": 18
+      },
+      "attributes": {
+        "slot": "dinner",
+        "home_cooked": true,
+        "matched_plan": true
+      }
+    },
+    {
+      "protocol": "pulse.event",
+      "schemaVersion": 1,
+      "source": "forq",
+      "sourceVersion": "2.4.0",
+      "id": "plan-day-2026-08-20",
+      "eventType": "forq.plan_day",
+      "category": "wellbeing",
+      "occurredAt": "2026-08-20T07:30:00.000Z",
+      "timezone": "Europe/London",
+      "metrics": {
+        "planned_meals": 3,
+        "completed_meals": 3,
+        "shop_spend": 11.4
+      },
+      "attributes": {
+        "pantry_first_count": 2
+      }
+    }
+  ]
+}
