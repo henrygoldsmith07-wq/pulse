@@ -205,7 +205,6 @@ export class Pulse {
   private readonly experimentsStore: ExperimentStoreAdapter | null;
   /** The configured language model; null means narrate() stays deterministic. */
   aiModel: LanguageModel | null;
-  private readonly experimentsStore: ExperimentStoreAdapter | null;
   readonly insightCollections: InsightCollectionStore;
   readonly causalLibrary: CausalHypothesisLibrary;
   readonly timezone: string;
@@ -253,7 +252,6 @@ export class Pulse {
   this.study = new StudyRunner(options.studyAdapter);
   this.experimentsStore = options.experimentsAdapter ?? null;
   this.aiModel = options.aiModel !== undefined ? options.aiModel : null;
-  this.experimentsStore = options.experimentsAdapter ?? null;
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
     this.syncEngine = new SyncEngine(this.store, this.consent);
