@@ -122,6 +122,11 @@ import { explainFinding, explainRecommendation, type ProvenanceExplanation } fro
 import { buildEvidenceMetrics, type EvidenceMetrics } from "./reports/evidence-metrics.js";
 import { reconcileEvents } from "./connectors/reconcile.js";
 
+export interface ExperimentStoreAdapter {
+  load(): Promise<{ designs: ExperimentDesign[]; results: ExperimentResult[] } | null>;
+  save(snapshot: { designs: ExperimentDesign[]; results: ExperimentResult[] }): Promise<void>;
+}
+
 export interface PulseOptions {
   timezone?: string;
   adapter?: AnyPersistenceAdapter;
@@ -143,6 +148,8 @@ export interface PulseOptions {
   forqAdapter?: ForqOutcomeAdapter;
   /** Persists longitudinal study checkpoints (pre-registered observation calendar). */
   studyAdapter?: StudyAdapter;
+  /** Persists pre-registered experiment designs and their verdicts across reloads. */
+  experimentsAdapter?: ExperimentStoreAdapter;
   /**
    * The language model behind narrative rewrites. Three states, each honest:
    *  - null (default): fully deterministic. AI is opt-in, never ambient â€”
@@ -186,6 +193,7 @@ export class Pulse {
   readonly forqOutcomes: ForqOutcomeLedger;
   /** The pre-registered longitudinal study over this device's real history. */
   readonly study: StudyRunner;
+  private readonly experimentsStore: ExperimentStoreAdapter | null;
   /** The configured language model; null means narrate() stays deterministic. */
   aiModel: LanguageModel | null;
   readonly insightCollections: InsightCollectionStore;
@@ -233,6 +241,7 @@ export class Pulse {
   this.predictions = new PredictionOutcomeLedger(options.predictionAdapter);
   this.forqOutcomes = new ForqOutcomeLedger(options.forqAdapter);
   this.study = new StudyRunner(options.studyAdapter);
+  this.experimentsStore = options.experimentsAdapter ?? null;
   this.aiModel = options.aiModel !== undefined ? options.aiModel : null;
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
@@ -247,6 +256,13 @@ export class Pulse {
   await this.predictions.load();
   await this.forqOutcomes.load();
   await this.study.load();
+  if (this.experimentsStore) {
+    const stored = await this.experimentsStore.load();
+    if (stored) {
+      for (const design of stored.designs) this.designs.set(design.id, design);
+      for (const result of stored.results) this.experimentResults.set(result.experimentId, result);
+    }
+  }
     await this.insightCollections.load();
     await this.causalLibrary.load();
     await this.value.load();
@@ -485,6 +501,18 @@ export class Pulse {
    * persist and encryption is genuinely async, so without the queue two writes
    * could complete out of order and leave an older snapshot on disk.
    */
+  private async persistExperiments(): Promise<void> {
+    if (!this.experimentsStore) return;
+    try {
+      await this.experimentsStore.save({
+        designs: [...this.designs.values()],
+        results: [...this.experimentResults.values()],
+      });
+    } catch (error) {
+      console.error("Pulse: failed to persist experiment layer", error);
+    }
+  }
+
   private persistInsightHistory(): void {
     this.historyPersistQueue = this.historyPersistQueue
       .then(() => this.insightHistory.persist())
@@ -694,6 +722,7 @@ export class Pulse {
       throw new MutuallyExclusiveConflictError(design, exclusive);
     }
     this.designs.set(design.id, design);
+    void this.persistExperiments();
     // A stored design is a pre-registration: its analysis-relevant fields are
     // fingerprinted now, the snapshot opens the version ledger, and any later
     // mutation of the stored record is a protocol violation caught at
@@ -716,6 +745,21 @@ export class Pulse {
 
   listDesigns(): ExperimentDesign[] {
     return [...this.designs.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /**
+   * Persists every queued store (insight history, calibration, collections).
+   * Write-through ledgers (predictions, Forq outcomes) have nothing to flush.
+   * Call before page unload or after bulk operations.
+   */
+  async flush(): Promise<void> {
+    const run = async (): Promise<void> => {
+      await this.insightHistory.persist();
+      await this.calibration.persist();
+      await this.insightCollections.persist();
+    };
+    this.historyPersistQueue = this.historyPersistQueue.then(run);
+    return this.historyPersistQueue;
   }
 
   /** MEASURE: analyses a run and moves its hypothesis to a terminal state. */
@@ -744,6 +788,7 @@ export class Pulse {
       extendedAssignments(design, result.effectiveEndDate ?? design.endDate),
     );
     this.experimentResults.set(designId, result);
+    void this.persistExperiments();
 
     // A contradicted hypothesis is still allowed to run its experiment: a
     // controlled test is exactly what settles a conflicted observational claim.
@@ -1280,5 +1325,9 @@ export class Pulse {
     return report;
   }
 }
+
+
+
+
 
 
