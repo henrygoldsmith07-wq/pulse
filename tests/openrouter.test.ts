@@ -64,6 +64,9 @@ describe("createOpenRouterModel", () => {
   });
 
   it("returns null without any key, so callers fall back offline", () => {
+    // Other suites may transiently set this in a shared worker; this
+    // assertion owns its precondition rather than inheriting theirs.
+    delete process.env.OPENROUTER_API_KEY;
     expect(createOpenRouterModel({})).toBeNull();
   });
 

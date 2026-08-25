@@ -1,4 +1,4 @@
-/**
+﻿/**
  * The Pulse UI.
  *
  * Deliberately thin. Every number rendered here was computed by the engine;
@@ -17,6 +17,9 @@ import type { InsightChange, InsightScanRecord } from "../history/insight-histor
 import type { MetricRegistry } from "../metrics/registry.js";
 import type { RejectedClaim } from "../search/evidence-search.js";
 import type { RecommendationResponse } from "../recommendations/value.js";
+import type { Recommendation } from "../recommendations/rank.js";
+import type { DiscoveryReport } from "../discovery/engine.js";
+import type { TodayBrief } from "../reports/today.js";
 import { relationshipSubject } from "../discovery/relationship.js";
 import { derivePeriods } from "../experiments/design.js";
 import { FindingCard, REPLICATION_LABEL } from "./FindingCard.js";
@@ -29,6 +32,7 @@ import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
 // "evidence" is the evidence graph; the searchable trail of findings and
 // declined questions is its own tab so neither view has to give way.
 export type TabId =
+  | "today"
   | "insights"
   | "history"
   | "evidence"
@@ -40,8 +44,13 @@ export type TabId =
   | "library"
   | "sources";
 
+const SECONDARY_LABEL: Partial<Record<TabId, string>> = {
+  insights: "Findings & brief",
+};
+
 const TABS: { id: TabId; label: string }[] = [
-  { id: "insights", label: "Insights" },
+  { id: "today", label: "Today" },
+  { id: "insights", label: "Findings & brief" },
   { id: "history", label: "History" },
   { id: "evidence", label: "Evidence" },
   { id: "search", label: "Evidence search" },
@@ -53,12 +62,36 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "sources", label: "Sources & privacy" },
 ];
 
+// Primary navigation â€” three questions for everyday use, plus settings for the lab.
+export type PrimaryId = "today" | "discover" | "test";
+
+export const PRIMARY_TABS: { id: PrimaryId; label: string; question: string; defaultTab: TabId }[] = [
+  { id: "today", label: "Today", question: "What should I know or do?", defaultTab: "today" },
+  { id: "discover", label: "Discover", question: "What has Pulse learned?", defaultTab: "evidence" },
+  { id: "test", label: "Test", question: "What should we test?", defaultTab: "experiments" },
+];
+
+export const DISCOVER_TABS: TabId[] = ["evidence", "timeline", "history", "search", "insights"];
+export const TEST_TABS: TabId[] = ["experiments", "library", "inspector", "ask"];
+
+export function primaryForTab(tab: TabId): PrimaryId | "settings" {
+  if (tab === "today") return "today";
+  if ((DISCOVER_TABS as readonly string[]).includes(tab)) return "discover";
+  if ((TEST_TABS as readonly string[]).includes(tab)) return "test";
+  if (tab === "sources") return "settings";
+  return "today";
+}
+
+function secondaryLabel(id: TabId): string {
+  return SECONDARY_LABEL[id] ?? (TABS.find((entry) => entry.id === id)?.label ?? id);
+}
+
 export interface AppProps {
   pulse: Pulse;
 }
 
 export function App({ pulse }: AppProps): React.JSX.Element {
-  const [tab, setTab] = useState<TabId>("insights");
+  const [tab, setTab] = useState<TabId>("today");
   const [askPrefill, setAskPrefill] = useState("");
   const [suppressedFindingIds, setSuppressedFindingIds] = useState<string[]>([]);
   // A ledger record the reader just asked to see; scrolled to once the
@@ -82,7 +115,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
   // The scan card opened from a rejection is a journey: it survives leaving
   // the History tab so a drill-in to a finding can return via the
-  // back-to-scan pill — only the flash is transient.
+  // back-to-scan pill â€” only the flash is transient.
   const [openScan, setOpenScan] = useState<{ scanId: string; reason: string } | null>(null);
 
   const onOpenFinding = useCallback((findingId: string) => {
@@ -93,7 +126,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
   }, []);
 
   const onOpenHistory = useCallback((signature: string) => {
-    // Opening a journey replaces the scan context — one destination at a time.
+    // Opening a journey replaces the scan context â€” one destination at a time.
     setOpenScan(null);
     setFocusRequest({ destination: "history", signature, at: Date.now() });
     setTab("history");
@@ -206,7 +239,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
         // The engine refuses same-metric overlaps at proposal time (P1 #9);
         // surface the refusal instead of letting the click vanish silently.
         setExperimentError(
-          error instanceof Error ? error.message : "Could not start the experiment — please try again.",
+          error instanceof Error ? error.message : "Could not start the experiment â€” please try again.",
         );
       }
       refresh();
@@ -216,7 +249,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
   // The destination pills mirror each other: whichever journey is active and
   // you are not currently on shows its way back. Both can be active at once
-  // (search "sleep" → scan → finding), so they share a sticky bar.
+  // (search "sleep" â†’ scan â†’ finding), so they share a sticky bar.
   const backToSearchVisible = searchSubmitted !== "" && tab !== "search";
   const backToScanVisible = openScan !== null && tab !== "history";
   const openAsk = useCallback((question = "") => {
@@ -257,30 +290,96 @@ export function App({ pulse }: AppProps): React.JSX.Element {
           }}
         >
           <label htmlFor="universal-ask-input">Ask Pulse</label>
-          <input id="universal-ask-input" name="question" placeholder="Ask about your own data…" />
+          <input id="universal-ask-input" name="question" placeholder="Ask about your own dataâ€¦" />
           <button type="submit" aria-label="Open Ask Pulse">Open</button>
         </form>
       </header>
 
-      <nav aria-label="Sections">
-        <ul className="tabs" role="tablist">
-          {TABS.map((entry) => (
-            <li key={entry.id} role="none">
-              <button
-                type="button"
-                role="tab"
-                id={`tab-${entry.id}`}
-                aria-selected={tab === entry.id}
-                aria-controls={`panel-${entry.id}`}
-                className={tab === entry.id ? "tab tab--active" : "tab"}
-                onClick={() => setTab(entry.id)}
-              >
-                {entry.label}
-              </button>
-            </li>
-          ))}
+      <nav aria-label="Primary sections">
+        <ul className="primary-tabs" role="tablist">
+          {PRIMARY_TABS.map((entry) => {
+            const isActive = primaryForTab(tab) === entry.id;
+            return (
+              <li key={entry.id} role="none">
+                <button
+                  type="button"
+                  role="tab"
+                  id={`primary-tab-${entry.id}`}
+                  aria-selected={isActive}
+                  className={isActive ? "tab tab--active tab--primary" : "tab tab--primary"}
+                  onClick={() => setTab(entry.defaultTab)}
+                  title={entry.question}
+                >
+                  <span className="tab__label">{entry.label}</span>
+                  <span className="tab__question">{entry.question}</span>
+                </button>
+              </li>
+            );
+          })}
+          <li role="none">
+            <button
+              type="button"
+              role="tab"
+              id="primary-tab-settings"
+              aria-selected={primaryForTab(tab) === "settings"}
+              className={primaryForTab(tab) === "settings" ? "tab tab--active tab--primary" : "tab tab--primary"}
+              onClick={() => setTab("sources")}
+              aria-label="Settings and advanced"
+              title="Sources, privacy, data quality, exports, advanced inspector"
+            >
+              âš™ Settings
+            </button>
+          </li>
         </ul>
       </nav>
+      {primaryForTab(tab) === "discover" ? (
+        <nav aria-label="Discover sections">
+          <ul className="tabs tabs--secondary" role="tablist">
+            {DISCOVER_TABS.map((id) => {
+              const label = secondaryLabel(id);
+              return (
+                <li key={id} role="none">
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`tab-${id}`}
+                    aria-selected={tab === id}
+                    aria-controls={`panel-${id}`}
+                    className={tab === id ? "tab tab--active" : "tab"}
+                    onClick={() => setTab(id)}
+                  >
+                    {label}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      ) : null}
+      {primaryForTab(tab) === "test" ? (
+        <nav aria-label="Test sections">
+          <ul className="tabs tabs--secondary" role="tablist">
+            {TEST_TABS.map((id) => {
+              const label = secondaryLabel(id);
+              return (
+                <li key={id} role="none">
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`tab-${id}`}
+                    aria-selected={tab === id}
+                    aria-controls={`panel-${id}`}
+                    className={tab === id ? "tab tab--active" : "tab"}
+                    onClick={() => setTab(id)}
+                  >
+                    {label}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      ) : null}
 
       <main>
         {backToSearchVisible || backToScanVisible ? (
@@ -294,7 +393,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                   setTab("search");
                 }}
               >
-                ← Back to search: “{searchSubmitted}”
+                â† Back to search: â€œ{searchSubmitted}â€
               </button>
             ) : null}
             {backToScanVisible ? (
@@ -303,7 +402,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                 className="back-to-scan"
                 onClick={() => onOpenScan(openScan!.scanId, openScan!.reason)}
               >
-                ← Back to scan: {openScan!.scanId}
+                â† Back to scan: {openScan!.scanId}
               </button>
             ) : null}
           </div>
@@ -316,6 +415,19 @@ export function App({ pulse }: AppProps): React.JSX.Element {
             openScan={openScan}
             highlightScan={focusRequest?.destination === "scan"}
             onOpenFinding={onOpenFinding}
+          />
+        ) : null}
+        {tab === "today" ? (
+          <TodayPanel
+            discovery={discovery}
+            quality={quality}
+            recommendations={recommendations}
+            todayBrief={todayBrief}
+            brief={brief}
+            onRecommendationResponse={onRecommendationResponse}
+            onRecommendationOutcome={onRecommendationOutcome}
+            setTab={setTab}
+            onOpenAsk={() => openAsk()}
           />
         ) : null}
         {tab === "insights" ? (
@@ -385,7 +497,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
             {visibleFindings.length === 0 ? (
               <p className="empty">
-                Nothing in your data yet meets the evidence bar. That is a result, not a gap — Pulse would rather show
+                Nothing in your data yet meets the evidence bar. That is a result, not a gap â€” Pulse would rather show
                 you nothing than something it cannot stand behind.
               </p>
             ) : (
@@ -410,15 +522,15 @@ export function App({ pulse }: AppProps): React.JSX.Element {
             </p>
             {insightHistory.length === 0 ? (
               <p className="empty">
-                No insight has been seen across more than one scan yet — history builds as Pulse rescans your data.
+                No insight has been seen across more than one scan yet â€” history builds as Pulse rescans your data.
               </p>
             ) : (
               insightHistory.map((entry) => (
                 <article key={entry.signature} className="card history-entry">
                   <h3>{entry.title}</h3>
                   <p className="muted">
-                    First seen {entry.firstSeenAt.slice(0, 10)} · last seen {entry.lastSeenAt.slice(0, 10)} · present
-                    in {entry.appearances} of {entry.episodes.length} scan(s) · {REPLICATION_LABEL[entry.latestStatus]}
+                    First seen {entry.firstSeenAt.slice(0, 10)} Â· last seen {entry.lastSeenAt.slice(0, 10)} Â· present
+                    in {entry.appearances} of {entry.episodes.length} scan(s) Â· {REPLICATION_LABEL[entry.latestStatus]}
                   </p>
                   <ul className="history-episodes">
                     {entry.episodes.map((episode, index) => (
@@ -428,9 +540,9 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                         {episode.finding ? (
                           <span className="muted">
                             {episode.change === "reversed" && episode.previousEffectLabel
-                              ? `${episode.previousEffectLabel} → ${episode.finding.effect.label}`
+                              ? `${episode.previousEffectLabel} â†’ ${episode.finding.effect.label}`
                               : `effect ${episode.finding.effect.label}`}{" "}
-                            · {episode.finding.confidence.level} confidence · n={episode.finding.sampleSize}
+                            Â· {episode.finding.confidence.level} confidence Â· n={episode.finding.sampleSize}
                           </span>
                         ) : (
                           <span className="muted">{episode.note ?? "No longer meets the evidence bar"}</span>
@@ -444,7 +556,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
             <h2>Worth doing next</h2>
             <p className="muted">
-              Recommendation value: {funnel.recommended} shown · {funnel.accepted} accepted · {funnel.followed} followed ·{" "}
+              Recommendation value: {funnel.recommended} shown Â· {funnel.accepted} accepted Â· {funnel.followed} followed Â·{" "}
               {funnel.measured} measured ({funnel.helped} helped, {funnel.didNotHelp} did not)
             </p>
             {recommendations.length === 0 ? (
@@ -520,8 +632,169 @@ export function App({ pulse }: AppProps): React.JSX.Element {
             onOpenScan={onOpenScan}
           />
         ) : null}
-        {tab === "sources" ? <SourcesPanel pulse={pulse} quality={quality} onChange={refresh} /> : null}
+        {tab === "sources" ? <SettingsPanel pulse={pulse} quality={quality} onChange={refresh} /> : null}
       </main>
+    </div>
+  );
+}
+
+function TodayPanel({
+  discovery,
+  quality,
+  recommendations,
+  todayBrief,
+  brief,
+  onRecommendationResponse,
+  onRecommendationOutcome,
+  setTab,
+  onOpenAsk,
+}: {
+  discovery: DiscoveryReport;
+  quality: ReturnType<Pulse["quality"]>;
+  recommendations: Recommendation[];
+  todayBrief: TodayBrief;
+  brief: ReturnType<Pulse["weeklyBrief"]>;
+  onRecommendationResponse: (id: string, response: RecommendationResponse) => void;
+  onRecommendationOutcome: (id: string, helped: boolean) => void;
+  setTab: (tab: TabId) => void;
+  onOpenAsk: () => void;
+}): React.JSX.Element {
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const primaryFinding = discovery.findings[0];
+  const hasRevisionFinding = discovery.findings.some((finding) =>
+    finding.metricIds.some((id) => id.includes("recall") || id.includes("accuracy")),
+  );
+
+  const threeThings: string[] = [];
+  if (primaryFinding) {
+    threeThings.push(`â†‘ ${primaryFinding.title} â€” ${primaryFinding.statement.slice(0, 120)}`);
+  } else {
+    threeThings.push("No new association has cleared the evidence bar this week.");
+  }
+  const sleepUnusual = todayBrief.unusual.some((anomaly) => anomaly.metricId?.toLowerCase().includes("sleep"));
+  const sleepQualityPoor = quality.some((source) => String(source.source).toLowerCase().includes("sleep") && source.grade !== "good");
+  if (sleepUnusual || sleepQualityPoor) {
+    threeThings.push("Sleep is below your current baseline.");
+  } else if (todayBrief.normal.length > 0) {
+    threeThings.push(todayBrief.normal[0]!.statement);
+  } else {
+    threeThings.push("Sleep and other core signals are within their usual range.");
+  }
+  if (!hasRevisionFinding) {
+    threeThings.push("No evidence justifies changing your revision method this week.");
+  } else {
+    threeThings.push(brief.headline || "Recent revision methods show no clear advantage this week.");
+  }
+
+  const recommended = recommendations[0];
+
+  return (
+    <section className="today" aria-labelledby="today-heading">
+      <header className="today__header">
+        <h2 id="today-heading">{greeting}</h2>
+        <p className="muted">What should you know or do today? Three things worth knowing, one thing worth doing.</p>
+      </header>
+
+      <section className="today__section" aria-labelledby="three-things-heading">
+        <h3 id="three-things-heading">3 things worth knowing</h3>
+        <ol className="today__list">
+          {threeThings.slice(0, 3).map((thing, index) => (
+            <li key={index} className={index === 0 ? "today__item today__item--highlight" : "today__item"}>
+              {thing}
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="today__section" aria-labelledby="recommended-heading">
+        <h3 id="recommended-heading">Recommended today</h3>
+        {recommended ? (
+          <article className="card recommendation-card">
+            <h4>{recommended.title}</h4>
+            <p>{recommended.statement}</p>
+            <dl className="factors">
+              <div>
+                <dt>Expected benefit</dt>
+                <dd>{recommended.factors.expectedBenefit.toFixed(2)}</dd>
+              </div>
+              <div>
+                <dt>Evidence</dt>
+                <dd>{recommended.evidenceClass}</dd>
+              </div>
+              <div>
+                <dt>Confidence</dt>
+                <dd>{recommended.confidence.level}</dd>
+              </div>
+            </dl>
+            <p className="muted">{recommended.rationale}</p>
+            <div className="actions">
+              <button type="button" onClick={() => onOpenAsk()}>
+                Why?
+              </button>
+              <button type="button" onClick={() => onRecommendationResponse(recommended.id, "try-this")}>
+                Try it
+              </button>
+              <button type="button" onClick={() => onRecommendationResponse(recommended.id, "not-today")}>
+                Not today
+              </button>
+            </div>
+            <details>
+              <summary>After trying it</summary>
+              <div className="actions">
+                <button type="button" onClick={() => onRecommendationOutcome(recommended.id, true)}>
+                  It helped
+                </button>
+                <button type="button" onClick={() => onRecommendationOutcome(recommended.id, false)}>
+                  It didn't help
+                </button>
+              </div>
+            </details>
+          </article>
+        ) : (
+          <p className="empty">No recommendation is justified by the evidence available.</p>
+        )}
+      </section>
+
+      <button type="button" className="today__discover" onClick={() => setTab("evidence")}>
+        Discover â†’ What has Pulse learned?
+      </button>
+    </section>
+  );
+}
+
+function SettingsPanel({
+  pulse,
+  quality,
+  onChange,
+}: {
+  pulse: Pulse;
+  quality: ReturnType<Pulse["quality"]>;
+  onChange: () => void;
+}): React.JSX.Element {
+  return (
+    <div className="settings">
+      <section className="settings__section" aria-labelledby="settings-sources-heading">
+        <h2 id="settings-sources-heading">Sources, privacy and data quality</h2>
+        <p className="muted">
+          Connect the apps Pulse may read; revoke or delete any source at any time. Everything runs on this device.
+          Sensitive sources must be granted on their own, and app-side opt-ins are shown per source — “paused at
+          source” means you switched it off in the source app itself. Quality is scored per source across freshness,
+          coverage and consistency.
+        </p>
+        <SourcesPanel pulse={pulse} quality={quality} onChange={onChange} />
+      </section>
+
+      <section className="settings__section" aria-labelledby="settings-exports-heading">
+        <h2 id="settings-exports-heading">Exports</h2>
+        <p className="muted">The research export above is de-identified and statistics-first: no raw events or free text.</p>
+      </section>
+
+      <section className="settings__section" aria-labelledby="settings-advanced-heading">
+        <h2 id="settings-advanced-heading">Advanced inspector</h2>
+        <p className="muted">Full statistical detail for the current findings — for when you want the controls, not the summary.</p>
+        <StatisticalInspector pulse={pulse} revision={0} />
+      </section>
     </div>
   );
 }
@@ -540,7 +813,7 @@ function formatDay(iso: string): string {
 }
 
 /**
- * The insight history: each finding's journey across discovery scans — when
+ * The insight history: each finding's journey across discovery scans â€” when
  * it appeared, whether it strengthened or weakened as data accumulated, and
  * when it stopped meeting the evidence bar.
  */
@@ -554,9 +827,9 @@ function HistoryPanel({
 }: {
   pulse: Pulse;
   revision: number;
-  /** A search hit asked to open this insight's journey — flash its entry. */
+  /** A search hit asked to open this insight's journey â€” flash its entry. */
   highlightSignature: string | null;
-  /** A rejection hit asked to open the scan that produced it — render it here, persistently. */
+  /** A rejection hit asked to open the scan that produced it â€” render it here, persistently. */
   openScan: { scanId: string; reason: string } | null;
   /** Transient: the scan card was just opened, so flash it. */
   highlightScan: boolean;
@@ -612,7 +885,7 @@ function HistoryPanel({
               </span>
             </header>
             <p className="muted">
-              First seen {formatDay(entry.firstSeenAt)} · last seen {formatDay(entry.lastSeenAt)} · {entry.appearances}{" "}
+              First seen {formatDay(entry.firstSeenAt)} Â· last seen {formatDay(entry.lastSeenAt)} Â· {entry.appearances}{" "}
               appearance(s) across {scanCount} scan(s)
             </p>
             <ol className="history-entry__episodes">
@@ -627,11 +900,11 @@ function HistoryPanel({
                         className="history-episode__finding-button"
                         onClick={() => onOpenFinding(episode.finding!.id)}
                       >
-                        {episode.finding.effect.label} — {episode.finding.sampleDescription}
+                        {episode.finding.effect.label} â€” {episode.finding.sampleDescription}
                       </button>
                     ) : (
                       <span className="muted">
-                        {episode.finding.effect.label} — {episode.finding.sampleDescription}
+                        {episode.finding.effect.label} â€” {episode.finding.sampleDescription}
                       </span>
                     )
                   ) : null}
@@ -672,7 +945,7 @@ function TimelinePanel({ pulse }: { pulse: Pulse }): React.JSX.Element {
             <tr key={day.date}>
               <th scope="row">{day.date}</th>
               <td>{day.totalEvents}</td>
-              <td>{day.sources.join(", ") || "—"}</td>
+              <td>{day.sources.join(", ") || "â€”"}</td>
               <td>{Math.round(day.activeMinutes)}</td>
             </tr>
           ))}
@@ -731,7 +1004,7 @@ function ExperimentsPanel({
             {hypotheses.length === 0 ? <option value="">No testable hypotheses yet</option> : null}
             {hypotheses.map((hypothesis) => (
               <option key={hypothesis.id} value={hypothesis.id}>
-                {hypothesis.outcomeMetricId} · {hypothesis.status}
+                {hypothesis.outcomeMetricId} Â· {hypothesis.status}
               </option>
             ))}
           </select>
@@ -744,7 +1017,7 @@ function ExperimentsPanel({
           >
             {templates.map((template) => (
               <option key={template.id} value={template.id}>
-                {template.name} · v{template.version}
+                {template.name} Â· v{template.version}
               </option>
             ))}
           </select>
@@ -763,7 +1036,7 @@ function ExperimentsPanel({
         <ul>
           {templates.map((template) => (
             <li key={template.id}>
-              <strong>{template.name} · v{template.version}</strong> — {template.description}
+              <strong>{template.name} Â· v{template.version}</strong> â€” {template.description}
               <ul>
                 {template.caveats.map((caveat) => (
                   <li key={caveat}>{caveat}</li>
@@ -777,10 +1050,10 @@ function ExperimentsPanel({
       {calendar.entries.length > 0 ? (
         <div className="card">
           <p>
-            <strong>{calendar.summary.active}</strong> active · <strong>{calendar.summary.upcoming}</strong> upcoming ·{" "}
-            <strong>{calendar.summary.completed}</strong> awaiting analysis · <strong>{calendar.summary.analysed}</strong>{" "}
+            <strong>{calendar.summary.active}</strong> active Â· <strong>{calendar.summary.upcoming}</strong> upcoming Â·{" "}
+            <strong>{calendar.summary.completed}</strong> awaiting analysis Â· <strong>{calendar.summary.analysed}</strong>{" "}
             analysed
-            {calendar.nextAnalysisDate ? <> — next analysis {calendar.nextAnalysisDate}</> : null}
+            {calendar.nextAnalysisDate ? <> â€” next analysis {calendar.nextAnalysisDate}</> : null}
           </p>
           {calendar.conflicts.length > 0 ? (
             <div className="calendar__conflict" role="alert">
@@ -789,13 +1062,13 @@ function ExperimentsPanel({
                 {calendar.conflicts.length === 1
                   ? "one day has"
                   : `${calendar.conflicts.length} days have`}{" "}
-                more than one experiment assigned — you would be asked to run both.
+                more than one experiment assigned â€” you would be asked to run both.
               </p>
               <ul>
                 {calendar.conflicts.map((conflict) => (
                   <li key={conflict.date}>
                     {conflict.date}: {conflict.titles.join(" and ")}
-                    {conflict.sameMetric ? <> — both target {conflict.metricIds.join(", ")}</> : null}
+                    {conflict.sameMetric ? <> â€” both target {conflict.metricIds.join(", ")}</> : null}
                   </li>
                 ))}
               </ul>
@@ -807,10 +1080,10 @@ function ExperimentsPanel({
                 .filter((entry) => entry.todayCondition)
                 .map((entry) => (
                   <li key={entry.design.id}>
-                    <strong>Today:</strong> {entry.design.title} —{" "}
+                    <strong>Today:</strong> {entry.design.title} â€”{" "}
                     {entry.todayCondition === "A" ? entry.design.conditionA.label : entry.design.conditionB.label}
                     {entry.todayPeriod
-                      ? ` · Day ${entry.todayPeriod.dayInPeriod}/${entry.todayPeriod.period.dayCount}`
+                      ? ` Â· Day ${entry.todayPeriod.dayInPeriod}/${entry.todayPeriod.period.dayCount}`
                       : null}
                     : {entry.todayInstruction}
                   </li>
@@ -826,8 +1099,8 @@ function ExperimentsPanel({
                     key={`${assignment.date}-${assignment.experimentId}`}
                     className={conflictDates.has(assignment.date) ? "warn" : undefined}
                   >
-                    {assignment.date}: {assignment.title} — {assignment.period}
-                    {conflictDates.has(assignment.date) ? " — conflicts with another experiment" : ""}
+                    {assignment.date}: {assignment.title} â€” {assignment.period}
+                    {conflictDates.has(assignment.date) ? " â€” conflicts with another experiment" : ""}
                   </li>
                 ))}
               </ul>
@@ -856,7 +1129,7 @@ function ExperimentsPanel({
                   <div>
                     <dt>Template</dt>
                     <dd>
-                      {design.templateId} · v{design.templateVersion ?? 1}
+                      {design.templateId} Â· v{design.templateVersion ?? 1}
                     </dd>
                   </div>
                 ) : null}
@@ -888,7 +1161,7 @@ function ExperimentsPanel({
                     <ul>
                       {derivePeriods(design).map((period) => (
                         <li key={period.index}>
-                          Period {period.index}: {period.label} — {period.startDate} to {period.endDate} (
+                          Period {period.index}: {period.label} â€” {period.startDate} to {period.endDate} (
                           {period.dayCount} {period.dayCount === 1 ? "day" : "days"})
                         </li>
                       ))}
@@ -1024,7 +1297,7 @@ const SUGGESTED_SEARCHES = ["accuracy", "evening", "sleep", "method", "pronuncia
 /**
  * Evidence search: findings, the rejection trail, experiments and
  * hypotheses, ranked by how much of the query each mentions. Absence is
- * inspectable here — search is how a user sees that a metric was checked
+ * inspectable here â€” search is how a user sees that a metric was checked
  * and why it was not published.
  */
 function EvidenceSearchPanel({
@@ -1040,7 +1313,7 @@ function EvidenceSearchPanel({
 }: {
   pulse: Pulse;
   revision: number;
-  /** Lifted so a deep link can return to the exact query — see App. */
+  /** Lifted so a deep link can return to the exact query â€” see App. */
   searchInput: string;
   searchSubmitted: string;
   onSearchInputChange: (value: string) => void;
@@ -1056,7 +1329,7 @@ function EvidenceSearchPanel({
   /* eslint-disable react-hooks/exhaustive-deps */
   const hits = useMemo(() => pulse.search(searchSubmitted), [pulse, revision, searchSubmitted]);
   const rejected = useMemo(() => pulse.export().rejected, [pulse, revision]);
-  // Only offer a journey link when the insight actually has one — a search
+  // Only offer a journey link when the insight actually has one â€” a search
   // hit that is newer than every recorded scan cannot be opened in History.
   const historySignatures = useMemo(
     () => new Set(pulse.insightHistory.history().map((entry) => entry.signature)),
@@ -1070,7 +1343,7 @@ function EvidenceSearchPanel({
       <h2>Evidence search</h2>
       <p className="muted">
         Everything Pulse knows is searchable: published findings, the {rejected.length} question(s) the last scan checked
-        and declined to publish, experiments and hypotheses. Absence is inspectable — search is how you see that a
+        and declined to publish, experiments and hypotheses. Absence is inspectable â€” search is how you see that a
         metric was checked and why it was not reported.
       </p>
 
@@ -1107,7 +1380,7 @@ function EvidenceSearchPanel({
           shows up here, with the reason it was not published.
         </p>
       ) : hits.length === 0 ? (
-        <p className="empty">Nothing in the evidence matches “{searchSubmitted}”.</p>
+        <p className="empty">Nothing in the evidence matches â€œ{searchSubmitted}â€.</p>
       ) : (
         <ol className="evidence-results">
           {hits.map((hit, index) => {
@@ -1142,7 +1415,7 @@ function EvidenceSearchPanel({
                         </span>{" "}
                       </>
                     ) : null}
-                    {hit.finding.effect.label} · {hit.finding.sampleDescription}
+                    {hit.finding.effect.label} Â· {hit.finding.sampleDescription}
                   </p>
                 ) : null}
                 {hit.finding && hit.signature && historySignatures.has(hit.signature) ? (
@@ -1252,7 +1525,7 @@ function RejectionContext({
         </div>
       </dl>
       <p className="muted">
-        One of {family.length} question(s) asked about {outcome} in this scan — none of them were published.
+        One of {family.length} question(s) asked about {outcome} in this scan â€” none of them were published.
       </p>
       <ul>
         {family.map((sibling) => (
@@ -1265,8 +1538,8 @@ function RejectionContext({
 
 /**
  * Finds the discovery scan that produced a rejected claim. Scans are keyed
- * by outcome, exposure and reason — the question text is not persisted in the
- * scan record — which is unambiguous because the reason carries the p-value.
+ * by outcome, exposure and reason â€” the question text is not persisted in the
+ * scan record â€” which is unambiguous because the reason carries the p-value.
  */
 function scanForRejection(
   rejection: RejectedClaim,
@@ -1286,7 +1559,7 @@ function scanForRejection(
 
 /**
  * A discovery scan as a destination: what it analysed, what it published,
- * and every question it asked and declined — the rejection's context is the
+ * and every question it asked and declined â€” the rejection's context is the
  * scan that produced it.
  */
 function ScanDetail({
@@ -1302,7 +1575,7 @@ function ScanDetail({
   focusRejectionReason: string | null;
   /** Transient: flash the card on arrival. */
   highlight: boolean;
-  /** Findings still published today — only those can be opened as cards. */
+  /** Findings still published today â€” only those can be opened as cards. */
   currentFindingIds: ReadonlySet<string>;
   onOpenFinding: (findingId: string) => void;
   registry: MetricRegistry;
@@ -1317,7 +1590,7 @@ function ScanDetail({
         <span className="pill pill--kind-rejection">Scan record</span>
       </header>
       <p className="muted">
-        {formatDay(scan.at)} · {scan.eventCount} event(s) analysed
+        {formatDay(scan.at)} Â· {scan.eventCount} event(s) analysed
       </p>
       <dl className="finding__stats">
         <div>
@@ -1343,7 +1616,7 @@ function ScanDetail({
       </dl>
       <h4>Findings published in this scan</h4>
       {scan.findings.length === 0 ? (
-        <p className="muted">None — nothing met the evidence bar.</p>
+        <p className="muted">None â€” nothing met the evidence bar.</p>
       ) : (
         <ul>
           {scan.findings.map((finding) =>
@@ -1388,7 +1661,7 @@ function ScanDetail({
                   </p>
                 ) : null}
                 {entry.question ?? `Checked ${outcome}${exposure ? ` against ${exposure}` : ""} and not published.`}
-                <span className="muted"> — {entry.reason}</span>
+                <span className="muted"> â€” {entry.reason}</span>
               </li>
             );
           })}
@@ -1419,27 +1692,27 @@ function AppSideConsent({ connector }: { connector: Connector }): React.JSX.Elem
   if (!status) {
     return (
       <p className="muted">
-        App-side opt-in: <strong>none</strong> — this source shares whenever it has data.
+        App-side opt-in: <strong>none</strong> â€” this source shares whenever it has data.
       </p>
     );
   }
   if (status.kind === "server") {
     return (
       <p className="muted">
-        App-side opt-in: <strong>gated server-side</strong> — {status.message}
+        App-side opt-in: <strong>gated server-side</strong> â€” {status.message}
       </p>
     );
   }
   if (status.granted) {
     return (
       <p className="muted">
-        App-side opt-in: <strong>granted</strong> — {status.message}
+        App-side opt-in: <strong>granted</strong> â€” {status.message}
       </p>
     );
   }
   return (
     <p className="warn">
-      App-side opt-in: <strong>paused at source</strong> — {status.message}
+      App-side opt-in: <strong>paused at source</strong> â€” {status.message}
     </p>
   );
 }
@@ -1471,8 +1744,8 @@ function SourcesPanel({
           {dashboard.cards.map((card) => (
             <article className="connector-health-card" key={String(card.source)}>
               <div className="section-heading"><strong>{card.name}</strong><span className={`status status--${card.freshness === "fresh" ? "controlled" : card.freshness === "unknown" ? "checked-balanced" : "uncontrolled"}`}>{card.freshness}</span></div>
-              <p className="muted">{card.eventCount} events · {card.daysWithData}/{card.coverageDays} days covered</p>
-              {card.attention.length ? <details><summary>Recovery guidance ({card.attention.length})</summary><ul>{card.attention.map((item) => <li key={item.message} className={item.severity === "critical" ? "warn" : "muted"}>{item.message}{item.remedy ? ` — ${item.remedy}` : ""}</li>)}</ul></details> : <p className="muted">No recovery action needed.</p>}
+              <p className="muted">{card.eventCount} events Â· {card.daysWithData}/{card.coverageDays} days covered</p>
+              {card.attention.length ? <details><summary>Recovery guidance ({card.attention.length})</summary><ul>{card.attention.map((item) => <li key={item.message} className={item.severity === "critical" ? "warn" : "muted"}>{item.message}{item.remedy ? ` â€” ${item.remedy}` : ""}</li>)}</ul></details> : <p className="muted">No recovery action needed.</p>}
             </article>
           ))}
         </div>
@@ -1525,7 +1798,7 @@ function SourcesPanel({
               {health ? (
                 <>
                   {" "}
-                  — data quality <strong>{health.grade}</strong> ({health.eventCount} events)
+                  â€” data quality <strong>{health.grade}</strong> ({health.eventCount} events)
                 </>
               ) : null}
             </p>
@@ -1536,7 +1809,7 @@ function SourcesPanel({
                 {health.issues.map((issue) => (
                   <li key={issue.message} className={issue.severity === "info" ? "muted" : "warn"}>
                     {issue.message}
-                    {issue.remedy ? <span className="muted"> — {issue.remedy}</span> : null}
+                    {issue.remedy ? <span className="muted"> â€” {issue.remedy}</span> : null}
                   </li>
                 ))}
               </ul>
@@ -1570,3 +1843,5 @@ function SourcesPanel({
     </section>
   );
 }
+
+
