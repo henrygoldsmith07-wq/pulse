@@ -30,6 +30,20 @@ import type { InsightHistorySnapshot } from "../history/insight-history.js";
 import type { CausalLibrarySnapshot } from "../hypotheses/library.js";
 import type { RecommendationValueSnapshot } from "../recommendations/value.js";
 import type { FeedbackSnapshot } from "../recommendations/feedback.js";
+import type { CheckpointSnapshot } from "../study/runner.js";
+import type { PredictionLedgerSnapshot } from "../predictions/tracker.js";
+import type { CalibrationSnapshot } from "../history/calibration.js";
+import type { ForqLedgerSnapshot } from "../forq/ledger.js";
+import type { InsightCollectionsSnapshot } from "../history/insight-collections.js";
+import type { ExperimentResult } from "../experiments/analysis.js";
+import type { ExperimentDesign } from "../experiments/design.js";
+import type { ExperimentStoreAdapter } from "../pulse.js";
+
+/** What the experiments store persists — designs and verdicts together. */
+export interface ExperimentPersistenceSnapshot {
+  designs: ExperimentDesign[];
+  results: ExperimentResult[];
+}
 import { applySavedAi } from "../ai/settings.js";
 import type { Connector } from "../connectors/types.js";
 import {
@@ -67,6 +81,13 @@ export interface VaultAdapters {
   library: SnapshotAdapterOf<CausalLibrarySnapshot>;
   value: SnapshotAdapterOf<RecommendationValueSnapshot>;
   feedback: SnapshotAdapterOf<FeedbackSnapshot>;
+  /** Longitudinal study checkpoints — must survive reloads or the study dies. */
+  studyCheckpoints: SnapshotAdapterOf<CheckpointSnapshot>;
+  predictions: SnapshotAdapterOf<PredictionLedgerSnapshot>;
+  calibration: SnapshotAdapterOf<CalibrationSnapshot>;
+  forqOutcomes: SnapshotAdapterOf<ForqLedgerSnapshot>;
+  insightCollections: SnapshotAdapterOf<InsightCollectionsSnapshot>;
+  experiments: ExperimentStoreAdapter;
 }
 
 /** Structural stand-in so the facade's union type is honoured without importing the full interface. */
@@ -101,6 +122,12 @@ export async function buildVaultAdapters(
     library: snapshotAdapter<CausalLibrarySnapshot>("library"),
     value: snapshotAdapter<RecommendationValueSnapshot>("value"),
     feedback: snapshotAdapter<FeedbackSnapshot>("feedback"),
+    studyCheckpoints: snapshotAdapter<CheckpointSnapshot>("study-checkpoints"),
+    predictions: snapshotAdapter<PredictionLedgerSnapshot>("predictions"),
+    calibration: snapshotAdapter<CalibrationSnapshot>("calibration"),
+    forqOutcomes: snapshotAdapter<ForqLedgerSnapshot>("forq-outcomes"),
+    insightCollections: snapshotAdapter<InsightCollectionsSnapshot>("insight-collections"),
+    experiments: snapshotAdapter<ExperimentPersistenceSnapshot>("experiments"),
   };
 }
 
@@ -165,8 +192,11 @@ export function availableSources(): RealSource[] {
 }
 
 /** Builds the real engine against the vault's encrypted adapters. */
-export async function createRealPulse(passphrase: string): Promise<Pulse> {
-  const adapters = await buildVaultAdapters(passphrase);
+export async function createRealPulse(
+  passphrase: string,
+  options: { driver?: KvDriver } = {},
+): Promise<Pulse> {
+  const adapters = await buildVaultAdapters(passphrase, options);
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const pulse = new Pulse({
     timezone,
@@ -175,6 +205,12 @@ export async function createRealPulse(passphrase: string): Promise<Pulse> {
     libraryAdapter: adapters.library,
     recommendationAdapter: adapters.value,
     feedbackAdapter: adapters.feedback,
+    studyAdapter: adapters.studyCheckpoints,
+    predictionAdapter: adapters.predictions,
+    calibrationAdapter: adapters.calibration,
+    forqAdapter: adapters.forqOutcomes,
+    collectionsAdapter: adapters.insightCollections,
+    experimentsAdapter: adapters.experiments,
     // AI mode is the user's explicit Settings choice (OFFLINE / BYOK / LOCAL);
     // nothing auto-configures from project secrets in a browser build.
   });
@@ -297,5 +333,6 @@ export function startAutoSync(pulse: Pulse, options: { intervalMs?: number } = {
     document.removeEventListener("visibilitychange", onVisible);
   };
 }
+
 
 
