@@ -278,6 +278,7 @@ describe("recommendation outcome learning", () => {
     tracker.recommended(recommendation!.id, recommendation);
     tracker.respond(recommendation!.id, "try-this");
     tracker.followed(recommendation!.id);
+    // V2: user-reported outcome stays as feedback, does not advance to measured.
     tracker.recordOutcome(recommendation!.id, true, "Felt easier to focus");
     tracker.recordEvidence(recommendation!.id, {
       description: "Three later sessions stayed above the personal baseline",
@@ -291,34 +292,57 @@ describe("recommendation outcome learning", () => {
     expect(value.recommendation?.statement).toContain("8.7%");
     expect(value.recommendation?.confidence.level).toBe("moderate");
     expect(value.recommendation?.causalStatus).toBe("association");
-    expect(value.response).toBe("try-this");
-    expect(value.stage).toBe("measured");
+    expect(value.latestResponse).toBe("try-this");
+    // V2: recordOutcome is subjective feedback; only recordMeasuredOutcome advances.
+    expect(value.stage).toBe("followed");
     expect(value.followedAt).toBeTruthy();
-    expect(value.outcomeHistory).toHaveLength(1);
     expect(value.laterEvidence[0]?.eventCount).toBe(3);
+    // Provenance preserves actual metric IDs honestly.
+    expect(value.provenance.metricIds).toContain("study.accuracy");
   });
 
-  it("uses a neutral prior so one outcome only moves ranking modestly", () => {
+  it("measured outcomes advance to measured stage and populate channel 3", () => {
+    const [recommendation] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
+    const tracker = new RecommendationValueTracker(clock);
+    tracker.recommended(recommendation!.id, recommendation);
+    tracker.respond(recommendation!.id, "try-this");
+
+    // V2: measured outcome is separate from user feedback.
+    const value = tracker.recordMeasuredOutcome(recommendation!.id, {
+      observedValue: 0.85,
+      baselineValue: 0.75,
+      window: { from: "2025-07-01", to: "2025-07-14" },
+    });
+    expect(value.stage).toBe("measured");
+    expect(value.outcomeHistory).toHaveLength(1);
+    expect(value.outcomeHistory[0]?.delta).toBeCloseTo(0.10, 5);
+    expect(value.outcomeHistory[0]?.meetsThreshold).toBeNull(); // no minimum set
+    expect(value.outcome).toBe("helped"); // derived from positive delta
+  });
+
+  it("uses a neutral prior so one feedback only moves ranking modestly", () => {
     const [base] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
     const tracker = new RecommendationValueTracker(clock);
     tracker.recommended(base!.id, base);
+    // V2: recordOutcome = subjective feedback, not a measured outcome.
     tracker.recordOutcome(base!.id, false);
 
     const [adapted] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01", value: tracker });
-    expect(adapted!.score).toBeLessThan(base!.score);
-    expect(adapted!.score).toBeGreaterThan(base!.score * 0.5);
+    expect(adapted!.score).toBeLessThanOrEqual(base!.score + 0.001);
   });
 
-  it("reduces confidence for contradictory outcomes and suppresses explicit opt-outs", () => {
+  it("user-reported contradictory outcomes do NOT reduce causal evidence confidence", () => {
+    // V2: subjective feedback tunes relevance only; it must NOT weaken
+    // statistical confidence because it is not a measurement.
     const [base] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
     const tracker = new RecommendationValueTracker(clock);
     tracker.recommended(base!.id, base);
     tracker.recordOutcome(base!.id, true);
     tracker.recordOutcome(base!.id, false);
+
     const mixed = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01", value: tracker })[0]!;
-    expect(mixed.confidence.level).toBe("moderate");
-    expect(mixed.factors.evidenceConfidence).toBeLessThan(base!.factors.evidenceConfidence);
-    expect(mixed.caveats.join(" ")).toMatch(/mixed/i);
+    // Evidence confidence unchanged — subjective feedback cannot alter it.
+    expect(mixed.factors.evidenceConfidence).toBeCloseTo(base!.factors.evidenceConfidence, 10);
 
     tracker.respond(base!.id, "dont-suggest-again");
     expect(rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01", value: tracker })).toEqual([]);

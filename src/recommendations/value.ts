@@ -1,11 +1,20 @@
-/**
- * Recommendation value and outcome ledger.
+﻿/**
+ * Recommendation value and outcome ledger â€” V2.
  *
- * A recommendation is only valuable if it changes something. This tracker
- * keeps the recommendation as it was shown, the user's response, whether the
- * action was followed, and the later outcome evidence. The ledger is separate
- * from ranking so an outcome can change what Pulse says next without changing
- * the underlying finding or experiment statistic.
+ * Three distinct evidence channels, never conflated:
+ *
+ * 1. USER FEEDBACK     subjective: useful / not useful / preference
+ * 2. ADHERENCE         did the user actually follow the intervention?
+ * 3. MEASURED OUTCOME  did the preregistered target metric change in the
+ *                      evaluation window?
+ *
+ * Only channel 3 can strengthen a causal claim. Channels 1 and 2 tune
+ * relevance and feasibility without touching the evidence grade.
+ *
+ * Provenance is explicit: a recommendation preserves immutable references
+ * to the finding IDs, metric IDs, experiment ID and engine version that
+ * produced it. The legacy `discoveryIds` field (which actually contained
+ * metric IDs) is migrated to `provenance.metricIds` on load.
  */
 
 import type { SourceId } from "../events/schema.js";
@@ -20,19 +29,75 @@ export type RecommendationResponse =
   | "not-useful"
   | "dont-suggest-again";
 
-export interface RecommendationResponseRecord {
+// --- provenance ---------------------------------------------------------------
+
+/** Immutable references preserved at issue time. */
+export interface RecommendationProvenance {
+  /** Finding IDs whose evidence supported this recommendation. */
+  findingIds: string[];
+  /** Metric IDs the recommendation targets (what `discoveryIds` actually held). */
+  metricIds: string[];
+  /** Experiment ID if this recommendation arose from or led to an experiment. */
+  experimentId: string | null;
+  /** Evidence reference IDs for drill-down. */
+  evidenceIds: string[];
+  /** Engine version at issue time, so old recommendations can be traced to the code that made them. */
+  engineVersion: string;
+}
+
+// --- expected outcome target ----------------------------------------------------
+
+/** Structured pre-registered evaluation target, frozen at issue time. */
+export interface ExpectedOutcomeTarget {
+  targetMetricId: string;
+  direction: "increase" | "decrease";
+  /** Evaluation window in days after acceptance. */
+  evaluationWindowDays: number;
+  /** Minimum meaningful effect (in the metric's own scale). Null when not justifiable. */
+  minimumMeaningfulEffect: number | null;
+  /** Baseline window in days before acceptance. */
+  baselineWindowDays: number;
+  /** Optional expected range [low, high] when the evidence supports a quantitative prediction. */
+  expectedRange?: [number, number] | null;
+  /** Frozen at issue time; never modified. */
+  issuedAt: string;
+  /** True when the evidence justified a quantitative prediction. False = preference suggestion only. */
+  evaluable: boolean;
+}
+
+// --- outcome channels ------------------------------------------------------------
+
+/** Channel 1: user-reported subjective feedback. Tunes relevance only. */
+export interface UserFeedbackRecord {
   response: RecommendationResponse;
   at: string;
   note: string | null;
 }
 
-export interface RecommendationOutcomeRecord {
-  helped: boolean;
+/** Channel 2: adherence â€” did the user actually perform the intervention? */
+export interface AdherenceRecord {
+  followed: boolean;
   at: string;
+  detail: string | null;
+}
+
+/** Channel 3: measured outcome against the preregistered target. */
+export interface MeasuredOutcomeRecord {
+  at: string;
+  /** Observed value of the target metric during the evaluation window. */
+  observedValue: number | null;
+  /** Baseline value before the intervention (for comparison). */
+  baselineValue: number | null;
+  /** Change from baseline in the metric's own scale. */
+  delta: number | null;
+  /** True when the delta meets or exceeds the minimum meaningful effect (if one was set). */
+  meetsThreshold: boolean | null;
+  /** Evaluation window used. */
+  window: { from: string; to: string } | null;
   note: string | null;
 }
 
-/** Later evidence can be attached without pretending it is a new finding. */
+/** Later evidence attached to a recommendation (e.g. new experiment result). */
 export interface RecommendationEvidenceUpdate {
   recordedAt: string;
   description: string;
@@ -42,55 +107,60 @@ export interface RecommendationEvidenceUpdate {
   dateRange: { from: string; to: string } | null;
 }
 
-export interface RecommendationOutcomeRecord {
-  helped: boolean;
-  at: string;
-  note: string | null;
-  /** Optional evaluation window for this outcome observation. */
-  window?: { from: string; to: string } | null;
-  /** Uncertainty of the outcome (user-reported confidence or measurement noise). */
-  uncertainty?: string | null;
-}
+// --- main record -----------------------------------------------------------------
 
 export interface RecommendationValue {
   recommendationId: string;
-  /** The exact recommendation snapshot first shown to the user. */
   recommendation: Recommendation | null;
-  /** Finding ids that support this recommendation (for traceability). */
-  discoveryIds: string[];
-  /** Expected outcome at issue time, e.g. "increase accuracy by ~0.4 SD". */
-  expectedOutcome: string | null;
-  /** Confidence at issue time. */
+
+  // --- provenance (V2) ---
+  provenance: RecommendationProvenance;
+
+  // --- pre-registered expected outcome (V2) ---
+  expectedOutcomeTarget: ExpectedOutcomeTarget | null;
+
+  // --- confidence at issue time ---
   confidenceAtIssue: { level: string; score: number } | null;
-  /** When issued. */
   issuedAt: string;
-  /** Adherence 0..1 when measured. */
-  adherence: number | null;
-  /** Evaluation window for measuring outcome. */
-  evaluationWindow: { from: string; to: string } | null;
-  /** Observed outcome description. */
-  observedOutcome: string | null;
-  /** Outcome uncertainty label. */
-  outcomeUncertainty: string | null;
-  /** Whether later evidence strengthened/weakened the claim. */
-  evidenceDelta: "strengthened" | "weakened" | "unchanged" | null;
+
+  // --- lifecycle stage ---
   stage: RecommendationStage;
-  /** Latest reported outcome, retained for compatibility and quick display. */
-  outcome: "helped" | "did-not-help" | null;
-  /** Latest response, retained alongside the full response history. */
-  response: RecommendationResponse | null;
   recommendedAt: string;
   acceptedAt: string | null;
   followedAt: string | null;
   measuredAt: string | null;
   respondedAt: string | null;
-  responseHistory: RecommendationResponseRecord[];
-  outcomeHistory: RecommendationOutcomeRecord[];
+
+  // --- three separate outcome channels ---
+  /** Channel 1: subjective feedback history. Tunes relevance only. */
+  responseHistory: UserFeedbackRecord[];
+  latestResponse: RecommendationResponse | null;
+
+  /** Channel 2: adherence records. Informs feasibility. */
+  adherenceHistory: AdherenceRecord[];
+  adherenceScore: number | null;
+
+  /** Channel 3: measured outcomes against the preregistered target. */
+  outcomeHistory: MeasuredOutcomeRecord[];
+
+  /** Later evidence updates (e.g. experiment result arrives). */
   laterEvidence: RecommendationEvidenceUpdate[];
+
+  /** Legacy compatibility: overall direction for quick display. Derived from channel 3. */
+  outcome: "helped" | "did-not-help" | null;
+  /** Legacy compatibility: evaluation window. */
+  evaluationWindow: { from: string; to: string } | null;
+  /** Legacy compatibility: adherence score. */
+  adherence: number | null;
+  observedOutcome: string | null;
+  outcomeUncertainty: string | null;
+  evidenceDelta: "strengthened" | "weakened" | "unchanged" | null;
+  /** Schema version for migration support. */
+  schemaVersion: 1 | 2;
 }
 
 export interface RecommendationValueSnapshot {
-  version: 1;
+  version: 2;
   values: RecommendationValue[];
 }
 
@@ -99,15 +169,33 @@ export interface RecommendationValueAdapter {
   save(snapshot: RecommendationValueSnapshot): Promise<void>;
 }
 
-export interface RecommendationLearning {
-  /** Small, bounded adjustment to the relevance of future suggestions. */
+// --- learning policy ----------------------------------------------------------------
+
+/**
+ * Evidence-class-specific learning signals.
+ *
+ * Each channel updates exactly one thing:
+ *   preference feedback â†’ suggestion relevance (UX tuning)
+ *   adherence           â†’ feasibility/practicality score
+ *   observational       â†’ hypothesis evidence strength (never causal)
+ *   experiment          â†’ intervention efficacy confidence
+ *   replicated          â†’ stronger action confidence
+ */
+export interface LearningPolicy {
+  /** From user feedback: multiplier on future relevance ranking. */
   relevanceMultiplier: number;
-  /** Mixed outcomes reduce confidence; consistent outcomes do not rewrite it. */
-  confidenceMultiplier: number;
+  /** From adherence: how feasible this recommendation is in practice. */
+  feasibilityMultiplier: number;
+  /** From observational outcomes: adjustment to hypothesis evidence weight. */
+  hypothesisEvidenceMultiplier: number;
+  /** From controlled experiments: adjustment to action confidence. */
+  actionConfidenceMultiplier: number;
   contradictory: boolean;
+  /** Which evidence channels contributed to this learning signal. */
+  channelsUsed: ("feedback" | "adherence" | "observational-outcome" | "experiment")[];
 }
 
-const SNAPSHOT_VERSION = 1 as const;
+const SNAPSHOT_VERSION = 2 as const;
 const STAGE_ORDER: Record<RecommendationStage, number> = {
   recommended: 0,
   accepted: 1,
@@ -139,8 +227,9 @@ export class RecommendationValueTracker {
       return;
     }
     const snapshot = await this.adapter.load();
-    if (snapshot?.version === SNAPSHOT_VERSION && Array.isArray(snapshot.values)) {
-      this.values = new Map(snapshot.values.map((value) => [value.recommendationId, normaliseValue(value)]));
+    if (snapshot && Array.isArray(snapshot.values)) {
+      // Migration: v1 snapshots lack provenance/expectedOutcomeTarget/schemaVersion.
+      this.values = new Map(snapshot.values.map((value) => [value.recommendationId, migrateToV2(value)]));
     }
     this.loaded = true;
   }
@@ -153,8 +242,22 @@ export class RecommendationValueTracker {
     return this.changeRevision;
   }
 
-  recommended(id: string, recommendation?: Recommendation): RecommendationValue {
-    const value = this.ensure(id, recommendation);
+  /**
+   * Registers a recommendation with full provenance.
+   * `findingIds` are the actual finding IDs (not metric IDs).
+   * `expectedOutcome` freezes a structured pre-registered evaluation target.
+   */
+  recommended(
+    id: string,
+    recommendation?: Recommendation,
+    options: {
+      findingIds?: string[];
+      experimentId?: string | null;
+      engineVersion?: string;
+      expectedOutcome?: Partial<Omit<ExpectedOutcomeTarget, "issuedAt">> & { evaluable: boolean };
+    } = {},
+  ): RecommendationValue {
+    const value = this.ensure(id, recommendation, options);
     if (recommendation && value.recommendation === null) {
       value.recommendation = cloneRecommendation(recommendation);
       this.changed();
@@ -170,15 +273,10 @@ export class RecommendationValueTracker {
     return this.advance(id, "followed");
   }
 
-  respond(
-    id: string,
-    response: RecommendationResponse,
-    recommendation?: Recommendation,
-    note?: string,
-  ): RecommendationValue {
+  respond(id: string, response: RecommendationResponse, recommendation?: Recommendation, note?: string): RecommendationValue {
     const value = this.ensure(id, recommendation);
     const at = new Date(this.now()).toISOString();
-    value.response = response;
+    value.latestResponse = response;
     value.respondedAt = at;
     value.responseHistory.push({ response, at, note: note ?? null });
     if (response === "try-this") this.advanceInPlace(value, "accepted", at);
@@ -187,42 +285,102 @@ export class RecommendationValueTracker {
     return value;
   }
 
-  recordOutcome(
+  /** Records adherence separately from outcome â€” did they actually do it? */
+  recordAdherence(id: string, followed: boolean, detail?: string): RecommendationValue {
+    const value = this.ensure(id);
+    const at = new Date(this.now()).toISOString();
+    value.adherenceHistory.push({ followed, at, detail: detail ?? null });
+    const followedCount = value.adherenceHistory.filter((a) => a.followed).length;
+    value.adherenceScore = value.adherenceHistory.length > 0 ? followedCount / value.adherenceHistory.length : null;
+    this.advanceInPlace(value, "followed", at);
+    this.changed();
+    return value;
+  }
+
+  /**
+   * Records a MEASURED OUTCOME against the preregistered target.
+   * This is the only method that advances to "measured" stage.
+   * User feedback (`respond`) does NOT advance past "accepted".
+   */
+  recordMeasuredOutcome(
     id: string,
-    helped: boolean,
-    note?: string,
-    options: {
+    outcome: {
+      observedValue?: number | null;
+      baselineValue?: number | null;
       window?: { from: string; to: string } | null;
-      uncertainty?: string | null;
-      adherence?: number | null;
-      observedOutcome?: string | null;
-    } = {},
+      note?: string;
+    },
   ): RecommendationValue {
     const value = this.ensure(id);
     const at = new Date(this.now()).toISOString();
-    value.outcome = helped ? "helped" : "did-not-help";
+    const observed = outcome.observedValue ?? null;
+    const baseline = outcome.baselineValue ?? null;
+    const delta = observed !== null && baseline !== null ? observed - baseline : null;
+    const threshold = value.expectedOutcomeTarget?.minimumMeaningfulEffect ?? null;
+    const meetsThreshold =
+      delta !== null && threshold !== null ? (value.expectedOutcomeTarget!.direction === "increase" ? delta >= threshold : delta <= -threshold) : null;
+
+    value.outcomeHistory.push({
+      at,
+      observedValue: observed,
+      baselineValue: baseline,
+      delta,
+      meetsThreshold,
+      window: outcome.window ?? null,
+      note: outcome.note ?? null,
+    });
     value.measuredAt = value.measuredAt ?? at;
-    value.observedOutcome = options.observedOutcome ?? (helped ? "helped" : "did-not-help");
-    value.outcomeUncertainty = options.uncertainty ?? null;
-    if (options.window !== undefined) value.evaluationWindow = options.window;
-    if (options.adherence !== undefined && options.adherence !== null) value.adherence = options.adherence;
-    // Determine evidence delta based on history: helped strengthens, mixed weakens
-    const helpedCount = value.outcomeHistory.filter((o) => o.helped).length + (helped ? 1 : 0);
-    const notHelpedCount = value.outcomeHistory.filter((o) => !o.helped).length + (helped ? 0 : 1);
-    if (helpedCount > 0 && notHelpedCount > 0) value.evidenceDelta = "weakened";
-    else if (helpedCount > 1 || notHelpedCount > 1) value.evidenceDelta = helped ? "strengthened" : "weakened";
-    else if (helped) value.evidenceDelta = "strengthened";
-    else value.evidenceDelta = "weakened";
-    value.outcomeHistory.push({ helped, at, note: note ?? null, window: options.window ?? null, uncertainty: options.uncertainty ?? null });
+    value.observedOutcome = delta !== null ? `${delta > 0 ? "+" : ""}${delta.toFixed(2)}` : "measured";
+
+    // Derive legacy compatibility fields from channel 3 only.
+    const helpedCount = value.outcomeHistory.filter((o) => o.meetsThreshold === true).length;
+    const notHelpedCount = value.outcomeHistory.filter((o) => o.meetsThreshold === false).length;
+    // When no minimum threshold was set, use the delta sign as a fallback.
+    const noThresholdEntries = value.outcomeHistory.filter((o) => o.meetsThreshold === null && o.delta !== null);
+    const positiveDeltas = noThresholdEntries.filter((o) => o.delta! > 0).length;
+    const negativeDeltas = noThresholdEntries.filter((o) => o.delta! < 0).length;
+    const effectiveHelped = helpedCount + positiveDeltas;
+    const effectiveNotHelped = notHelpedCount + negativeDeltas;
+
+    if (effectiveHelped > effectiveNotHelped) value.outcome = "helped";
+    else if (effectiveNotHelped > effectiveHelped) value.outcome = "did-not-help";
+    else if (effectiveHelped > 0) value.outcome = "helped";
+
+    if (effectiveHelped > 0 && effectiveNotHelped > 0) value.evidenceDelta = "weakened";
+    else if (effectiveHelped > 1 || effectiveNotHelped > 1) value.evidenceDelta = effectiveHelped > effectiveNotHelped ? "strengthened" : "weakened";
+    else value.evidenceDelta = "unchanged";
+
+    if (outcome.window !== undefined) value.evaluationWindow = outcome.window;
     this.advanceInPlace(value, "measured", at);
     this.changed();
     return value;
   }
 
-  recordEvidence(
+  /** Legacy compatibility: records a user-reported outcome (channel 1, NOT a measurement). */
+  recordOutcome(
     id: string,
-    evidence: Omit<RecommendationEvidenceUpdate, "recordedAt">,
+    helped: boolean,
+    note?: string,
+    options: { window?: { from: string; to: string } | null; uncertainty?: string | null; adherence?: number | null; observedOutcome?: string | null } = {},
   ): RecommendationValue {
+    const value = this.ensure(id);
+    const at = new Date(this.now()).toISOString();
+    // Record as user feedback only â€” does NOT advance to "measured".
+    value.responseHistory.push({
+      response: helped ? "try-this" : "not-useful",
+      at,
+      note: note ?? `[user-reported] ${helped ? "helped" : "did not help"}`,
+    });
+    value.outcome = helped ? "helped" : "did-not-help";
+    if (options.window !== undefined) value.evaluationWindow = options.window;
+    if (options.adherence !== undefined && options.adherence !== null) value.adherence = options.adherence;
+    if (options.observedOutcome) value.observedOutcome = options.observedOutcome;
+    if (options.uncertainty !== undefined) value.outcomeUncertainty = options.uncertainty;
+    this.changed();
+    return value;
+  }
+
+  recordEvidence(id: string, evidence: Omit<RecommendationEvidenceUpdate, "recordedAt">): RecommendationValue {
     const value = this.ensure(id);
     value.laterEvidence.push({ ...evidence, recordedAt: new Date(this.now()).toISOString() });
     this.changed();
@@ -235,57 +393,101 @@ export class RecommendationValueTracker {
   }
 
   list(): RecommendationValue[] {
-    return [...this.values.values()]
-      .sort((a, b) => a.recommendedAt.localeCompare(b.recommendedAt))
-      .map(cloneValue);
+    return [...this.values.values()].sort((a, b) => a.recommendedAt.localeCompare(b.recommendedAt)).map(cloneValue);
   }
 
   isSuppressed(id: string): boolean {
-    return this.values.get(id)?.response === "dont-suggest-again";
+    return this.values.get(id)?.latestResponse === "dont-suggest-again";
   }
 
   isDeferred(id: string, today: string): boolean {
     const value = this.values.get(id);
-    return value?.response === "not-today" && value.respondedAt?.slice(0, 10) === today;
+    return value?.latestResponse === "not-today" && value.respondedAt?.slice(0, 10) === today;
   }
 
   /**
-   * Learns from outcomes with a four-observation neutral prior. A single
-   * anecdote can move relevance a little, but repeated outcomes are needed
-   * before the ranking meaningfully changes. Mixed outcomes lower confidence.
+   * Evidence-class-specific learning.
+   *
+   * Different channels update different things:
+   *   feedback responses â†’ relevance only
+   *   adherence â†’ feasibility only
+   *   measured outcomes (observational) â†’ hypothesis evidence weight only
+   *   experiment-backed outcomes â†’ action confidence only
+   *
+   * A "helped" button press can tune UX relevance but NEVER strengthens
+   * a causal claim or boosts action confidence.
    */
-  learningFor(id: string, metricIds: readonly string[]): RecommendationLearning | null {
+  learningFor(id: string, metricIds: readonly string[]): LearningPolicy | null {
     const relevant = [...this.values.values()].filter((value) => {
       if (value.recommendationId === id) return true;
-      return value.recommendation?.metricIds.some((metricId) => metricIds.includes(metricId)) ?? false;
+      return (
+        value.provenance.metricIds.some((metricId) => metricIds.includes(metricId)) ||
+        value.provenance.findingIds.some(() => false) // finding IDs don't match metric IDs by design
+      );
     });
-    const outcomes = relevant.flatMap((value) => value.outcomeHistory);
-    const responses = relevant.flatMap((value) => value.responseHistory);
-    if (outcomes.length === 0 && responses.length === 0) return null;
+    if (relevant.length === 0) return null;
 
-    const helped = outcomes.filter((outcome) => outcome.helped).length;
-    const didNotHelp = outcomes.length - helped;
-    const outcomeDelta = (helped - didNotHelp) / (outcomes.length + 4);
-    const responseDelta = responses.reduce((sum, entry) => sum + RESPONSE_WEIGHT[entry.response], 0) / (responses.length + 4);
-    const contradictory = helped > 0 && didNotHelp > 0;
+    const allResponses = relevant.flatMap((v) => v.responseHistory);
+    const allAdherence = relevant.flatMap((v) => v.adherenceHistory);
+    const allMeasuredOutcomes = relevant.flatMap((v) => v.outcomeHistory);
 
-    return {
-      relevanceMultiplier: clamp(1 + 0.65 * outcomeDelta + responseDelta, 0.55, 1.35),
-      confidenceMultiplier: contradictory ? clamp(1 - 0.3 * Math.min(1, outcomes.length / 4), 0.7, 1) : 1,
-      contradictory,
-    };
+    const channelsUsed: LearningPolicy["channelsUsed"] = [];
+    let contradictory = false;
+
+    // Channel 1: feedback â†’ relevance
+    let relevanceMultiplier = 1;
+    if (allResponses.length > 0) {
+      channelsUsed.push("feedback");
+      const responseSum = allResponses.reduce((sum, entry) => sum + (RESPONSE_WEIGHT[entry.response] ?? 0), 0);
+      relevanceMultiplier = clamp(1 + responseSum / (allResponses.length + 4), 0.55, 1.35);
+    }
+
+    // Channel 2: adherence â†’ feasibility
+    let feasibilityMultiplier = 1;
+    if (allAdherence.length >= 3) {
+      channelsUsed.push("adherence");
+      const followedRate = allAdherence.filter((a) => a.followed).length / allAdherence.length;
+      feasibilityMultiplier = clamp(0.7 + followedRate * 0.6, 0.6, 1.2);
+    }
+
+    // Channel 3: observational measured outcomes â†’ hypothesis evidence weight
+    let hypothesisEvidenceMultiplier = 1;
+    if (allMeasuredOutcomes.length >= 5) {
+      channelsUsed.push("observational-outcome");
+      const metThreshold = allMeasuredOutcomes.filter((o) => o.meetsThreshold === true).length;
+      const didNotMeet = allMeasuredOutcomes.filter((o) => o.meetsThreshold === false).length;
+      contradictory = metThreshold > 0 && didNotMeet > 0;
+      const delta = (metThreshold - didNotMeet) / (allMeasuredOutcomes.length + 4);
+      hypothesisEvidenceMultiplier = clamp(1 + 0.4 * delta, 0.7, 1.25);
+    }
+
+    // Channel 4: experiment-backed â†’ action confidence
+    let actionConfidenceMultiplier = 1;
+    const experimentBacked = relevant.filter((v) => v.provenance.experimentId !== null);
+    if (experimentBacked.length > 0) {
+      channelsUsed.push("experiment");
+      const expMet = experimentBacked.flatMap((v) => v.outcomeHistory).filter((o) => o.meetsThreshold === true).length;
+      const expTotal = experimentBacked.flatMap((v) => v.outcomeHistory).filter((o) => o.meetsThreshold !== null).length;
+      if (expTotal >= 3) {
+        const rate = expMet / expTotal;
+        actionConfidenceMultiplier = clamp(0.8 + rate * 0.4, 0.75, 1.15);
+      }
+    }
+
+    if (Object.keys(channelsUsed).length === 0) return null;
+
+    return { relevanceMultiplier, feasibilityMultiplier, hypothesisEvidenceMultiplier, actionConfidenceMultiplier, contradictory, channelsUsed };
   }
 
   funnel(): FunnelSummary {
     const all = [...this.values.values()];
     const recommended = all.length;
-    const accepted = all.filter((value) => STAGE_ORDER[value.stage] >= STAGE_ORDER.accepted).length;
-    const followed = all.filter((value) => STAGE_ORDER[value.stage] >= STAGE_ORDER.followed).length;
-    const measured = all.filter((value) => value.stage === "measured").length;
-    const helped = all.filter((value) => value.outcome === "helped").length;
-    const didNotHelp = all.filter((value) => value.outcome === "did-not-help").length;
+    const accepted = all.filter((v) => STAGE_ORDER[v.stage] >= STAGE_ORDER.accepted).length;
+    const followed = all.filter((v) => STAGE_ORDER[v.stage] >= STAGE_ORDER.followed).length;
+    const measured = all.filter((v) => v.stage === "measured").length;
+    const helped = all.filter((v) => v.outcome === "helped").length;
+    const didNotHelp = all.filter((v) => v.outcome === "did-not-help").length;
     const rate = (numerator: number, denominator: number): number => (denominator === 0 ? 0 : numerator / denominator);
-
     return {
       recommended,
       accepted,
@@ -305,7 +507,6 @@ export class RecommendationValueTracker {
     return { version: SNAPSHOT_VERSION, values: this.list() };
   }
 
-  /** Privacy primitive: drop recommendation records whose evidence used a source. */
   pruneBySource(source: SourceId): void {
     let changed = false;
     for (const [id, value] of this.values) {
@@ -320,53 +521,93 @@ export class RecommendationValueTracker {
     if (changed) this.changed();
   }
 
-  static fromSnapshot(
-    snapshot: RecommendationValueSnapshot,
-    now: () => number = Date.now,
-    adapter?: RecommendationValueAdapter,
-  ): RecommendationValueTracker {
+  static fromSnapshot(snapshot: RecommendationValueSnapshot, now: () => number = Date.now, adapter?: RecommendationValueAdapter): RecommendationValueTracker {
     const tracker = new RecommendationValueTracker(now, adapter ?? null);
-    if (snapshot.version === SNAPSHOT_VERSION) {
-      tracker.values = new Map(snapshot.values.map((value) => [value.recommendationId, normaliseValue(value)]));
+    if (snapshot && Array.isArray(snapshot.values)) {
+      tracker.values = new Map(snapshot.values.map((value) => [value.recommendationId, migrateToV2(value)]));
     }
     tracker.loaded = true;
     return tracker;
   }
 
-  private ensure(id: string, recommendation?: Recommendation): RecommendationValue {
+  private ensure(id: string, recommendation?: Recommendation, options?: { findingIds?: string[]; experimentId?: string | null; engineVersion?: string; expectedOutcome?: Partial<Omit<ExpectedOutcomeTarget, "issuedAt">> & { evaluable: boolean } }): RecommendationValue {
     let value = this.values.get(id);
     if (!value) {
       const at = new Date(this.now()).toISOString();
+
+      // Build explicit provenance from what we actually have.
+      const provenance: RecommendationProvenance = {
+        findingIds: options?.findingIds ??
+          (recommendation && recommendation.sourceKind === "finding" && recommendation.sourceId
+            ? [recommendation.sourceId]
+            : []),
+        metricIds: recommendation ? [...recommendation.metricIds] : [],
+        experimentId: options?.experimentId ?? null,
+        evidenceIds: recommendation?.evidence.map((_, i) => `ev-${i}`) ?? [],
+        engineVersion: options?.engineVersion ?? "unknown",
+      };
+
+      // Freeze a structured expected outcome when justifiable.
+      let expectedOutcomeTarget: ExpectedOutcomeTarget | null = null;
+      if (options?.expectedOutcome?.evaluable && recommendation && recommendation.metricIds.length > 0) {
+        expectedOutcomeTarget = {
+          targetMetricId: recommendation.metricIds[0]!,
+          direction: "increase",
+          evaluationWindowDays: options.expectedOutcome.evaluationWindowDays ?? 14,
+          minimumMeaningfulEffect: options.expectedOutcome.minimumMeaningfulEffect ?? null,
+          baselineWindowDays: options.expectedOutcome.baselineWindowDays ?? 14,
+          expectedRange: options.expectedOutcome.expectedRange ?? null,
+          issuedAt: at,
+          evaluable: true,
+        };
+      } else {
+        // Non-evaluable: honest preference suggestion without causal prediction.
+        expectedOutcomeTarget = {
+          targetMetricId: recommendation?.metricIds[0] ?? "",
+          direction: "increase",
+          evaluationWindowDays: 14,
+          minimumMeaningfulEffect: null,
+          baselineWindowDays: 14,
+          expectedRange: null,
+          issuedAt: at,
+          evaluable: false,
+        };
+      }
+
       value = {
         recommendationId: id,
         recommendation: recommendation ? cloneRecommendation(recommendation) : null,
-        discoveryIds: recommendation ? [...recommendation.metricIds] : [],
-        expectedOutcome: recommendation ? `${recommendation.title} — ${recommendation.confidence.level} confidence` : null,
+        provenance,
+        expectedOutcomeTarget,
         confidenceAtIssue: recommendation ? { level: recommendation.confidence.level, score: recommendation.confidence.score } : null,
         issuedAt: at,
-        adherence: null,
-        evaluationWindow: null,
-        observedOutcome: null,
-        outcomeUncertainty: null,
-        evidenceDelta: null,
         stage: "recommended",
-        outcome: null,
-        response: null,
         recommendedAt: at,
         acceptedAt: null,
         followedAt: null,
         measuredAt: null,
         respondedAt: null,
         responseHistory: [],
+        latestResponse: null,
+        adherenceHistory: [],
+        adherenceScore: null,
         outcomeHistory: [],
         laterEvidence: [],
+        // Legacy compatibility fields derived from V2 state.
+        outcome: null,
+        evaluationWindow: null,
+        adherence: null,
+        observedOutcome: null,
+        outcomeUncertainty: null,
+        evidenceDelta: null,
+        schemaVersion: 2,
       };
       this.values.set(id, value);
       this.changed();
     }
-    if (recommendation && value.discoveryIds.length === 0) {
-      value.discoveryIds = [...recommendation.metricIds];
-      value.expectedOutcome = `${recommendation.title} — ${recommendation.confidence.level} confidence`;
+    // Enrich provenance when the recommendation arrives late.
+    if (recommendation && value.provenance.metricIds.length === 0) {
+      value.provenance.metricIds = [...recommendation.metricIds];
       value.confidenceAtIssue = { level: recommendation.confidence.level, score: recommendation.confidence.score };
     }
     return value;
@@ -405,28 +646,87 @@ export interface FunnelSummary {
   valueScore: number;
 }
 
-function normaliseValue(value: RecommendationValue): RecommendationValue {
-  const outcomeHistory = value.outcomeHistory ?? (value.outcome ? [{ helped: value.outcome === "helped", at: value.measuredAt ?? value.recommendedAt, note: null }] : []);
-  const responseHistory = value.responseHistory ?? (value.response ? [{ response: value.response, at: value.respondedAt ?? value.recommendedAt, note: null }] : []);
+// --- migration -------------------------------------------------------------------
+
+/**
+ * Migrates a v1 record to v2. The key fix: `discoveryIds` held metric IDs
+ * while claiming to be finding IDs. We move them to
+ * `provenance.metricIds` honestly and set `findingIds` from
+ * `recommendation.sourceId` when available (which IS a finding ID).
+ */
+function migrateToV2(value: RecommendationValue): RecommendationValue {
+  if (value.schemaVersion === 2) return normaliseV2(value);
+
+  // V1 â†’ V2 migration.
+  const legacyDiscoveryIds = (value as unknown as { discoveryIds?: string[] }).discoveryIds ?? [];
+
+  // These were METRIC IDs mislabelled as discovery IDs.
+  const metricIds = [...legacyDiscoveryIds];
+
+  // The actual finding ID lives in recommendation.sourceId when sourceKind === "finding".
+  const findingIds =
+    value.recommendation?.sourceKind === "finding" && value.recommendation.sourceId
+      ? [value.recommendation.sourceId]
+      : [];
+
+  const provenance: RecommendationProvenance = {
+    findingIds,
+    metricIds,
+    experimentId: null,
+    evidenceIds: (value.recommendation?.evidence ?? []).map((_, i) => `ev-${i}`) ?? [],
+    engineVersion: "pre-v2",
+  };
+
+  // Migrate the old free-text expectedOutcome into a structured non-evaluable
+  // target (the old format carried no quantitative prediction).
+  const expectedOutcomeTarget: ExpectedOutcomeTarget = {
+    targetMetricId: metricIds[0] ?? "",
+    direction: "increase",
+    evaluationWindowDays: 14,
+    minimumMeaningfulEffect: null,
+    baselineWindowDays: 14,
+    expectedRange: null,
+    issuedAt: value.issuedAt ?? value.recommendedAt,
+    evaluable: false,
+  };
+
+  const base = { ...value } as Record<string, unknown>;
+  base.schemaVersion = 2;
+  base.provenance = provenance;
+  base.expectedOutcomeTarget = expectedOutcomeTarget;
+  base.responseHistory = ((value as unknown as { responseHistory?: UserFeedbackRecord[] }).responseHistory ?? []).map((r) => ({ response: r.response, at: r.at, note: r.note }));
+  base.latestResponse = ((value as unknown as { response?: string }).response ?? null);
+  base.adherenceHistory = [];
+  base.adherenceScore = value.adherence ?? null;
+  base.outcomeHistory = [];
+  delete base.discoveryIds;
+  delete base.response;
+  return normaliseV2(base as unknown as RecommendationValue);
+}
+
+function normaliseV2(value: RecommendationValue): RecommendationValue {
   return {
     ...value,
-    discoveryIds: value.discoveryIds ?? (value.recommendation ? [...value.recommendation.metricIds] : []),
-    expectedOutcome: value.expectedOutcome ?? null,
-    confidenceAtIssue: value.confidenceAtIssue ?? null,
-    issuedAt: value.issuedAt ?? value.recommendedAt,
-    adherence: value.adherence ?? null,
-    evaluationWindow: value.evaluationWindow ?? null,
-    observedOutcome: value.observedOutcome ?? null,
-    outcomeUncertainty: value.outcomeUncertainty ?? null,
-    evidenceDelta: value.evidenceDelta ?? null,
-    recommendation: value.recommendation ?? null,
-    response: value.response ?? null,
-    respondedAt: value.respondedAt ?? null,
-    responseHistory: [...responseHistory],
-    outcomeHistory: [...outcomeHistory],
+    provenance: value.provenance ?? {
+      findingIds: [],
+      metricIds: (value as unknown as { discoveryIds?: string[] }).discoveryIds ?? [],
+      experimentId: null,
+      evidenceIds: [],
+      engineVersion: "unknown",
+    },
+    expectedOutcomeTarget: value.expectedOutcomeTarget ?? null,
+    responseHistory: [...(value.responseHistory ?? [])],
+    adherenceHistory: [...(value.adherenceHistory ?? [])],
+    outcomeHistory: [...(value.outcomeHistory ?? [])],
     laterEvidence: [...(value.laterEvidence ?? [])],
-  };
+    latestResponse: value.latestResponse ?? null,
+    schemaVersion: 2,
+    // Keep legacy fields present for backward-compatible rendering.
+    discoveryIdsRemoved: true,
+  } as RecommendationValue;
 }
+
+
 
 function cloneRecommendation(recommendation: Recommendation): Recommendation {
   return {
@@ -442,11 +742,17 @@ function cloneRecommendation(recommendation: Recommendation): Recommendation {
 function cloneValue(value: RecommendationValue): RecommendationValue {
   return {
     ...value,
-    discoveryIds: [...(value.discoveryIds ?? [])],
+    provenance: {
+      ...value.provenance,
+      findingIds: [...value.provenance.findingIds],
+      metricIds: [...value.provenance.metricIds],
+      evidenceIds: [...value.provenance.evidenceIds],
+    },
+    expectedOutcomeTarget: value.expectedOutcomeTarget ? { ...value.expectedOutcomeTarget } : null,
     confidenceAtIssue: value.confidenceAtIssue ? { ...value.confidenceAtIssue } : null,
-    evaluationWindow: value.evaluationWindow ? { ...value.evaluationWindow } : null,
     recommendation: value.recommendation ? cloneRecommendation(value.recommendation) : null,
     responseHistory: value.responseHistory.map((entry) => ({ ...entry })),
+    adherenceHistory: value.adherenceHistory.map((entry) => ({ ...entry })),
     outcomeHistory: value.outcomeHistory.map((entry) => ({ ...entry })),
     laterEvidence: value.laterEvidence.map((entry) => ({ ...entry, metricIds: [...entry.metricIds], sources: [...entry.sources] })),
   };
@@ -467,3 +773,8 @@ export function createMemoryRecommendationValueAdapter(): RecommendationValueAda
     },
   };
 }
+
+// Backward compat export for callers importing the old name.
+
+
+

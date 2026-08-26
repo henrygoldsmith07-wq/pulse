@@ -161,7 +161,8 @@ describe("recommendation value", () => {
     tracker.recommended("r2");
     tracker.accepted("r1");
     tracker.followed("r1");
-    tracker.recordOutcome("r1", true);
+    // V2: recordOutcome = user feedback; use recordMeasuredOutcome for measured.
+    tracker.recordMeasuredOutcome("r1", { observedValue: 0.8, baselineValue: 0.6 });
 
     const funnel = tracker.funnel();
     expect(funnel.recommended).toBe(2);
@@ -184,8 +185,8 @@ describe("recommendation value", () => {
 
   it("scores a recommendation that did not help negatively", () => {
     const tracker = new RecommendationValueTracker(clock);
-    tracker.recordOutcome("r1", false);
-    tracker.recordOutcome("r2", true);
+    tracker.recordMeasuredOutcome("r1", { observedValue: 0.3, baselineValue: 0.5 });
+    tracker.recordMeasuredOutcome("r2", { observedValue: 0.7, baselineValue: 0.5 });
     expect(tracker.funnel().valueScore).toBe(0);
   });
 

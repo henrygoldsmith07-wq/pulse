@@ -270,7 +270,7 @@ function applyOutcomeLearning(
   const factors: RecommendationFactors = {
     ...recommendation.factors,
     relevance: clamp(recommendation.factors.relevance * learning.relevanceMultiplier, 0, 1),
-    evidenceConfidence: clamp(recommendation.factors.evidenceConfidence * learning.confidenceMultiplier, 0, 1),
+    evidenceConfidence: clamp(recommendation.factors.evidenceConfidence * learning.hypothesisEvidenceMultiplier, 0, 1),
   };
   const caveats = learning.contradictory
     ? [...recommendation.caveats, "Earlier outcome reports were mixed, so Pulse has reduced confidence in this action."]

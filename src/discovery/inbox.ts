@@ -1,4 +1,4 @@
-/**
+﻿/**
  * A stable, answerable view of the discovery lifecycle.
  *
  * The statistical scan is allowed to change its mind as new data arrives;
@@ -121,10 +121,10 @@ function stateFor(
   if (feedback?.isDismissed(finding.id) || finding.metricIds.some((metricId) => feedback?.isTopicMuted(metricId))) {
     return { state: "retired", reason: "You asked Pulse to stop surfacing this insight or its topic." };
   }
-  if (value?.response === "dont-suggest-again" || value?.response === "not-useful") {
+  if (value?.latestResponse === "dont-suggest-again" || value?.latestResponse === "not-useful") {
     return { state: "retired", reason: "Your recommendation response retired this action from the active queue." };
   }
-  if (value && (value.stage === "accepted" || value.stage === "followed" || value.stage === "measured" || value.response === "already-doing-this")) {
+  if (value && (value.stage === "accepted" || value.stage === "followed" || value.stage === "measured" || value.latestResponse === "already-doing-this")) {
     return { state: "acted-upon", reason: value.outcome ? `You reported that it ${value.outcome}.` : "You marked this recommendation as tried or already in progress." };
   }
   if (finding.replicationStatus === "replicated" || finding.replicationStatus === "experimentally-supported") {
@@ -154,3 +154,4 @@ function stateFor(
 function latestDate(...dates: (string | null | undefined)[]): string {
   return dates.filter((date): date is string => Boolean(date)).sort().at(-1) ?? "";
 }
+

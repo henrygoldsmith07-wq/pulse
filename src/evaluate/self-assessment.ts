@@ -161,7 +161,7 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
 
   // Recommendations (value ledger).
   for (const value of pulse.value.list()) {
-    const ids = value.discoveryIds?.length ? value.discoveryIds : ["general"];
+    const ids = value.provenance.metricIds?.length ? value.provenance.metricIds : ["general"];
     const name = classifyMetric(ids[0]!);
     const entry = sub(name);
     entry.recommendations.made += 1;
@@ -311,5 +311,6 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
 
   return { generatedAt, totals, subsystems, reading };
 }
+
 
 

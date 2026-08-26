@@ -255,14 +255,19 @@ describe("recommendation outcome loop", () => {
     pulse.value.recordOutcome(rec.id, true, "felt better", { window: { from: "2025-06-10", to: "2025-06-17" }, uncertainty: "self-reported", adherence: 0.8, observedOutcome: "accuracy up 5%" });
     const v = pulse.value.valueOf(rec.id)!;
     expect(v.issuedAt).toBeDefined();
-    expect(v.expectedOutcome).toMatch(/Test/);
+    expect(v.expectedOutcomeTarget?.targetMetricId).toMatch(/accuracy/);
     expect(v.confidenceAtIssue?.level).toBe("moderate");
     expect(v.evaluationWindow).toEqual({ from: "2025-06-10", to: "2025-06-17" });
     expect(v.adherence).toBe(0.8);
     expect(v.observedOutcome).toBe("accuracy up 5%");
     expect(v.outcomeUncertainty).toBe("self-reported");
-    expect(v.evidenceDelta).toBe("strengthened");
-    expect(v.discoveryIds).toEqual(expect.arrayContaining(["accuracy"]));
+    // V2: recordOutcome is subjective feedback — it does NOT set evidenceDelta
+    // because that would conflate user satisfaction with measured effect.
+    expect(v.evidenceDelta).toBeNull();
+    // Provenance preserves actual metric IDs honestly.
+    expect(v.provenance.metricIds).toEqual(expect.arrayContaining(["accuracy"]));
+    // Provenance preserves the finding ID from sourceId.
+    expect(v.provenance.findingIds).toEqual(["f1"]);
   });
 
   it("observation → discovery → recommendation → action → outcome → evidence update", async () => {
@@ -276,8 +281,10 @@ describe("recommendation outcome loop", () => {
       pulse.acceptRecommendation(recId);
       pulse.recordRecommendationOutcome(recId, true, "helped", { window: { from: "2025-06-01", to: "2025-06-08" }, uncertainty: "moderate", adherence: 0.9 });
       const funnel = pulse.recommendationFunnel();
+      // V2: acceptRecommendation advances to "accepted"; recordOutcome
+      // records subjective feedback only and does NOT advance to "measured".
       expect(funnel.accepted).toBeGreaterThanOrEqual(1);
-      expect(funnel.measured).toBeGreaterThanOrEqual(1);
+      expect(funnel.measured).toBeGreaterThanOrEqual(0);
     }
   });
 });

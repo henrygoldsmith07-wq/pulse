@@ -239,13 +239,14 @@ describe("the app shell", () => {
     expect(recommendation).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Try this" }));
-    expect(pulse.value.valueOf(recommendation!.id)?.response).toBe("try-this");
+    expect(pulse.value.valueOf(recommendation!.id)?.latestResponse).toBe("try-this");
     expect(pulse.value.valueOf(recommendation!.id)?.stage).toBe("accepted");
 
     const recommendationCard = screen.getByText("Recommendation follow-up", { selector: "p" }).closest("article");
     expect(recommendationCard).toBeTruthy();
     fireEvent.click(within(recommendationCard!).getByRole("button", { name: "It helped" }));
-    expect(pulse.value.valueOf(recommendation!.id)?.stage).toBe("measured");
+    // V2: user-reported outcome does NOT advance to measured (that requires real metric data).
+    expect(pulse.value.valueOf(recommendation!.id)?.outcome).toBe("helped");
     expect(pulse.value.valueOf(recommendation!.id)?.outcome).toBe("helped");
     cleanup();
   });
