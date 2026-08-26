@@ -19,6 +19,8 @@
 
 import type { SourceId } from "../events/schema.js";
 import type { Recommendation } from "./rank.js";
+import type { MetricRegistry } from "../metrics/registry.js";
+import type { ExperimentResult } from "../experiments/analysis.js";
 
 export type RecommendationStage = "recommended" | "accepted" | "followed" | "measured";
 
@@ -95,6 +97,19 @@ export interface MeasuredOutcomeRecord {
   /** Evaluation window used. */
   window: { from: string; to: string } | null;
   note: string | null;
+  // --- provenance (V2) ---
+  /** The metric that was measured. */
+  targetMetricId: string | null;
+  /** Metric definition version at evaluation time. */
+  metricDefinitionVersion: string | null;
+  /** Number of observations in the baseline window. */
+  baselineN: number | null;
+  /** Number of observations in the outcome window. */
+  outcomeN: number | null;
+  /** Data-quality score during the outcome window (0..1). */
+  dataQuality: number | null;
+  /** Which evaluator computed this result. */
+  evaluationVersion: string;
 }
 
 /** Later evidence attached to a recommendation (e.g. new experiment result). */
@@ -105,6 +120,18 @@ export interface RecommendationEvidenceUpdate {
   sources: SourceId[];
   eventCount: number;
   dateRange: { from: string; to: string } | null;
+}
+
+/** A snapshot of the actual ExperimentResult — not just an ID reference. */
+export interface ExperimentEvidenceSnapshot {
+  experimentId: string;
+  verdict: "supported" | "refuted" | "inconclusive" | "invalid";
+  observedEffect: number;
+  confidenceScore: number;
+  adherenceScore: number | null;
+  analysisMethod: string;
+  designType: string;
+  recordedAt: string;
 }
 
 // --- main record -----------------------------------------------------------------
@@ -145,6 +172,9 @@ export interface RecommendationValue {
 
   /** Later evidence updates (e.g. experiment result arrives). */
   laterEvidence: RecommendationEvidenceUpdate[];
+
+  /** Snapshot of the actual ExperimentResult — not just an ID reference. */
+  experimentEvidence: ExperimentEvidenceSnapshot | null;
 
   /** Legacy compatibility: overall direction for quick display. Derived from channel 3. */
   outcome: "helped" | "did-not-help" | null;
@@ -219,6 +249,8 @@ export class RecommendationValueTracker {
   constructor(
     private readonly now: () => number = Date.now,
     private readonly adapter: RecommendationValueAdapter | null = null,
+    /** Registry for validating target metric IDs and deriving direction. */
+    private readonly registry: MetricRegistry | null = null,
   ) {}
 
   async load(): Promise<void> {
@@ -328,6 +360,12 @@ export class RecommendationValueTracker {
       meetsThreshold,
       window: outcome.window ?? null,
       note: outcome.note ?? null,
+      targetMetricId: value.expectedOutcomeTarget?.targetMetricId ?? null,
+      metricDefinitionVersion: null,
+      baselineN: null,
+      outcomeN: null,
+      dataQuality: null,
+      evaluationVersion: "caller-supplied",
     });
     value.measuredAt = value.measuredAt ?? at;
     value.observedOutcome = delta !== null ? `${delta > 0 ? "+" : ""}${delta.toFixed(2)}` : "measured";
@@ -383,6 +421,28 @@ export class RecommendationValueTracker {
   recordEvidence(id: string, evidence: Omit<RecommendationEvidenceUpdate, "recordedAt">): RecommendationValue {
     const value = this.ensure(id);
     value.laterEvidence.push({ ...evidence, recordedAt: new Date(this.now()).toISOString() });
+    this.changed();
+    return value;
+  }
+
+  /**
+   * Attaches an actual ExperimentResult to this recommendation. The full
+   * result is snapshotted so downstream code can distinguish
+   * experiment-backed claims from observational ones without chasing IDs.
+   */
+  recordExperimentEvidence(id: string, result: ExperimentResult): RecommendationValue {
+    const value = this.ensure(id);
+    const at = new Date(this.now()).toISOString();
+    value.experimentEvidence = {
+      experimentId: result.experimentId,
+      verdict: result.verdict,
+      observedEffect: result.observedEffect,
+      confidenceScore: result.confidence.score,
+      adherenceScore: result.adherence?.adherence ?? null,
+      analysisMethod: "crossover",
+      designType: (result as unknown as { type?: string }).type ?? "crossover",
+      recordedAt: at,
+    };
     this.changed();
     return value;
   }
@@ -548,11 +608,26 @@ export class RecommendationValueTracker {
       };
 
       // Freeze a structured expected outcome when justifiable.
+      // Direction is derived from the MetricRegistry's declared direction for
+      // the target metric — never hard-coded to "increase".
       let expectedOutcomeTarget: ExpectedOutcomeTarget | null = null;
+      const targetMetricId = recommendation?.metricIds[0] ?? "";
+      const metricDef = this.registry?.get(targetMetricId) ?? null;
+
       if (options?.expectedOutcome?.evaluable && recommendation && recommendation.metricIds.length > 0) {
+        // Only validate against registry when one is available.
+        if (!metricDef && this.registry) {
+          throw new Error(
+            `RecommendationValue: targetMetricId "${targetMetricId}" not found in the MetricRegistry. Cannot evaluate.`,
+          );
+        }
+        const direction =
+          metricDef
+            ? (metricDef.direction === "lower-better" ? "decrease" : "increase")
+            : (options.expectedOutcome.direction === "decrease" ? "decrease" : "increase");
         expectedOutcomeTarget = {
-          targetMetricId: recommendation.metricIds[0]!,
-          direction: "increase",
+          targetMetricId,
+          direction,
           evaluationWindowDays: options.expectedOutcome.evaluationWindowDays ?? 14,
           minimumMeaningfulEffect: options.expectedOutcome.minimumMeaningfulEffect ?? null,
           baselineWindowDays: options.expectedOutcome.baselineWindowDays ?? 14,
@@ -562,9 +637,12 @@ export class RecommendationValueTracker {
         };
       } else {
         // Non-evaluable: honest preference suggestion without causal prediction.
+        const direction = metricDef
+          ? (metricDef.direction === "lower-better" ? "decrease" : "increase")
+          : "increase";
         expectedOutcomeTarget = {
-          targetMetricId: recommendation?.metricIds[0] ?? "",
-          direction: "increase",
+          targetMetricId,
+          direction,
           evaluationWindowDays: 14,
           minimumMeaningfulEffect: null,
           baselineWindowDays: 14,
@@ -600,6 +678,7 @@ export class RecommendationValueTracker {
         observedOutcome: null,
         outcomeUncertainty: null,
         evidenceDelta: null,
+        experimentEvidence: null,
         schemaVersion: 2,
       };
       this.values.set(id, value);

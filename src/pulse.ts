@@ -73,6 +73,7 @@ import { ForqOutcomeLedger, type ForqOutcomeAdapter } from "./forq/ledger.js";
 import { forqOutcomeReport, type ForqOutcomeReport } from "./forq/insights.js";
 import { computeRelationshipConfidence } from "./confidence/layers.js";
 import { selfAssess, type SelfAssessment } from "./evaluate/self-assessment.js";
+import { evaluateOutcomeFromStore } from "./recommendations/evaluate.js";
 import { StudyRunner, chainAnalysis, type StudyAdapter, type StudyStatus } from "./study/runner.js";
 import { protocolFingerprint, STUDY_PROTOCOL, type ProtocolDoc } from "./study/protocol.js";
 
@@ -1168,6 +1169,47 @@ export class Pulse {
    */
   selfAssessment(): SelfAssessment {
     return selfAssess(this);
+  }
+
+  /**
+   * Automatically computes the outcome for a preregistered recommendation
+   * using the frozen ExpectedOutcomeTarget and the event store. Does NOT
+   * trust caller-supplied baseline/observed values — reads the store directly.
+   *
+   * Returns null when no accepted recommendation with an evaluable target
+   * exists, or when there is insufficient data in either window.
+   */
+  async evaluateRecommendationOutcome(recommendationId: string): Promise<import("./recommendations/evaluate.js").OutcomeEvaluationResult | null> {
+    const value = this.value.valueOf(recommendationId);
+    if (!value?.expectedOutcomeTarget?.evaluable) return null;
+    if (!value.acceptedAt) return null;
+
+    const target = value.expectedOutcomeTarget;
+    const evaluation = evaluateOutcomeFromStore(this, {
+      targetMetricId: target.targetMetricId,
+      direction: target.direction,
+      minimumMeaningfulEffect: target.minimumMeaningfulEffect,
+      acceptedAt: value.acceptedAt,
+      evaluationWindowDays: target.evaluationWindowDays,
+      baselineWindowDays: target.baselineWindowDays,
+    });
+
+    // Record the result on the value ledger (channel 3 only).
+    this.value.recordMeasuredOutcome(recommendationId, {
+      observedValue: evaluation.record.observedValue,
+      baselineValue: evaluation.record.baselineValue,
+      window: evaluation.record.window,
+      note: evaluation.reason,
+    });
+    this.persistRecommendationValue();
+    return evaluation;
+  }
+
+  /** Attaches an actual ExperimentResult snapshot to a recommendation. */
+  attachExperimentEvidence(recommendationId: string, designId: string): void {
+    const result = this.experimentResults.get(designId);
+    if (!result) return;
+    this.value.recordExperimentEvidence(recommendationId, result);
   }
 
   evidenceMetrics(): EvidenceMetrics {
