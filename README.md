@@ -200,6 +200,12 @@ confidence, and the same rules apply as everywhere else:
 - supporting and refuting evidence that are both strong is surfaced as
   **contested**, not averaged into a mild "supported".
 
+The Evidence view also includes a personal causal map: relationships are shown
+as input → outcome edges with explicit `Observed`, `Repeated`,
+`Experiment-supported`, `Contradicted` or `Unknown` labels. Selecting an
+uncertain edge offers a concrete 14-day experiment prompt, while live findings
+are projected into the map alongside the seeded demo relationships.
+
 A belief with no evidence is **open**, not true. Claims are derived from
 findings, hypotheses and experiment results, and can be authored directly via
 `pulse.recordClaim(...)` — the engine labels each so the two can never be

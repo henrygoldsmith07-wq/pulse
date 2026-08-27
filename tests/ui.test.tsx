@@ -14,6 +14,7 @@ import path from "node:path";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import axe from "axe-core";
 import { App } from "../src/ui/App.js";
+import { CausalMapPanel } from "../src/ui/CausalMapPanel.js";
 import { FindingCard } from "../src/ui/FindingCard.js";
 import { afterPaint, renderBootFailure } from "../src/ui/boot.js";
 import { createHabitSameOriginConnector } from "../src/connectors/habit.js";
@@ -183,6 +184,40 @@ describe("FindingCard renders the whole evidence contract", () => {
   });
 });
 
+describe("the personal causal map", () => {
+  it("shows the seeded relationships, evidence labels, and an experiment action for unknown edges", () => {
+    render(<CausalMapPanel />);
+
+    expect(screen.getByRole("heading", { name: "See what might move what." })).toBeTruthy();
+    expect(screen.getAllByText("Sleep").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Concentration").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Revision completion").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Test performance").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Late phone use").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Cycling").length).toBeGreaterThan(0);
+    for (const label of ["Observed", "Repeated", "Experiment-supported", "Contradicted", "Unknown"]) {
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: /Revision completion to Test performance/ }));
+    expect(screen.getByRole("heading", { name: "Revision completion Test performance" })).toBeTruthy();
+    const experiment = screen.getByRole("button", { name: "Run a 14-day experiment to test this" });
+    fireEvent.click(experiment);
+    expect(screen.getByRole("status").textContent).toMatch(/14-day experiment drafted/);
+    cleanup();
+  });
+
+  it("projects a live finding into the map and keeps its evidence caveat visible", () => {
+    render(<CausalMapPanel findings={[finding]} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /exercise\.volume to study\.accuracy/ }));
+    expect(screen.getByText("Current evidence ledger")).toBeTruthy();
+    expect(screen.getByText(finding.sampleDescription)).toBeTruthy();
+    expect(screen.getByText(new RegExp(finding.causalityNote))).toBeTruthy();
+    cleanup();
+  });
+});
+
 describe("the app shell", () => {
   let pulse: Pulse;
 
@@ -280,6 +315,7 @@ describe("the app shell", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Evidence" }));
     expect(screen.getByRole("tab", { name: "Evidence" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { name: "Personal evidence graph" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "See what might move what." })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: /^Test/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Hypothesis library" }));

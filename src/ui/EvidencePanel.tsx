@@ -17,6 +17,7 @@ import type { ContradictionRecord, ContradictionSighting } from "../discovery/co
 import type { Finding } from "../discovery/finding.js";
 import type { MetricRegistry } from "../metrics/registry.js";
 import { uncertaintySummary } from "../statistics/confidence.js";
+import { CausalMapPanel } from "./CausalMapPanel.js";
 
 const STATUS_LABEL: Record<ClaimStatus, string> = {
   open: "Open",
@@ -43,11 +44,16 @@ export function EvidencePanel({ pulse, revision }: EvidencePanelProps): React.JS
     },
     { open: 0, supported: 0, refuted: 0, inconclusive: 0, contested: 0 },
   );
+  // `revision` is the signal that external Pulse state changed; these memos
+  // intentionally depend on it even though the callback only names `pulse`.
+  /* eslint-disable react-hooks/exhaustive-deps */
   const records = useMemo(() => pulse.contradictions.list(), [pulse, revision]);
   const findingsById = useMemo(
     () => new Map(pulse.findings().map((finding) => [finding.id, finding])),
     [pulse, revision],
   );
+  /* eslint-enable react-hooks/exhaustive-deps */
+  const findings = useMemo(() => [...findingsById.values()], [findingsById]);
 
   return (
     <section role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence" tabIndex={-1}>
@@ -57,6 +63,8 @@ export function EvidencePanel({ pulse, revision }: EvidencePanelProps): React.JS
         {counts.inconclusive} inconclusive · {counts.open} open. Every belief lists the evidence behind it, and none is
         stated more strongly than the evidence allows.
       </p>
+
+      <CausalMapPanel findings={findings} registry={pulse.registry} />
 
       {records.length > 0 ? (
         <div className="card" role="alert">
