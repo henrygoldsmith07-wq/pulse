@@ -84,6 +84,25 @@ export interface SyncPage {
  */
 export type SyncCadence = "continuous" | "daily" | "weekly" | "irregular";
 
+/**
+ * Hours since the newest event at which a source of each cadence is judged
+ * lagging, stale, and finally silent.
+ *
+ * One table, used by both the health dashboard and the sync engine's own
+ * health report. Two tables would be two answers to "is this source still
+ * telling the truth?", and a user shown "Syncing normally" beside a card that
+ * says "silent" has no reason to believe either.
+ *
+ * `null` means the cadence carries no expectation at all: a one-off file
+ * import is never stale, it is simply finished.
+ */
+export const CADENCE_STALENESS_HOURS: Record<SyncCadence, { lagging: number; stale: number; silent: number } | null> = {
+  continuous: { lagging: 6, stale: 24, silent: 72 },
+  daily: { lagging: 36, stale: 72, silent: 168 },
+  weekly: { lagging: 192, stale: 336, silent: 720 },
+  irregular: null,
+};
+
 export type HealthStatus = "healthy" | "degraded" | "failing" | "unknown";
 
 export interface HealthReport {

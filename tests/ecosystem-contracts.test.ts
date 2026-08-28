@@ -155,6 +155,31 @@ describe("first-party ecosystem connectors", () => {
     expect(mapForqRecord({ kind: "meal", id: "m", loggedAt: "2026-08-16T12:00:00.000Z", slot: "lunch", energyKcal: 500 })).toHaveLength(1);
   });
 
+  it("never reports the oldest row of a paged Revise history as its newest", async () => {
+    // The endpoint serves oldest-first, so one page is the START of the
+    // history. Calling its first row "latest" made an actively used account
+    // look stale by however long its history is.
+    const longHistory = sourceEnvelope("revise", [
+      { kind: "review", id: "old", cardId: "c1", topicId: "t1", subjectId: "physics", grade: "good", elapsedMs: 4000, reviewedAt: "2024-01-01T09:00:00.000Z" },
+      { kind: "review", id: "new", cardId: "c2", topicId: "t1", subjectId: "physics", grade: "easy", elapsedMs: 4000, reviewedAt: "2026-08-16T09:00:00.000Z" },
+    ]);
+    const paged = createReviseCloudConnector({
+      endpoint: "https://revise.example.test/api/pulse/history",
+      fetcher: async () => new Response(JSON.stringify({ ...longHistory, hasMore: true }), { status: 200 }),
+    });
+    const partial = await paged.healthCheck!();
+    expect(partial.status).toBe("healthy");
+    // Reachable, freshness unknown — the sync engine judges from what it ingested.
+    expect(partial.latestSourceEventAt).toBeNull();
+
+    const whole = createReviseCloudConnector({
+      endpoint: "https://revise.example.test/api/pulse/history",
+      fetcher: async () => new Response(JSON.stringify({ ...longHistory, hasMore: false }), { status: 200 }),
+    });
+    const complete = await whole.healthCheck!();
+    expect(complete.latestSourceEventAt).toBe("2026-08-16T09:00:00.000Z");
+  });
+
   it("keeps the shared storage keys unique", () => {
     const keys = [
       "forq-state-v2",

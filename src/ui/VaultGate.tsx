@@ -282,14 +282,16 @@ export function PulseGate(props: PulseGateProps) {
             {error}
           </p>
         )}
-        <button
-          className="gate__submit"
-          type="button"
-          disabled={busy || chosen.current.size === 0}
-          onClick={() => void submitImport()}
-        >
-          {busy ? "Connecting…" : `Connect ${chosen.current.size || ""} & analyse`}
+        <button className="gate__submit" type="button" disabled={busy} onClick={() => void submitImport()}>
+          {busy
+            ? "Connecting…"
+            : chosen.current.size === 0
+              ? "Continue without connecting"
+              : `Connect ${chosen.current.size} & analyse`}
         </button>
+        {/* Picking nothing is a real choice: a returning user's sources are
+            already connected in the vault, and a new one can add sources from
+            Settings. Disabling the button here stranded both. */}
         <p className="gate__note">You can also continue with none connected and add sources later.</p>
       </div>
     );

@@ -1747,7 +1747,10 @@ function SourcesPanel({
           <span className="status status--controlled">{dashboard.summary.healthy}/{dashboard.summary.connected} healthy</span>
         </div>
         <div className="connector-health-grid">
-          {dashboard.cards.map((card) => (
+          {/* Health is about the inputs actually feeding the analysis. Every
+              known source is registered, connected or not; the list of ones
+              you could add is the "Connected sources" section below. */}
+          {dashboard.cards.filter((card) => card.connected).map((card) => (
             <article className="connector-health-card" key={String(card.source)}>
               <div className="section-heading"><strong>{card.name}</strong><span className={`status status--${card.freshness === "fresh" ? "controlled" : card.freshness === "unknown" ? "checked-balanced" : "uncontrolled"}`}>{card.freshness}</span></div>
               <p className="muted">{card.eventCount} events · {card.daysWithData}/{card.coverageDays} days covered</p>

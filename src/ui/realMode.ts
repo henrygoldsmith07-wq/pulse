@@ -38,6 +38,7 @@ import type { InsightCollectionsSnapshot } from "../history/insight-collections.
 import type { ExperimentResult } from "../experiments/analysis.js";
 import type { ExperimentDesign } from "../experiments/design.js";
 import type { ExperimentStoreAdapter } from "../pulse.js";
+import type { ConsentSnapshot } from "../privacy/consent.js";
 
 /** What the experiments store persists — designs and verdicts together. */
 export interface ExperimentPersistenceSnapshot {
@@ -77,6 +78,8 @@ interface SnapshotAdapterOf<T> {
 
 export interface VaultAdapters {
   events: RecordStoreAdapterLike;
+  /** Which sources are connected — without this nothing stays connected across a reload. */
+  consent: SnapshotAdapterOf<ConsentSnapshot>;
   history: SnapshotAdapterOf<InsightHistorySnapshot>;
   library: SnapshotAdapterOf<CausalLibrarySnapshot>;
   value: SnapshotAdapterOf<RecommendationValueSnapshot>;
@@ -122,6 +125,7 @@ export async function buildVaultAdapters(
     library: snapshotAdapter<CausalLibrarySnapshot>("library"),
     value: snapshotAdapter<RecommendationValueSnapshot>("value"),
     feedback: snapshotAdapter<FeedbackSnapshot>("feedback"),
+    consent: snapshotAdapter<ConsentSnapshot>("consent"),
     studyCheckpoints: snapshotAdapter<CheckpointSnapshot>("study-checkpoints"),
     predictions: snapshotAdapter<PredictionLedgerSnapshot>("predictions"),
     calibration: snapshotAdapter<CalibrationSnapshot>("calibration"),
@@ -205,6 +209,7 @@ export async function createRealPulse(
     libraryAdapter: adapters.library,
     recommendationAdapter: adapters.value,
     feedbackAdapter: adapters.feedback,
+    consentAdapter: adapters.consent,
     studyAdapter: adapters.studyCheckpoints,
     predictionAdapter: adapters.predictions,
     calibrationAdapter: adapters.calibration,
@@ -214,6 +219,21 @@ export async function createRealPulse(
     // AI mode is the user's explicit Settings choice (OFFLINE / BYOK / LOCAL);
     // nothing auto-configures from project secrets in a browser build.
   });
+  // Every source this build knows how to read is registered up front.
+  // Registration is not consent: nothing is fetched until a grant exists, and
+  // the grants are what `load()` restores below. Registering only the sources
+  // picked at first run is what used to break returning users — their
+  // connected apps had no connector to sync through, so collection stopped
+  // silently, and a source skipped at first run could never be added later.
+  for (const source of availableSources()) {
+    try {
+      pulse.registerConnector(source.build());
+    } catch {
+      // A source whose constructor cannot run in this environment simply is
+      // not offered; one bad connector must not stop the app from opening.
+    }
+  }
+
   await pulse.load();
 
   // Apply the user's OFFLINE / BYOK / LOCAL choice before anything renders.
@@ -258,6 +278,9 @@ export async function importSources(
     }
     options.onProgress?.({ id, state: "connecting" });
     try {
+      // Registration is idempotent; `createRealPulse` has usually done it
+      // already, but `importSources` is also called with an engine built
+      // elsewhere (tests, the gate's injected engine).
       pulse.registerConnector(source.build());
       pulse.connect(id);
       await pulse.backfill(id, start);

@@ -97,6 +97,35 @@ describe("the real vault survives a reload", () => {
     ).rejects.toThrow(/immutable execution section/);
   });
 
+  it("keeps connected sources connected — the whole point of connecting them", async () => {
+    const { open } = reloadPair();
+    const pulse = await open();
+    // Every source this build knows how to read is registered up front, so a
+    // restored grant always has a connector to sync through.
+    expect(pulse.listConnectors().map((connector) => String(connector.id))).toContain("arise");
+    pulse.connect("arise");
+    await pulse.flush();
+
+    const reloaded = await open();
+    expect(reloaded.consent.isGranted("arise")).toBe(true);
+    // Reflect was never granted, and a reload must not invent consent.
+    expect(reloaded.consent.isGranted("reflect")).toBe(false);
+    // And the restored grant is what the sync sweep looks for.
+    expect(reloaded.listConnectors().some((connector) => reloaded.consent.isGranted(connector.id))).toBe(true);
+  });
+
+  it("keeps a revoked source revoked", async () => {
+    const { open } = reloadPair();
+    const pulse = await open();
+    pulse.connect("arise");
+    pulse.consent.revoke("arise");
+    await pulse.flush();
+
+    const reloaded = await open();
+    expect(reloaded.consent.isGranted("arise")).toBe(false);
+    expect(reloaded.consent.get("arise")?.revokedAt).toBeTruthy();
+  });
+
   it("keeps insight collections after a flush", async () => {
     const { open } = reloadPair();
     const pulse = await open();

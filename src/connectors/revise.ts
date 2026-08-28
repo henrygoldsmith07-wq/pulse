@@ -232,9 +232,27 @@ export function createReviseConnector(reader: SourceReader<ReviseRecord>): Conne
     maxBackfillDays: 1825,
     reader,
     map: (record) => mapReviseRecord(record),
-    timestampOf: (record) =>
-      record.kind === "review" ? record.reviewedAt : record.kind === "attempt" ? record.createdAt : record.startedAt,
+    timestampOf: reviseRecordTimestamp,
   });
+}
+
+/** Enough rows to settle "is this the whole history?" without pulling an archive. */
+const PROBE_PAGE_SIZE = 50;
+
+/** When a record happened, whichever of the three shapes it is. */
+export function reviseRecordTimestamp(record: ReviseRecord): string {
+  return record.kind === "review" ? record.reviewedAt : record.kind === "attempt" ? record.createdAt : record.startedAt;
+}
+
+/** The newest instant in a page, by value rather than by position. */
+function newestRecordAt(records: readonly ReviseRecord[]): string | null {
+  let newest: number | null = null;
+  for (const record of records) {
+    const at = Date.parse(reviseRecordTimestamp(record));
+    if (!Number.isFinite(at)) continue;
+    if (newest === null || at > newest) newest = at;
+  }
+  return newest === null ? null : new Date(newest).toISOString();
 }
 
 export interface ReviseCloudConnectorOptions {
@@ -268,16 +286,16 @@ export function createReviseCloudConnector(options: ReviseCloudConnectorOptions 
     },
     async probe() {
       try {
-        const result = await this.read(null, 1);
-        const last = result.records[result.records.length - 1];
+        // The endpoint serves oldest-first from `since`, so one page is only
+        // the *start* of the history. Reporting its newest row as the newest
+        // record the source holds would brand an actively-used account stale
+        // by however long its history is; `null` says "reachable, freshness
+        // unknown" and lets the sync engine judge from what it ingested.
+        const result = await this.read(null, PROBE_PAGE_SIZE);
         return {
           ok: true,
           message: "Authenticated Revise history is available",
-          latestAt: last
-            ? new Date(
-                Date.parse(last.kind === "review" ? last.reviewedAt : last.kind === "attempt" ? last.createdAt : last.startedAt),
-              ).toISOString()
-            : null,
+          latestAt: result.hasMore ? null : newestRecordAt(result.records),
         };
       } catch (error) {
         return { ok: false, message: error instanceof Error ? error.message : String(error), latestAt: null };

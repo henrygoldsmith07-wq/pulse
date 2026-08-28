@@ -13,7 +13,7 @@ import type { MemoryEventStore } from "../events/store.js";
 import { addDays, localDate, toInstant } from "../events/time.js";
 import { hash128 } from "../events/hash.js";
 import type { ConsentRegistry } from "../privacy/consent.js";
-import { ConnectorError, type Connector, type HealthReport, type SyncPage } from "./types.js";
+import { CADENCE_STALENESS_HOURS, ConnectorError, type Connector, type HealthReport, type SyncPage } from "./types.js";
 
 export interface SyncOptions {
   mode?: "live" | "backfill";
@@ -250,7 +250,7 @@ async function runHealthCheck(
       // different question from "is the data current?". A reachable source
       // that stopped producing weeks ago is still a problem for the user, so
       // the staleness downgrade applies on top of whatever the probe said.
-      return applyStaleness(reported, latestEventAt, nowMs);
+      return applyStaleness(reported, latestEventAt, nowMs, connector);
     } catch (error) {
       return {
         status: "failing",
@@ -270,23 +270,63 @@ async function runHealthCheck(
     { status: "healthy", message: "Syncing normally", checkedAt, latestSourceEventAt: latestEventAt },
     latestEventAt,
     nowMs,
+    connector,
   );
 }
 
-const STALE_AFTER_DAYS = 14;
+/**
+ * Fallback for a connector that declares no cadence at all. Declared cadences
+ * use the shared table, so the sync report and the health dashboard reach the
+ * same verdict about the same silence.
+ */
+const UNDECLARED_CADENCE_STALE_HOURS = 14 * 24;
 
-/** Downgrades a healthy report when the newest event is too old to trust. */
-function applyStaleness(report: HealthReport, latestEventAt: string | null, nowMs: number): HealthReport {
-  const latest = report.latestSourceEventAt ?? latestEventAt;
-  if (report.status !== "healthy" || !latest) return { ...report, latestSourceEventAt: latest ?? null };
+function staleAfterHours(connector: Connector): number | null {
+  if (connector.cadence === undefined) return UNDECLARED_CADENCE_STALE_HOURS;
+  return CADENCE_STALENESS_HOURS[connector.cadence]?.stale ?? null;
+}
 
-  const staleDays = (nowMs - toInstant(latest)) / 86_400_000;
-  if (staleDays <= STALE_AFTER_DAYS) return { ...report, latestSourceEventAt: latest };
+/**
+ * Downgrades a healthy report when the newest event is too old to trust.
+ *
+ * "Too old" is the connector's own cadence: a continuous source silent for a
+ * day is broken, while a weekly one is not, and an explicitly irregular source
+ * (a one-off file import) is never stale at all.
+ *
+ * The newest event actually ingested is a floor under whatever the probe
+ * reports. A probe that answers with an older instant — because it read one
+ * page from the wrong end of the history — would otherwise brand a perfectly
+ * current source stale forever.
+ */
+function applyStaleness(
+  report: HealthReport,
+  latestEventAt: string | null,
+  nowMs: number,
+  connector: Connector,
+): HealthReport {
+  const latest = laterOf(report.latestSourceEventAt ?? null, latestEventAt);
+  if (report.status !== "healthy" || !latest) return { ...report, latestSourceEventAt: latest };
 
+  const limitHours = staleAfterHours(connector);
+  if (limitHours === null) return { ...report, latestSourceEventAt: latest };
+
+  const staleHours = (nowMs - toInstant(latest)) / 3_600_000;
+  if (staleHours <= limitHours) return { ...report, latestSourceEventAt: latest };
+
+  const staleDays = Math.floor(staleHours / 24);
   return {
     ...report,
     status: "degraded",
-    message: `Source is reachable, but there has been no new data for ${Math.floor(staleDays)} days`,
+    message:
+      staleDays >= 1
+        ? `Source is reachable, but there has been no new data for ${staleDays} day${staleDays === 1 ? "" : "s"}`
+        : `Source is reachable, but there has been no new data for ${Math.floor(staleHours)} hours`,
     latestSourceEventAt: latest,
   };
+}
+
+function laterOf(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+  return toInstant(a) >= toInstant(b) ? a : b;
 }
