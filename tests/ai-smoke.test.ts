@@ -13,7 +13,7 @@
  * key.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import {
   createNVIDIAModel,
@@ -28,7 +28,13 @@ import {
 import { narrate } from "../src/ai/guard.js";
 
 // Minimal .env loader: KEY=VALUE lines, # comments, never overrides real env.
-for (const line of readFileSync(new URL("../.env", import.meta.url), "utf8").split(/\r?\n/)) {
+//
+// The file is optional by design — the keys may equally come from the real
+// environment, and no CI runner has one. Reading it unconditionally turned
+// "no credentials, skip the live test" into a collection error that failed
+// the whole suite, which is the opposite of opt-in.
+const envFile = new URL("../.env", import.meta.url);
+for (const line of existsSync(envFile) ? readFileSync(envFile, "utf8").split(/\r?\n/) : []) {
   if (line.trim().startsWith("#")) continue;
   const match = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
   if (match?.[1] && match[2] !== undefined && process.env[match[1]] === undefined && match[2] !== "") {

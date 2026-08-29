@@ -9,7 +9,7 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
-import { Pulse } from "../src/pulse.js";
+import type { Pulse } from "../src/pulse.js";
 import { RecommendationValueTracker } from "../src/recommendations/value.js";
 import type { ExperimentResult } from "../src/experiments/analysis.js";
 

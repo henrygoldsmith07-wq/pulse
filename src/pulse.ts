@@ -130,6 +130,7 @@ import { buildStatisticalInspection, type StatisticalInspection, type Statistica
 import { diagnoseLongitudinal, type LongitudinalDiagnostics } from "./quality/longitudinal.js";
 import { explainFinding, explainRecommendation, type ProvenanceExplanation } from "./provenance/explain.js";
 import { buildEvidenceMetrics, type EvidenceMetrics } from "./reports/evidence-metrics.js";
+import type { OutcomeEvaluationResult } from "./recommendations/evaluate.js";
 import { reconcileEvents } from "./connectors/reconcile.js";
 
 export interface ExperimentStoreAdapter {
@@ -1187,7 +1188,7 @@ export class Pulse {
    * Returns null when no accepted recommendation with an evaluable target
    * exists, or when there is insufficient data in either window.
    */
-  async evaluateRecommendationOutcome(recommendationId: string): Promise<import("./recommendations/evaluate.js").OutcomeEvaluationResult | null> {
+  async evaluateRecommendationOutcome(recommendationId: string): Promise<OutcomeEvaluationResult | null> {
     const value = this.value.valueOf(recommendationId);
     if (!value?.expectedOutcomeTarget?.evaluable) return null;
     if (!value.acceptedAt) return null;
