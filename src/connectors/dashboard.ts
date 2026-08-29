@@ -23,19 +23,16 @@
 
 import type { PulseEvent, SourceId } from "../events/schema.js";
 import { addDays, daysBetween, localDate, toInstant } from "../events/time.js";
-import type { Connector, HealthStatus, SyncCadence } from "./types.js";
+import { CADENCE_STALENESS_HOURS, type Connector, type HealthStatus, type SyncCadence } from "./types.js";
 import type { SyncReport } from "./sync.js";
 
 export type Freshness = "fresh" | "lagging" | "stale" | "silent" | "unknown";
 
-/** Hours since the last event at which a source moves into each band. */
-const FRESHNESS_THRESHOLDS: Record<SyncCadence, { lagging: number; stale: number; silent: number } | null> = {
-  continuous: { lagging: 6, stale: 24, silent: 72 },
-  daily: { lagging: 36, stale: 72, silent: 168 },
-  weekly: { lagging: 192, stale: 336, silent: 720 },
-  // A one-off import is never stale; it is simply finished.
-  irregular: null,
-};
+/**
+ * Hours since the last event at which a source moves into each band. Shared
+ * with the sync engine's health report so the two can never disagree.
+ */
+const FRESHNESS_THRESHOLDS = CADENCE_STALENESS_HOURS;
 
 export interface CoverageGap {
   from: string;

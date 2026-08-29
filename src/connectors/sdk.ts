@@ -130,6 +130,17 @@ export function defineReaderConnector<TRecord>(definition: ReaderConnectorDefini
       const last = fresh[fresh.length - 1];
       const cursor = last ? encodeCursor(toInstant(timestampOf(last)), last) : request.cursor;
 
+      // A page the cursor consumed entirely cannot advance the cursor, so
+      // continuing would re-fetch the same records forever. It means more
+      // records share the resume point's timestamp than fit in one page —
+      // rare, but silently dropping the rest is the one outcome nobody could
+      // debug, so it is named on the connector's health card.
+      if (fresh.length === 0 && page.hasMore) {
+        warnings.push(
+          `More records share the resume timestamp than fit in a page of ${limit}; raise the page size to read past them.`,
+        );
+      }
+
       return {
         records,
         cursor,

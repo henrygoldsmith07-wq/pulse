@@ -8,6 +8,10 @@
  *     enabled by a bulk "connect all" action — `grantAll` skips it.
  *  2. Revoking is not a flag flip. It returns the work still owed (delete the
  *     data) so the caller cannot forget the second half.
+ *
+ * Grants persist through an optional adapter. They have to: a connection the
+ * user made last week is worthless if opening the app tomorrow finds nothing
+ * connected and quietly collects nothing.
  */
 
 import type { SourceId } from "../events/schema.js";
@@ -40,10 +44,61 @@ export interface ConsentSnapshot {
   version: 1;
 }
 
+/**
+ * Persistence seam for the registry.
+ *
+ * Without one, every reload starts with nothing connected: the sources the
+ * user granted are forgotten, the sync sweep finds no granted connector and
+ * the evidence base silently stops growing. Consent is the one piece of state
+ * that decides whether anything is collected at all, so it has to survive a
+ * reload like every other ledger.
+ */
+export interface ConsentAdapter {
+  load(): Promise<ConsentSnapshot | null>;
+  save(snapshot: ConsentSnapshot): Promise<void>;
+}
+
 export class ConsentRegistry {
   private grants = new Map<SourceId, ConsentGrant>();
+  private readonly adapter: ConsentAdapter | null;
+  private persistQueue: Promise<void> = Promise.resolve();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    adapter?: ConsentAdapter | null,
+  ) {
+    this.adapter = adapter ?? null;
+  }
+
+  /** Restores previously granted sources. A missing or malformed snapshot leaves the registry empty. */
+  async load(): Promise<void> {
+    if (!this.adapter) return;
+    const snapshot = await this.adapter.load();
+    if (!snapshot || !Array.isArray(snapshot.grants)) return;
+    for (const grant of snapshot.grants) {
+      if (!grant || typeof grant.source !== "string") continue;
+      this.grants.set(grant.source, { ...grant, scopes: [...(grant.scopes ?? [])] });
+    }
+  }
+
+  async persist(): Promise<void> {
+    if (!this.adapter) return;
+    await this.adapter.save(this.toSnapshot());
+  }
+
+  /**
+   * Writes go through a queue because grant/revoke are synchronous for the UI
+   * while the browser adapter encrypts asynchronously; two overlapping writes
+   * would otherwise race and the loser's grant would vanish.
+   */
+  private schedulePersist(): void {
+    if (!this.adapter) return;
+    this.persistQueue = this.persistQueue
+      .then(() => this.persist())
+      .catch((error: unknown) => {
+        console.error("Pulse: failed to persist consent", error);
+      });
+  }
 
   get(source: SourceId): ConsentGrant | null {
     return this.grants.get(source) ?? null;
@@ -88,6 +143,7 @@ export class ConsentRegistry {
       includeInExport: options.includeInExport ?? true,
     };
     this.grants.set(connector.id, grant);
+    this.schedulePersist();
     return grant;
   }
 
@@ -108,6 +164,7 @@ export class ConsentRegistry {
       if (existing) existing.explicit = false;
       granted.push(connector.id);
     }
+    if (granted.length) this.schedulePersist();
     return { granted, skipped };
   }
 
@@ -132,6 +189,7 @@ export class ConsentRegistry {
         includeInExport: false,
       });
     }
+    this.schedulePersist();
     return { source, revokedAt, dataDeletionRequired: true };
   }
 
@@ -157,4 +215,17 @@ export class ConsentRegistry {
     for (const grant of snapshot.grants) registry.grants.set(grant.source, { ...grant });
     return registry;
   }
+}
+
+/** In-memory adapter — the process-lifetime stand-in used by tests and the demo. */
+export function createMemoryConsentAdapter(): ConsentAdapter {
+  let snapshot: ConsentSnapshot | null = null;
+  return {
+    async load(): Promise<ConsentSnapshot | null> {
+      return snapshot ? { version: 1, grants: snapshot.grants.map((grant) => ({ ...grant })) } : null;
+    },
+    async save(next: ConsentSnapshot): Promise<void> {
+      snapshot = { version: 1, grants: next.grants.map((grant) => ({ ...grant })) };
+    },
+  };
 }

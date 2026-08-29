@@ -235,6 +235,90 @@ describe("sync engine", () => {
     expect(report.health.status).not.toBe("healthy");
   });
 
+  it("judges staleness against the connector's own cadence, not one global threshold", async () => {
+    // Ten days of silence: broken for a daily source, unremarkable for a
+    // weekly one. A single global threshold has to be wrong about one of them,
+    // and would also disagree with the freshness the dashboard shows.
+    const tenDaysOn = (): number => Date.parse("2025-06-20T12:00:00Z") + 10 * 86_400_000;
+    const records: ReviseRecord[] = [{ ...reviseAttempt, createdAt: "2025-06-20T12:00:00Z" }];
+    const base = createReviseConnector(createArrayReader(records, (r) => (r as ReviseAttemptRecord).createdAt));
+
+    const daily: Connector = { ...base, cadence: "daily", healthCheck: undefined };
+    const weekly: Connector = { ...base, cadence: "weekly", healthCheck: undefined };
+    const oneOff: Connector = { ...base, cadence: "irregular", healthCheck: undefined };
+
+    for (const [connector, expected] of [
+      [daily, "degraded"],
+      [weekly, "healthy"],
+      // An import is never stale; it is simply finished.
+      [oneOff, "healthy"],
+    ] as const) {
+      const store = new MemoryEventStore();
+      const consent = new ConsentRegistry(clock);
+      consent.grant(connector);
+      const engine = new SyncEngine(store, consent);
+      const report = await engine.sync(connector, {
+        timezone: "UTC",
+        now: tenDaysOn,
+        mode: "backfill",
+        backfillFrom: "2025-06-01",
+      });
+      expect(report.health.status, `cadence ${String(connector.cadence)}`).toBe(expected);
+    }
+  });
+
+  it("never calls a source stale on a probe that reports an instant older than the data it just ingested", async () => {
+    // A probe that reads one page from the start of a long history answers
+    // with the OLDEST record. Believing it would brand an actively used source
+    // stale forever; the newest event actually ingested is the floor.
+    const store = new MemoryEventStore();
+    const consent = new ConsentRegistry(clock);
+    const records: ReviseRecord[] = [{ ...reviseAttempt, createdAt: "2025-06-30T12:00:00Z" }];
+    const misreporting: Connector = {
+      ...createReviseConnector(createArrayReader(records, (r) => (r as ReviseAttemptRecord).createdAt)),
+      cadence: "daily",
+      async healthCheck() {
+        return {
+          status: "healthy",
+          message: "Reachable",
+          checkedAt: new Date(NOW).toISOString(),
+          latestSourceEventAt: "2024-01-01T00:00:00Z",
+        };
+      },
+    };
+    consent.grant(misreporting);
+    const engine = new SyncEngine(store, consent);
+    const report = await engine.sync(misreporting, {
+      timezone: "UTC",
+      now: clock,
+      mode: "backfill",
+      backfillFrom: "2025-06-01",
+    });
+    expect(report.inserted).toBe(1);
+    expect(report.health.status).toBe("healthy");
+    expect(report.health.latestSourceEventAt).toBe("2025-06-30T12:00:00.000Z");
+  });
+
+  it("says so when a page of tied timestamps cannot advance the cursor, instead of dropping the rest in silence", async () => {
+    const store = new MemoryEventStore();
+    const consent = new ConsentRegistry(clock);
+    // Three records at one instant, read one per page: the resume point fills
+    // the whole page, so paging cannot get past it.
+    const tied: ReviseRecord[] = ["t1", "t2", "t3"].map((id) => ({
+      ...reviseAttempt,
+      id,
+      createdAt: "2025-06-10T15:00:00Z",
+    }));
+    const connector = createReviseConnector(createArrayReader(tied, (r) => (r as ReviseAttemptRecord).createdAt));
+    consent.grant(connector);
+    const engine = new SyncEngine(store, consent);
+    const report = await engine.sync(connector, { timezone: "UTC", now: clock, pageSize: 1 });
+
+    expect(report.warnings.join(" ")).toMatch(/share the resume timestamp/);
+    // The engine still stops rather than re-fetching the same page forever.
+    expect(report.pages).toBeLessThanOrEqual(2);
+  });
+
   it("captures a connector error as a failing health status rather than throwing", async () => {
     const store = new MemoryEventStore();
     const consent = new ConsentRegistry(clock);

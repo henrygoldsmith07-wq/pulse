@@ -16,7 +16,7 @@ import { addDays, localDate, toInstant } from "./events/time.js";
 import { SyncEngine, type SyncOptions, type SyncReport } from "./connectors/sync.js";
 import type { Connector } from "./connectors/types.js";
 import { buildConnectorDashboard, type ConnectorDashboard } from "./connectors/dashboard.js";
-import { ConsentRegistry } from "./privacy/consent.js";
+import { ConsentRegistry, type ConsentAdapter } from "./privacy/consent.js";
 import { createDefaultRegistry } from "./metrics/catalogue.js";
 import { sourcesOf, type MetricRegistry } from "./metrics/registry.js";
 import { scoreAll, type QualityContext, type SourceQuality } from "./quality/score.js";
@@ -130,6 +130,7 @@ import { buildStatisticalInspection, type StatisticalInspection, type Statistica
 import { diagnoseLongitudinal, type LongitudinalDiagnostics } from "./quality/longitudinal.js";
 import { explainFinding, explainRecommendation, type ProvenanceExplanation } from "./provenance/explain.js";
 import { buildEvidenceMetrics, type EvidenceMetrics } from "./reports/evidence-metrics.js";
+import type { OutcomeEvaluationResult } from "./recommendations/evaluate.js";
 import { reconcileEvents } from "./connectors/reconcile.js";
 
 export interface ExperimentStoreAdapter {
@@ -150,6 +151,8 @@ export interface PulseOptions {
   recommendationAdapter?: RecommendationValueAdapter;
   /** Persists finding corrections, dismissals and muted topics. */
   feedbackAdapter?: FeedbackAdapter;
+  /** Persists which sources the user connected; without one, nothing stays connected across a reload. */
+  consentAdapter?: ConsentAdapter;
   /** Persists the confidence-calibration ledger (grades vs later outcomes). */
   calibrationAdapter?: CalibrationAdapter;
   /** Persists the prediction-vs-outcome ledger. */
@@ -238,7 +241,7 @@ export class Pulse {
     this.timezone = options.timezone ?? "UTC";
     this.now = options.now ?? Date.now;
     this.store = new MemoryEventStore(options.adapter);
-    this.consent = new ConsentRegistry(this.now);
+    this.consent = new ConsentRegistry(this.now, options.consentAdapter ?? null);
     this.registry = options.registry ?? createDefaultRegistry();
   this.negativeControlMetricIds = [...(options.negativeControlMetricIds ?? [])];
     this.feedback = new FeedbackStore(this.now, options.feedbackAdapter ?? undefined);
@@ -261,6 +264,9 @@ export class Pulse {
 
   async load(): Promise<void> {
     await this.store.load();
+    // Consent first: everything downstream (sync sweeps, the dashboard, AI
+    // eligibility) asks which sources are connected.
+    await this.consent.load();
     await this.insightHistory.load();
   await this.calibration.load();
   await this.predictions.load();
@@ -776,6 +782,9 @@ export class Pulse {
       await this.insightHistory.persist();
       await this.calibration.persist();
       await this.insightCollections.persist();
+      // Which sources are connected decides whether anything is collected at
+      // all, so it flushes with the rest rather than only on its own queue.
+      await this.consent.persist();
     };
     this.historyPersistQueue = this.historyPersistQueue.then(run);
     return this.historyPersistQueue;
@@ -1179,7 +1188,7 @@ export class Pulse {
    * Returns null when no accepted recommendation with an evaluable target
    * exists, or when there is insufficient data in either window.
    */
-  async evaluateRecommendationOutcome(recommendationId: string): Promise<import("./recommendations/evaluate.js").OutcomeEvaluationResult | null> {
+  async evaluateRecommendationOutcome(recommendationId: string): Promise<OutcomeEvaluationResult | null> {
     const value = this.value.valueOf(recommendationId);
     if (!value?.expectedOutcomeTarget?.evaluable) return null;
     if (!value.acceptedAt) return null;

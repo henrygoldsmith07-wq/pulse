@@ -194,6 +194,26 @@ describe("the gate flow", () => {
     expect(pulseArg).toBeInstanceOf(Pulse);
     expect((props.onReal as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toBeInstanceOf(Pulse);
   });
+
+  it("lets a returning user continue without picking anything, as the screen promises", async () => {
+    const props = gateProps();
+    render(<PulseGate {...props} />);
+    fireEvent.click(screen.getByText(/Set up my Pulse/));
+    const inputs = screen.getAllByPlaceholderText(/Passphrase/i);
+    fireEvent.change(inputs[0]!, { target: { value: "long enough passphrase" } });
+    fireEvent.change(inputs[1]!, { target: { value: "long enough passphrase" } });
+    fireEvent.click(screen.getByText("Create vault"));
+
+    await vi.waitFor(() => expect(screen.getByText(/Connect your sources/)).toBeTruthy());
+    // The note says sources can be added later; the button has to agree.
+    const proceed = screen.getByText(/Continue without connecting/) as HTMLButtonElement;
+    expect(proceed.disabled).toBe(false);
+    fireEvent.click(proceed);
+
+    await vi.waitFor(() => expect(props.onReal).toHaveBeenCalledTimes(1));
+    const runImportMock = props.runImport as ReturnType<typeof vi.fn>;
+    expect((runImportMock.mock.calls[0] as unknown as [Pulse, string[]])[1]).toEqual([]);
+  });
 });
 
 describe("real-mode engine wiring", () => {

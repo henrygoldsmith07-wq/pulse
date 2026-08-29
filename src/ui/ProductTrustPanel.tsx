@@ -376,7 +376,7 @@ function Metric({ label, value, detail, tone }: { label: string; value: string; 
 }
 
 function FreshnessStrip({ dashboard }: { dashboard: ReturnType<Pulse["connectorDashboard"]> }): React.JSX.Element {
-  return <div className="freshness-strip" aria-label="Connector freshness"><span className="freshness-strip__label">Inputs</span>{dashboard.cards.slice(0, 5).map((card) => <span className={`freshness-chip freshness-chip--${card.freshness}`} key={String(card.source)}><i aria-hidden="true" />{card.name}<small>{card.freshness}</small></span>)}{dashboard.summary.needingAttention ? <span className="freshness-strip__warning">{dashboard.summary.needingAttention} needs attention</span> : <span className="freshness-strip__good">All connected inputs look healthy</span>}</div>;
+  return <div className="freshness-strip" aria-label="Connector freshness"><span className="freshness-strip__label">Inputs</span>{dashboard.cards.filter((card) => card.connected).slice(0, 5).map((card) => <span className={`freshness-chip freshness-chip--${card.freshness}`} key={String(card.source)}><i aria-hidden="true" />{card.name}<small>{card.freshness}</small></span>)}{dashboard.summary.needingAttention ? <span className="freshness-strip__warning">{dashboard.summary.needingAttention} needs attention</span> : <span className="freshness-strip__good">All connected inputs look healthy</span>}</div>;
 }
 
 function EvidenceDisclosure({ finding, onFeedback }: { finding: Finding; onFeedback: ProductTrustPanelProps["onFeedback"] }): React.JSX.Element {
