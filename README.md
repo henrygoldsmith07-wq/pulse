@@ -395,3 +395,34 @@ cannot accidentally skip a safety step.
 Declare what you emit (`emits`) and what you read (`scopes`). `checkContract`
 verifies at test time that a connector only emits metrics it declared, within
 the ranges it declared.
+
+## Accounts & encrypted sync (optional)
+
+Pulse runs entirely on your device with no account. Where a deployment
+configures it, **Settings → Account & sync** also offers Google sign-in so one
+person's vault follows them between devices.
+
+**The server stores ciphertext it cannot read.** What is uploaded is
+`exportKvBackup`'s dump of the local vault — whose values are already
+ciphertext, because the vault stores them that way — sealed once more with the
+vault passphrase into a single `EncryptedBlob`. The passphrase never leaves the
+device, so the server, its database and any backup of it hold something none of
+them can open. The sync route refuses any payload that is not a sealed blob, so
+a client bug cannot upload plaintext.
+
+Nothing uploads automatically: signing in sends nothing, pressing *Upload this
+device* does. If another device has uploaded since this one last looked, the
+push is refused and you are asked — the server cannot merge two blobs it cannot
+read, and a wrong merge would silently corrupt an event history.
+
+The trade is real and worth stating: the server learns your email address and
+when you last uploaded, and **if you lose the passphrase the synced copy is
+unrecoverable by anyone**.
+
+To enable it, set `DATABASE_URL`, `AUTH_SECRET`, `AUTH_GOOGLE_ID` and
+`AUTH_GOOGLE_SECRET` (see [`.env.example`](.env.example)) and apply
+`database/migrations/001_accounts_and_sync.sql`. With any of them missing the
+section does not appear at all.
+
+The routes under `api/` are serverless functions, so `npm run dev` (Vite alone)
+serves the app without them — use `vercel dev` to exercise sign-in locally.

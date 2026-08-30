@@ -33,4 +33,19 @@ export default tseslint.config(
     },
     rules: { "no-console": "off" },
   },
+  {
+    // Serverless API routes: Node-only, plain JS. Linted like everything else
+    // rather than left as an unchecked corner of the repo.
+    files: ["api/**/*.js"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      globals: { ...globals.node },
+    },
+    rules: {
+      // These routes log operator-facing failures deliberately.
+      "no-console": ["warn", { allow: ["warn", "error"] }],
+      eqeqeq: ["error", "always", { null: "ignore" }],
+    },
+  },
 );

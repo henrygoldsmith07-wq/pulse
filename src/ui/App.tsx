@@ -28,6 +28,7 @@ import { LibraryPanel } from "./LibraryPanel.js";
 import { ProductTrustPanel, type FeedbackAction } from "./ProductTrustPanel.js";
 import { StatisticalInspector } from "./StatisticalInspector.js";
 import { AiSettingsSection } from "./AiSettings.js";
+import { AccountSettingsSection } from "./AccountSettings.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
 
 // "evidence" is the evidence graph; the searchable trail of findings and
@@ -776,6 +777,8 @@ function SettingsPanel({
   return (
     <div className="settings">
       <AiSettingsSection pulse={pulse} />
+
+      <AccountSettingsSection />
 
       <section className="settings__section" aria-labelledby="settings-sources-heading">
         <h2 id="settings-sources-heading">Sources, privacy and data quality</h2>
