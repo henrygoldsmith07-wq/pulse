@@ -20,6 +20,7 @@ import type { Finding } from "../discovery/finding.js";
 import type { Recommendation } from "../recommendations/rank.js";
 import type { Hypothesis } from "../hypotheses/tracker.js";
 import { parseQuestion, type Intent, type ParsedQuestion } from "./intents.js";
+import type { ClassifierClient } from "./classifier.js";
 
 export interface AnswerEvidence {
   description: string;
@@ -50,6 +51,8 @@ export interface AskContext {
   /** Deterministic "today" for week-based questions. */
   today?: string;
   weeklyBriefHeadline?: string;
+  /** Optional classifier.dev client for semantic fallback on unresolved regex parses. */
+  classifier?: ClassifierClient;
 }
 
 const DECLINE_CAVEAT = "Pulse only answers questions it can support with your own data.";
@@ -58,7 +61,7 @@ const DECLINE_CAVEAT = "Pulse only answers questions it can support with your ow
 const MIN_DISTINCT_DAYS = 14;
 
 export function ask(question: string, context: AskContext): Answer {
-  const parse = parseQuestion(question, context.registry);
+  const parse = parseQuestion(question, context.registry, context.classifier);
   const base = { question, intent: parse.intent, findings: [], evidence: [], caveats: [], declined: false, parse };
 
   switch (parse.intent) {
