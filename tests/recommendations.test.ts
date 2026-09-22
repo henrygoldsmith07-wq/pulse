@@ -358,6 +358,67 @@ describe("recommendation outcome learning", () => {
     expect(value.adherenceHistory).toHaveLength(0);
   });
 
+  it("preserves experiment provenance and applies controlled follow-up through the experiment channel only", () => {
+    const [base] = rankRecommendations([], [supportedExperiment], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+    });
+    expect(base).toBeTruthy();
+
+    const tracker = new RecommendationValueTracker(clock, undefined, registry);
+    tracker.recommended(base!.id, base!);
+
+    expect(tracker.valueOf(base!.id)?.provenance.experimentId).toBe("e1");
+
+    for (let index = 0; index < 3; index += 1) {
+      tracker.recordMeasuredOutcome(base!.id, {
+        observedValue: 0.85 + index * 0.01,
+        baselineValue: 0.75,
+      });
+    }
+
+    const learning = tracker.learningFor(base!.id, ["study.accuracy"])!;
+    expect(learning.channelsUsed).toContain("experiment");
+    expect(learning.channelsUsed).not.toContain("observational-outcome");
+    expect(learning.actionConfidenceMultiplier).toBeGreaterThan(1);
+    expect(learning.hypothesisEvidenceMultiplier).toBe(1);
+
+    const [adapted] = rankRecommendations([], [supportedExperiment], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+      value: tracker,
+    });
+    expect(adapted!.factors.evidenceConfidence).toBeGreaterThan(base!.factors.evidenceConfidence);
+  });
+
+  it("uses adherence history to demote an action that repeatedly proves impractical", () => {
+    const [base] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+    });
+    const tracker = new RecommendationValueTracker(clock, undefined, registry);
+    tracker.recommended(base!.id, base!);
+    tracker.recordAdherence(base!.id, false, "missed");
+    tracker.recordAdherence(base!.id, false, "missed");
+    tracker.recordAdherence(base!.id, false, "missed");
+
+    const learning = tracker.learningFor(base!.id, base!.metricIds)!;
+    expect(learning.channelsUsed).toContain("adherence");
+    expect(learning.feasibilityMultiplier).toBeLessThan(1);
+
+    const [adapted] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+      value: tracker,
+    });
+    expect(adapted!.factors.relevance).toBeLessThan(base!.factors.relevance);
+    expect(adapted!.factors.evidenceConfidence).toBeCloseTo(base!.factors.evidenceConfidence, 10);
+  });
+
   it("uses a neutral prior so one feedback only moves ranking modestly", () => {
     const [base] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
     const tracker = new RecommendationValueTracker(clock);
