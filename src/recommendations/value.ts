@@ -506,6 +506,9 @@ export class RecommendationValueTracker {
   recordExperimentEvidence(id: string, result: ExperimentResult): RecommendationValue {
     const value = this.ensure(id);
     const at = new Date(this.now()).toISOString();
+    if (value.provenance.experimentId === null) {
+      value.provenance.experimentId = result.experimentId;
+    }
     value.experimentEvidence = {
       experimentId: result.experimentId,
       verdict: result.verdict,
@@ -770,11 +773,24 @@ export class RecommendationValueTracker {
       this.values.set(id, value);
       this.changed();
     }
-    // Enrich provenance when the recommendation arrives late.
+    // Enrich missing provenance when an older ledger entry meets the current
+    // recommendation again. This repairs V2 records created before experiment
+    // source IDs were retained, without replacing provenance that already exists.
+    let enriched = false;
     if (recommendation && value.provenance.metricIds.length === 0) {
       value.provenance.metricIds = [...recommendation.metricIds];
       value.confidenceAtIssue = { level: recommendation.confidence.level, score: recommendation.confidence.score };
+      enriched = true;
     }
+    if (
+      recommendation?.sourceKind === "experiment" &&
+      recommendation.sourceId &&
+      value.provenance.experimentId === null
+    ) {
+      value.provenance.experimentId = recommendation.sourceId;
+      enriched = true;
+    }
+    if (enriched) this.changed();
     return value;
   }
 
@@ -842,7 +858,10 @@ function migrateToV2(value: RecommendationValue): RecommendationValue {
   const provenance: RecommendationProvenance = {
     findingIds,
     metricIds,
-    experimentId: null,
+    experimentId:
+      value.recommendation?.sourceKind === "experiment" && value.recommendation.sourceId
+        ? value.recommendation.sourceId
+        : null,
     evidenceIds: (value.recommendation?.evidence ?? []).map((_, i) => `ev-${i}`) ?? [],
     engineVersion: "pre-v2",
   };
@@ -875,15 +894,28 @@ function migrateToV2(value: RecommendationValue): RecommendationValue {
 }
 
 function normaliseV2(value: RecommendationValue): RecommendationValue {
+  const fallbackProvenance: RecommendationProvenance = {
+    findingIds: [],
+    metricIds: (value as unknown as { discoveryIds?: string[] }).discoveryIds ?? [],
+    experimentId:
+      value.recommendation?.sourceKind === "experiment" && value.recommendation.sourceId
+        ? value.recommendation.sourceId
+        : null,
+    evidenceIds: [],
+    engineVersion: "unknown",
+  };
+  const provenance = value.provenance ? { ...value.provenance } : fallbackProvenance;
+  if (
+    provenance.experimentId === null &&
+    value.recommendation?.sourceKind === "experiment" &&
+    value.recommendation.sourceId
+  ) {
+    provenance.experimentId = value.recommendation.sourceId;
+  }
+
   return {
     ...value,
-    provenance: value.provenance ?? {
-      findingIds: [],
-      metricIds: (value as unknown as { discoveryIds?: string[] }).discoveryIds ?? [],
-      experimentId: null,
-      evidenceIds: [],
-      engineVersion: "unknown",
-    },
+    provenance,
     expectedOutcomeTarget: value.expectedOutcomeTarget ?? null,
     responseHistory: [...(value.responseHistory ?? [])],
     adherenceHistory: [...(value.adherenceHistory ?? [])],
