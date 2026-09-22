@@ -104,6 +104,67 @@ describe("evaluateRecommendationOutcome", () => {
     }
   });
 
+  it("does not advance to measured when the evaluation windows are too thin", async () => {
+    const harness = await createSyntheticPulse({ days: 60, seed: "eval-too-soon" });
+    const p = harness.pulse;
+    const rec = makeRec("too-soon", ["study.accuracy"]);
+    p.value.recommended(rec.id, rec, {
+      expectedOutcome: {
+        evaluable: true,
+        evaluationWindowDays: 14,
+        minimumMeaningfulEffect: null,
+        baselineWindowDays: 14,
+      },
+    });
+    p.value.accepted(rec.id);
+
+    // The synthetic clock is the day after the final generated event, so
+    // there cannot yet be three post-acceptance observations.
+    const result = await p.evaluateRecommendationOutcome(rec.id);
+    expect(result).not.toBeNull();
+    expect(result!.evaluable).toBe(false);
+
+    const stored = p.value.valueOf(rec.id)!;
+    expect(stored.stage).toBe("accepted");
+    expect(stored.measuredAt).toBeNull();
+    expect(stored.outcomeHistory).toHaveLength(0);
+  });
+
+  it("preserves deterministic evaluator provenance when filing a measurement", () => {
+    const tracker = new RecommendationValueTracker(undefined, undefined, pulse.registry);
+    const rec = makeRec("provenance", ["study.accuracy"]);
+    tracker.recommended(rec.id, rec, {
+      expectedOutcome: { evaluable: true, evaluationWindowDays: 14, baselineWindowDays: 14 },
+    });
+    tracker.accepted(rec.id);
+
+    const filed = tracker.recordMeasuredOutcomeRecord(rec.id, {
+      at: "2026-08-20T12:00:00.000Z",
+      observedValue: 0.82,
+      baselineValue: 0.74,
+      delta: 0.08,
+      meetsThreshold: true,
+      window: { from: "2026-08-06", to: "2026-08-19" },
+      note: "computed from the event store",
+      targetMetricId: "study.accuracy",
+      metricDefinitionVersion: "registry-study.accuracy-v1",
+      baselineN: 12,
+      outcomeN: 11,
+      dataQuality: 0.91,
+      evaluationVersion: "pulse-outcome-eval-v1",
+    });
+
+    expect(filed.stage).toBe("measured");
+    expect(filed.outcome).toBe("helped");
+    expect(filed.outcomeHistory[0]).toMatchObject({
+      baselineN: 12,
+      outcomeN: 11,
+      dataQuality: 0.91,
+      metricDefinitionVersion: "registry-study.accuracy-v1",
+      evaluationVersion: "pulse-outcome-eval-v1",
+    });
+  });
+
   it("returns null for non-evaluable recommendations", async () => {
     const harness = await createSyntheticPulse({ days: 60, seed: "eval-non-expr" });
     const p = harness.pulse;
@@ -126,6 +187,54 @@ describe("evaluateRecommendationOutcome", () => {
     // NOT accepted.
     const result = await p.evaluateRecommendationOutcome(rec.id);
     expect(result).toBeNull();
+  });
+
+  it("uses the improving direction when a lower-is-better target has no explicit threshold", () => {
+    const tracker = new RecommendationValueTracker(undefined, undefined, pulse.registry);
+    const rec = makeRec("decrease-no-threshold", ["study.calibration_error"]);
+    tracker.recommended(rec.id, rec, {
+      expectedOutcome: {
+        evaluable: true,
+        evaluationWindowDays: 14,
+        minimumMeaningfulEffect: null,
+        baselineWindowDays: 14,
+      },
+    });
+
+    const value = tracker.recordMeasuredOutcome(rec.id, {
+      observedValue: 0.12,
+      baselineValue: 0.2,
+    });
+
+    expect(value.expectedOutcomeTarget?.direction).toBe("decrease");
+    expect(value.outcomeHistory[0]?.meetsThreshold).toBe(true);
+    expect(value.outcome).toBe("helped");
+  });
+
+  it("rejects evaluator records for the wrong target metric", () => {
+    const tracker = new RecommendationValueTracker(undefined, undefined, pulse.registry);
+    const rec = makeRec("metric-mismatch", ["study.accuracy"]);
+    tracker.recommended(rec.id, rec, {
+      expectedOutcome: { evaluable: true },
+    });
+
+    expect(() =>
+      tracker.recordMeasuredOutcomeRecord(rec.id, {
+        at: "2026-08-20T12:00:00.000Z",
+        observedValue: 5,
+        baselineValue: 4,
+        delta: 1,
+        meetsThreshold: true,
+        window: { from: "2026-08-01", to: "2026-08-14" },
+        note: null,
+        targetMetricId: "reflection.stress",
+        metricDefinitionVersion: "v1",
+        baselineN: 10,
+        outcomeN: 10,
+        dataQuality: 0.9,
+        evaluationVersion: "pulse-outcome-eval-v1",
+      }),
+    ).toThrow(/metric mismatch/i);
   });
 
   it("respects direction=decrease for lower-is-better metrics", async () => {
