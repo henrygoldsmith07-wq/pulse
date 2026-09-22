@@ -66,6 +66,44 @@ export interface TodayBrief {
   dataState: TodayDataState;
 }
 
+/**
+ * Describe one named signal without filling gaps with a reassuring story.
+ *
+ * The Today UI previously treated "no anomaly" as "normal", which is not the
+ * same thing: there may simply be too little recent data to make the comparison.
+ * This helper keeps the three evidence states separate and only uses direction
+ * when an actual baseline anomaly exists.
+ */
+export function describeSignalStatus(
+  brief: Pick<TodayBrief, "unusual" | "normal" | "dataState">,
+  metricNeedle: string,
+  label: string,
+): string {
+  const needle = metricNeedle.toLowerCase();
+  const anomaly = brief.unusual
+    .filter((entry) => entry.metricId.toLowerCase().includes(needle))
+    .sort((a, b) => Math.abs(b.robustZ) - Math.abs(a.robustZ))[0];
+
+  if (anomaly) {
+    return `${label} has an unusual recent reading ${anomaly.direction} its personal baseline. Check the surrounding context before acting on it.`;
+  }
+
+  const normal = brief.normal.find(
+    (entry) =>
+      entry.metricId.toLowerCase().includes(needle) ||
+      entry.metricName.toLowerCase().includes(needle),
+  );
+  if (normal) return normal.statement;
+
+  if (brief.dataState.status === "missing") {
+    return `There is not enough recent data to judge ${label.toLowerCase()} against its personal baseline.`;
+  }
+  if (brief.dataState.status === "partial") {
+    return `Recent data coverage is partial, so Pulse cannot confidently call ${label.toLowerCase()} normal or unusual.`;
+  }
+  return `No recent ${label.toLowerCase()} metric has enough comparable observations to call it normal or unusual.`;
+}
+
 export interface TodayBriefOptions {
   registry: MetricRegistry;
   today: string;
