@@ -1174,7 +1174,7 @@ export class Pulse {
    * gates. Epistemic honesty as an interface.
    */
   selfAssessment(): SelfAssessment {
-    return selfAssess(this);
+    return selfAssess(this, this.now);
   }
 
   /**
