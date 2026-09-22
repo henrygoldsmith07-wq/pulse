@@ -269,8 +269,25 @@ function applyOutcomeLearning(
 
   const factors: RecommendationFactors = {
     ...recommendation.factors,
-    relevance: clamp(recommendation.factors.relevance * learning.relevanceMultiplier, 0, 1),
-    evidenceConfidence: clamp(recommendation.factors.evidenceConfidence * learning.hypothesisEvidenceMultiplier, 0, 1),
+    // Preference feedback and observed feasibility both affect whether an
+    // action is worth surfacing now; neither changes the underlying statistic.
+    relevance: clamp(
+      recommendation.factors.relevance *
+        learning.relevanceMultiplier *
+        learning.feasibilityMultiplier,
+      0,
+      1,
+    ),
+    // Evidence learning stays in the evidence factor. Observational follow-up
+    // adjusts hypothesis weight; controlled experiment follow-up adjusts action
+    // confidence. User feedback never enters this factor.
+    evidenceConfidence: clamp(
+      recommendation.factors.evidenceConfidence *
+        learning.hypothesisEvidenceMultiplier *
+        learning.actionConfidenceMultiplier,
+      0,
+      1,
+    ),
   };
   const caveats = learning.contradictory
     ? [...recommendation.caveats, "Earlier outcome reports were mixed, so Pulse has reduced confidence in this action."]
