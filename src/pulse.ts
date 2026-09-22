@@ -1423,6 +1423,10 @@ export class Pulse {
     }, this.now);
     const invalidated = new Set(report.invalidatedFindings);
     const invalidatedHypotheses = new Set(report.invalidatedHypotheses);
+    const deletedMetricIds = this.registry
+      .list()
+      .filter((definition) => sourcesOf(definition).includes(source))
+      .map((definition) => definition.id);
     this.cachedFindings = this.cachedFindings.filter((finding) => !invalidated.has(finding.id));
     const keepFindingIds = new Set(this.cachedFindings.map((finding) => finding.id));
     this.replication.prune(keepFindingIds);
@@ -1452,7 +1456,7 @@ export class Pulse {
     await this.historyPersistQueue;
     this.calibration.pruneByClaimIds(invalidated);
     this.insightCollections.prune(new Set(this.cachedFindings.map((finding) => ReplicationLedger.signature(finding))));
-    this.insightHistory.pruneBySources([source]);
+    this.insightHistory.pruneBySources([source], deletedMetricIds);
     await this.insightHistory.persist();
     await this.calibration.persist();
     await this.libraryPersistQueue;
@@ -1463,7 +1467,6 @@ export class Pulse {
     this.value.pruneBySource(source);
     this.persistRecommendationValue();
     await this.recommendationPersistQueue;
-    const deletedMetricIds = this.registry.list().filter((definition) => sourcesOf(definition).includes(source)).map((definition) => definition.id);
     this.feedback.pruneByMetrics(deletedMetricIds, report.invalidatedFindings);
     await this.feedback.persist();
 
