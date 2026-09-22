@@ -18,6 +18,7 @@
 
 import type { Pulse } from "../pulse.js";
 import type { PredictionRecord } from "../predictions/tracker.js";
+import { median } from "../statistics/descriptive.js";
 
 export type CompetenceGrade = "strong" | "moderate" | "weak" | "insufficient-evidence";
 
@@ -41,10 +42,10 @@ export function classifyMetric(metricId: string): string {
 
 // --- rubrics (documented so they can be argued with) ----------------------------
 
-export function gradePredictionAccuracy(resolved: number, mae: number | null): CompetenceGrade {
-  if (resolved < 8 || mae === null) return "insufficient-evidence";
-  if (mae <= 0.08) return "strong";
-  if (mae <= 0.15) return "moderate";
+export function gradePredictionAccuracy(resolved: number, normalizedMae: number | null): CompetenceGrade {
+  if (resolved < 8 || normalizedMae === null) return "insufficient-evidence";
+  if (normalizedMae <= 0.08) return "strong";
+  if (normalizedMae <= 0.15) return "moderate";
   return "weak";
 }
 
@@ -73,7 +74,15 @@ export function gradeExperimentYield(decisive: number, supportedShare: number | 
 // --- aggregation -----------------------------------------------------------------
 
 interface SubsystemAccumulator {
-  predictions: { resolved: number; absErrors: number[]; signedSum: number };
+  predictions: {
+    resolved: number;
+    normalizableResolved: number;
+    absErrors: number[];
+    signedSum: number;
+    normalizedAbsErrors: number[];
+    normalizedSignedSum: number;
+    metricIds: Set<string>;
+  };
   recommendations: { made: number; accepted: number; completed: number; helped: number };
   insights: { tracked: Set<string>; replicated: Set<string>; reversed: Set<string> };
   experiments: { completed: number; supported: number; refuted: number; inconclusive: number };
@@ -81,7 +90,15 @@ interface SubsystemAccumulator {
 
 function emptyAccumulator(): SubsystemAccumulator {
   return {
-    predictions: { resolved: 0, absErrors: [], signedSum: 0 },
+    predictions: {
+      resolved: 0,
+      normalizableResolved: 0,
+      absErrors: [],
+      signedSum: 0,
+      normalizedAbsErrors: [],
+      normalizedSignedSum: 0,
+      metricIds: new Set(),
+    },
     recommendations: { made: 0, accepted: 0, completed: 0, helped: 0 },
     insights: { tracked: new Set(), replicated: new Set(), reversed: new Set() },
     experiments: { completed: 0, supported: 0, refuted: 0, inconclusive: 0 },
@@ -90,7 +107,19 @@ function emptyAccumulator(): SubsystemAccumulator {
 
 export interface SubsystemReport {
   subsystem: string;
-  predictions: { resolved: number; mae: number | null; bias: number | null; grade: CompetenceGrade };
+  predictions: {
+    resolved: number;
+    /** Resolved predictions for which a defensible normalization scale exists. */
+    normalizedN: number;
+    metricCount: number;
+    /** Raw-unit MAE, only meaningful when the subsystem has one target metric. */
+    mae: number | null;
+    /** Unitless MAE divided by the metric's declared range or typical observed magnitude. */
+    normalizedMae: number | null;
+    bias: number | null;
+    normalizedBias: number | null;
+    grade: CompetenceGrade;
+  };
   recommendations: { made: number; accepted: number; completed: number; helped: number; helpRate: number | null; grade: CompetenceGrade };
   insights: { tracked: number; replicated: number; reversalCount: number; replicationRate: number | null; reversalRate: number | null; grade: CompetenceGrade };
   experiments: { completed: number; supported: number; refuted: number; inconclusive: number; grade: CompetenceGrade };
@@ -104,7 +133,10 @@ export interface SelfAssessment {
   totals: {
     predictionsIssued: number;
     predictionsResolved: number;
+    /** Raw MAE only when all resolved predictions share one target metric. */
     predictionMae: number | null;
+    /** Unitless error that remains meaningful across different target metrics. */
+    predictionNormalizedMae: number | null;
     calibrationScore: number | null;
     recommendationsMade: number;
     recommendationsAccepted: number;
@@ -122,6 +154,23 @@ export interface SelfAssessment {
   reading: string;
 }
 
+function predictionScale(pulse: Pulse, metricId: string, records: readonly PredictionRecord[]): number | null {
+  const definition = pulse.registry.get(metricId);
+  const width =
+    definition?.range && Number.isFinite(definition.range.min) && Number.isFinite(definition.range.max)
+      ? definition.range.max - definition.range.min
+      : NaN;
+  if (Number.isFinite(width) && width > 0) return width;
+
+  const magnitudes = records
+    .filter((record) => record.targetMetricId === metricId && record.outcome)
+    .map((record) => Math.abs(record.outcome!.observedValue))
+    .filter((value) => Number.isFinite(value) && value > 1e-12);
+  if (magnitudes.length === 0) return null;
+  const typicalMagnitude = median(magnitudes);
+  return Number.isFinite(typicalMagnitude) && typicalMagnitude > 0 ? typicalMagnitude : null;
+}
+
 function worstGrade(grades: CompetenceGrade[]): CompetenceGrade {
   let worst: CompetenceGrade = "strong";
   for (const g of grades) if (GRADE_RANK[g] < GRADE_RANK[worst]) worst = g;
@@ -132,8 +181,8 @@ function worstGrade(grades: CompetenceGrade[]): CompetenceGrade {
  * Builds the self-assessment from live ledgers. Everything comes through
  * Pulse's public surface, so this is exactly what the UI would show.
  */
-export function selfAssess(pulse: Pulse): SelfAssessment {
-  const generatedAt = new Date().toISOString();
+export function selfAssess(pulse: Pulse, now: () => number = Date.now): SelfAssessment {
+  const generatedAt = new Date(now()).toISOString();
   const acc = new Map<string, SubsystemAccumulator>();
   const sub = (metricId: string): SubsystemAccumulator => {
     const name = classifyMetric(metricId);
@@ -145,18 +194,29 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
     return entry;
   };
 
-  // Predictions.
+  // Predictions. Raw errors stay available for a single metric, but grading
+  // uses unitless error so minutes, ratios, milliseconds and kilograms can
+  // coexist without the unit deciding which subsystem looks competent.
   const allPredictions = pulse.predictions.list();
-  const issuedBySubsystem = new Map<string, number>();
+  const scaleByMetric = new Map<string, number | null>();
   for (const record of allPredictions as PredictionRecord[]) {
-    const name = classifyMetric(record.targetMetricId);
-    issuedBySubsystem.set(name, (issuedBySubsystem.get(name) ?? 0) + 1);
+    if (!scaleByMetric.has(record.targetMetricId)) {
+      scaleByMetric.set(record.targetMetricId, predictionScale(pulse, record.targetMetricId, allPredictions));
+    }
     if (!record.outcome) continue;
     const entry = sub(record.targetMetricId);
     const error = record.outcome.observedValue - record.predictedValue;
     entry.predictions.resolved += 1;
+    entry.predictions.metricIds.add(record.targetMetricId);
     entry.predictions.absErrors.push(Math.abs(error));
     entry.predictions.signedSum += error;
+
+    const scale = scaleByMetric.get(record.targetMetricId) ?? null;
+    if (scale !== null && Number.isFinite(scale) && scale > 0) {
+      entry.predictions.normalizableResolved += 1;
+      entry.predictions.normalizedAbsErrors.push(Math.abs(error) / scale);
+      entry.predictions.normalizedSignedSum += error / scale;
+    }
   }
 
   // Recommendations (value ledger).
@@ -169,7 +229,7 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
       entry.recommendations.accepted += 1;
     }
     if (String(value.stage) === "measured") entry.recommendations.completed += 1;
-    if (value.outcome === "helped") entry.recommendations.helped += 1;
+    if (String(value.stage) === "measured" && value.outcome === "helped") entry.recommendations.helped += 1;
   }
 
   // Insights + reversals via findings and contradiction ledger.
@@ -201,12 +261,23 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
   const subsystems: SubsystemReport[] = [];
   for (const [name, entry] of [...acc.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     const pResolved = entry.predictions.resolved;
-    const mae =
-      entry.predictions.absErrors.length > 0
-        ? entry.predictions.absErrors.reduce((s, e) => s + e, 0) / entry.predictions.absErrors.length
+    const metricCount = entry.predictions.metricIds.size;
+    const rawMae =
+      metricCount === 1 && entry.predictions.absErrors.length > 0
+        ? entry.predictions.absErrors.reduce((sum, error) => sum + error, 0) / entry.predictions.absErrors.length
         : null;
-    const bias = entry.predictions.resolved > 0 ? entry.predictions.signedSum / entry.predictions.resolved : null;
-    const predictionsGrade = gradePredictionAccuracy(pResolved, mae);
+    const rawBias =
+      metricCount === 1 && pResolved > 0 ? entry.predictions.signedSum / pResolved : null;
+    const normalizedMae =
+      entry.predictions.normalizedAbsErrors.length > 0
+        ? entry.predictions.normalizedAbsErrors.reduce((sum, error) => sum + error, 0) /
+          entry.predictions.normalizedAbsErrors.length
+        : null;
+    const normalizedBias =
+      entry.predictions.normalizableResolved > 0
+        ? entry.predictions.normalizedSignedSum / entry.predictions.normalizableResolved
+        : null;
+    const predictionsGrade = gradePredictionAccuracy(entry.predictions.normalizableResolved, normalizedMae);
 
     const recs = entry.recommendations;
     const helpRate = recs.completed > 0 ? recs.helped / recs.completed : null;
@@ -237,7 +308,7 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
       ? recsGrade === "insufficient-evidence"
         ? `Only ${recs.completed} measured outcome(s) â€” below the evidence floor for recommending about ${name}.`
         : predictionsGrade === "weak"
-          ? `Own ${name} predictions are weak (MAE ${(mae ?? 0).toFixed(2)}) â€” holding recommendations until they improve.`
+          ? `Own ${name} predictions are weak (normalized MAE ${(((normalizedMae ?? 0) * 100)).toFixed(1)}%) â€” holding recommendations until they improve.`
           : `Outcome quality in ${name} is ${recsGrade}.`
       : `Demonstrated outcomes support advising about ${name}.`;
 
@@ -245,8 +316,12 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
       subsystem: name,
       predictions: {
         resolved: pResolved,
-        mae: mae === null ? null : Math.round(mae * 1000) / 1000,
-        bias: bias === null ? null : Math.round(bias * 1000) / 1000,
+        normalizedN: entry.predictions.normalizableResolved,
+        metricCount,
+        mae: rawMae === null ? null : Math.round(rawMae * 1000) / 1000,
+        normalizedMae: normalizedMae === null ? null : Math.round(normalizedMae * 1000) / 1000,
+        bias: rawBias === null ? null : Math.round(rawBias * 1000) / 1000,
+        normalizedBias: normalizedBias === null ? null : Math.round(normalizedBias * 1000) / 1000,
         grade: predictionsGrade,
       },
       recommendations: {
@@ -280,10 +355,21 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
   ).length;
   const reversedGlobal = findings.filter((f) => f.replicationStatus === "contradicted").length;
 
+  const normalizedPredictionErrors = subsystems.flatMap((report) => {
+    if (report.predictions.normalizedMae === null || report.predictions.normalizedN === 0) return [];
+    return Array.from({ length: report.predictions.normalizedN }, () => report.predictions.normalizedMae!);
+  });
+  const globalNormalizedMae =
+    normalizedPredictionErrors.length > 0
+      ? normalizedPredictionErrors.reduce((sum, error) => sum + error, 0) / normalizedPredictionErrors.length
+      : null;
+
   const totals = {
     predictionsIssued: allPredictions.length,
     predictionsResolved: globalScores.n,
     predictionMae: globalScores.mae,
+    predictionNormalizedMae:
+      globalNormalizedMae === null ? null : Math.round(globalNormalizedMae * 1000) / 1000,
     calibrationScore: pulse.calibration.score(),
     recommendationsMade: funnel.recommended,
     recommendationsAccepted: funnel.accepted,
