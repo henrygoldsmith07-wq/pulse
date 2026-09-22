@@ -144,9 +144,16 @@ describe("the real vault survives a reload", () => {
     if (!hypothesis) return; // seed-dependent guard
     const design = pulse.designExperiment(hypothesis.id, { startDate: "2026-08-01" });
     const result = pulse.analyseExperiment(design.id);
+    await pulse.flush();
 
     const reloaded = await open();
     expect(reloaded.listDesigns().some((d) => d.id === design.id)).toBe(true);
+    const restoredHypothesis = reloaded.hypotheses.get(hypothesis.id);
+    expect(restoredHypothesis).toBeDefined();
+    expect(restoredHypothesis!.experimentIds).toContain(design.id);
+    expect(restoredHypothesis!.predictedEffect).toBe(hypothesis.predictedEffect);
+    expect(restoredHypothesis!.history.length).toBeGreaterThanOrEqual(hypothesis.history.length);
+
     const restoredResult = reloaded.experimentResultsList().find((r) => r.experimentId === result.experimentId);
     expect(restoredResult).toBeDefined();
     expect(restoredResult!.verdict).toBe(result.verdict);
