@@ -256,13 +256,42 @@ export interface IdbBlobStorageOptions {
 /** BlobStorage over one KV store â€” drop-in for createEncryptedBlobAdapter. */
 export function createIdbBlobStorage(driver: KvDriver, storeName: string, options: IdbBlobStorageOptions = {}): BlobStorage {
   const codec = options.codec;
+  const BLOB_STORE = "blobs";
+
+  const readRaw = async (): Promise<string | null> => {
+    let raw: string | null = null;
+    await driver.txn([BLOB_STORE], "readonly", async (txn) => {
+      const value = await txn.get(BLOB_STORE, storeName);
+      raw = typeof value === "string" ? value : null;
+    });
+    if (raw !== null) return raw;
+
+    // Older localStorage/memory builds used one logical store per blob. Those
+    // names never existed in IndexedDB, so probe them only as a migration
+    // fallback and ignore the IndexedDB NotFoundError.
+    if (storeName !== BLOB_STORE) {
+      try {
+        let legacy: string | null = null;
+        await driver.txn([storeName], "readonly", async (txn) => {
+          const value = await txn.get(storeName, "current");
+          legacy = typeof value === "string" ? value : null;
+        });
+        if (legacy !== null) {
+          await driver.txn([BLOB_STORE], "readwrite", (txn) =>
+            txn.put(BLOB_STORE, storeName, legacy!),
+          );
+          return legacy;
+        }
+      } catch {
+        // Expected on IndexedDB: only the fixed "blobs" object store exists.
+      }
+    }
+    return null;
+  };
+
   return {
     async read() {
-      let raw: string | null = null;
-      await driver.txn([storeName], "readonly", async (txn) => {
-        const value = await txn.get(storeName, "current");
-        raw = typeof value === "string" ? value : null;
-      });
+      const raw = await readRaw();
       if (raw === null || !codec) return raw;
       try {
         return await codec.decode(raw) as unknown as string;
@@ -272,7 +301,9 @@ export function createIdbBlobStorage(driver: KvDriver, storeName: string, option
     },
     async write(value) {
       const payload = codec ? await codec.encode(value) : value;
-      await driver.txn([storeName], "readwrite", (txn) => txn.put(storeName, "current", payload));
+      await driver.txn([BLOB_STORE], "readwrite", (txn) =>
+        txn.put(BLOB_STORE, storeName, payload),
+      );
     },
   };
 }
