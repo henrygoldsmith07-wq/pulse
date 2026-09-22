@@ -316,8 +316,44 @@ describe("recommendation outcome learning", () => {
     expect(value.stage).toBe("measured");
     expect(value.outcomeHistory).toHaveLength(1);
     expect(value.outcomeHistory[0]?.delta).toBeCloseTo(0.10, 5);
-    expect(value.outcomeHistory[0]?.meetsThreshold).toBeNull(); // no minimum set
-    expect(value.outcome).toBe("helped"); // derived from positive delta
+    expect(value.outcomeHistory[0]?.meetsThreshold).toBe(true); // no threshold: use target direction
+    expect(value.outcome).toBe("helped");
+  });
+
+  it("increments revision when lifecycle stages change so queued persistence cannot skip them", () => {
+    const [recommendation] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
+    const tracker = new RecommendationValueTracker(clock);
+    tracker.recommended(recommendation!.id, recommendation);
+
+    const beforeAccepted = tracker.revision;
+    tracker.accepted(recommendation!.id);
+    expect(tracker.revision).toBeGreaterThan(beforeAccepted);
+
+    const beforeFollowed = tracker.revision;
+    tracker.followed(recommendation!.id);
+    expect(tracker.revision).toBeGreaterThan(beforeFollowed);
+
+    const value = tracker.valueOf(recommendation!.id)!;
+    expect(value.acceptedAt).toBeTruthy();
+    expect(value.followedAt).toBeTruthy();
+  });
+
+  it("stores aggregate adherence through the tracker instead of bypassing the V2 ledger", () => {
+    const [recommendation] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
+    const tracker = new RecommendationValueTracker(clock);
+    tracker.recommended(recommendation!.id, recommendation);
+
+    const before = tracker.revision;
+    const value = tracker.setAdherenceScore(recommendation!.id, 5 / 7);
+
+    expect(tracker.revision).toBeGreaterThan(before);
+    expect(value.adherenceScore).toBeCloseTo(5 / 7, 10);
+    expect(value.adherence).toBeCloseTo(5 / 7, 10);
+    expect(value.stage).toBe("followed");
+    expect(value.acceptedAt).toBeTruthy();
+    expect(value.followedAt).toBeTruthy();
+    // Aggregate data must not invent seven boolean observations.
+    expect(value.adherenceHistory).toHaveLength(0);
   });
 
   it("uses a neutral prior so one feedback only moves ranking modestly", () => {
