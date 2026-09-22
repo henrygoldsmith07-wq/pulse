@@ -9,8 +9,8 @@
 
 import { describe, expect, it } from "vitest";
 import { HypothesisTracker, createMemoryHypothesisAdapter, type Hypothesis } from "../src/hypotheses/tracker.js";
-import { buildAssignments, conditionForDate, designExperiment } from "../src/experiments/design.js";
-import { analyseExperiment } from "../src/experiments/analysis.js";
+import { buildAssignments, conditionForDate, designExperiment, type ExperimentDesign } from "../src/experiments/design.js";
+import { analyseExperiment, type ExperimentResult } from "../src/experiments/analysis.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
 import { normaliseEvent, type NormaliseContext } from "../src/events/normalise.js";
 import type { PulseEvent } from "../src/events/schema.js";
@@ -18,6 +18,7 @@ import { addDays } from "../src/events/time.js";
 import { createRng, normalDeviate } from "../src/statistics/random.js";
 import { effectiveNPerGroup, twoSampleTPower } from "../src/statistics/power.js";
 import type { Finding } from "../src/discovery/finding.js";
+import { Pulse } from "../src/pulse.js";
 
 const registry = createDefaultRegistry();
 const NOW = Date.parse("2025-07-01T12:00:00Z");
@@ -186,6 +187,53 @@ describe("hypothesis tracking", () => {
     tracker.transition(hypothesis.id, "inconclusive", "underpowered");
     expect(tracker.list("inconclusive")).toHaveLength(1);
     expect(tracker.get(hypothesis.id)!.history.map((entry) => entry.to)).toEqual(["proposed", "testing", "inconclusive"]);
+  });
+});
+
+describe("hypothesis and experiment persistence", () => {
+  it("restores a preregistered hypothesis together with its experiment after flush", async () => {
+    const hypothesisAdapter = createMemoryHypothesisAdapter();
+    let experimentSnapshot: { designs: ExperimentDesign[]; results: ExperimentResult[] } | null = null;
+    const experimentsAdapter = {
+      async load() {
+        return experimentSnapshot;
+      },
+      async save(next: { designs: ExperimentDesign[]; results: ExperimentResult[] }) {
+        experimentSnapshot = {
+          designs: [...next.designs],
+          results: [...next.results],
+        };
+      },
+    };
+
+    const writer = new Pulse({
+      now: clock,
+      hypothesisAdapter,
+      experimentsAdapter,
+    });
+    await writer.load();
+    const hypothesis = writer.hypotheses.add(makeHypothesis());
+    const design = writer.designExperiment(hypothesis.id, {
+      startDate: "2026-01-05",
+      minSamplePerCondition: 2,
+      maxDurationDays: 14,
+    });
+    await writer.flush();
+
+    expect(experimentSnapshot?.designs.map((entry) => entry.id)).toContain(design.id);
+
+    const reader = new Pulse({
+      now: clock,
+      hypothesisAdapter,
+      experimentsAdapter,
+    });
+    await reader.load();
+
+    const restored = reader.hypotheses.get(hypothesis.id)!;
+    expect(restored.status).toBe("testing");
+    expect(restored.predictedEffect).toBe(hypothesis.predictedEffect);
+    expect(restored.experimentIds).toContain(design.id);
+    expect(reader.getDesign(design.id)?.hypothesisId).toBe(hypothesis.id);
   });
 });
 
