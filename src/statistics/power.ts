@@ -68,17 +68,33 @@ export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05)
   requireProbability("power", power);
   requireProbability("alpha", alpha);
   if (d === 0) return Infinity;
+
   const za = normalQuantile(1 - alpha / 2);
   const zb = normalQuantile(power);
-  const approx = Math.ceil((2 * (za + zb) ** 2) / (d * d));
-  // Step up until the more accurate power function agrees; the closed form
-  // under-estimates for small n because it ignores the t-distribution's tails.
-  // Never silently return an underpowered fallback: this number is used to
-  // preregister experiment duration, so understating it changes the protocol.
-  for (let n = Math.max(2, approx); n <= 10_000_000; n += 1) {
-    if (twoSampleTPower(d, n, alpha) >= power) return n;
+  const approx = Math.max(2, Math.ceil((2 * (za + zb) ** 2) / (d * d)));
+  const limit = 10_000_000;
+  if (approx > limit) {
+    throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
   }
-  throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
+
+  // The closed form is only a starting point. It can land on either side of
+  // the true threshold because twoSampleTPower includes a small-df correction.
+  // Find a powered upper bound, then binary-search the first powered integer.
+  let hi = approx;
+  while (twoSampleTPower(d, hi, alpha) < power) {
+    if (hi >= limit) {
+      throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
+    }
+    hi = Math.min(limit, Math.max(hi + 1, Math.ceil(hi * 1.5)));
+  }
+
+  let lo = 2;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (twoSampleTPower(d, mid, alpha) >= power) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
 }
 
 /** Minimum number of pairs for a paired/crossover design. */
