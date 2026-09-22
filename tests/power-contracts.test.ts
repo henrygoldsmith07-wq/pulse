@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import {
+  assess,
+  detectableEffect,
+  minSampleForCorrelation,
+  minSamplePaired,
+  minSamplePerGroup,
+  twoSampleTPower,
+} from "../src/statistics/power.js";
+
+describe("power-analysis contract integrity", () => {
+  it("rejects invalid probabilities instead of turning them into NaN-backed protocol numbers", () => {
+    for (const alpha of [0, 1, -0.01, 1.01, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => twoSampleTPower(0.5, 64, alpha)).toThrow(/alpha/);
+    }
+
+    for (const power of [0, 1, -0.1, 1.1, Number.NaN]) {
+      expect(() => minSamplePerGroup(0.5, power)).toThrow(/power/);
+      expect(() => minSamplePaired(0.5, power)).toThrow(/power/);
+      expect(() => detectableEffect(64, power)).toThrow(/power/);
+      expect(() => minSampleForCorrelation(0.3, power)).toThrow(/power/);
+      expect(() => assess(0.5, 64, 0.05, power)).toThrow(/target/);
+    }
+  });
+
+  it("rejects non-finite effects and sample sizes at the statistical boundary", () => {
+    expect(() => twoSampleTPower(Number.NaN, 64)).toThrow(/effectSize/);
+    expect(() => minSamplePerGroup(Number.POSITIVE_INFINITY)).toThrow(/effectSize/);
+    expect(() => minSamplePaired(Number.NaN)).toThrow(/effectSize/);
+    expect(() => minSampleForCorrelation(Number.NaN)).toThrow(/r/);
+    expect(() => detectableEffect(Number.NaN)).toThrow(/nPerGroup/);
+    expect(() => detectableEffect(-1)).toThrow(/nPerGroup/);
+  });
+
+  it("never returns a sample size that fails its own requested power", () => {
+    for (const effect of [0.2, 0.35, 0.5, 0.8]) {
+      for (const target of [0.6, 0.8, 0.95]) {
+        const n = minSamplePerGroup(effect, target, 0.05);
+        expect(Number.isInteger(n)).toBe(true);
+        expect(twoSampleTPower(effect, n, 0.05)).toBeGreaterThanOrEqual(target);
+        if (n > 2) {
+          expect(twoSampleTPower(effect, n - 1, 0.05)).toBeLessThan(target);
+        }
+      }
+    }
+  });
+
+  it("fails loudly when the requested design is beyond the supported search range", () => {
+    expect(() => minSamplePerGroup(0.00001, 0.99, 0.05)).toThrow(/search limit/i);
+  });
+});
