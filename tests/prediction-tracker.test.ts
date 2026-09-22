@@ -196,6 +196,7 @@ describe("scores", () => {
     const report = ledger.scores();
     // Errors +2 −2 +1 −1 0: |errors| sum to 6 over 5; signed errors cancel.
     expect(report.n).toBe(5);
+    expect(report.metricCount).toBe(1);
     expect(report.mae).toBeCloseTo(6 / 5, 12);
     expect(report.bias).toBeCloseTo(0, 12);
   });
@@ -214,6 +215,49 @@ describe("scores", () => {
     expect(report.mae).toBeNull(); // below minimum n — honest null despite resolvable data
   });
 
+  it("refuses to average raw errors across metrics with different units", async () => {
+    const ledger = new PredictionOutcomeLedger();
+    for (let i = 0; i < 5; i += 1) {
+      const study = await ledger.record({
+        targetMetricId: "study.accuracy",
+        predictedValue: 0.8,
+        targetDate: `2025-06-${String(i + 1).padStart(2, "0")}`,
+        horizonDays: 1,
+        issuedAt: T0,
+      });
+      await ledger.resolve(study.id, {
+        observedValue: 0.7,
+        resolvedAt: `2025-07-${String(i + 1).padStart(2, "0")}T12:00:00.000Z`,
+      });
+
+      const sleep = await ledger.record({
+        targetMetricId: "sleep.duration",
+        predictedValue: 450,
+        targetDate: `2025-06-${String(i + 10).padStart(2, "0")}`,
+        horizonDays: 1,
+        issuedAt: T0,
+      });
+      await ledger.resolve(sleep.id, {
+        observedValue: 420,
+        resolvedAt: `2025-07-${String(i + 10).padStart(2, "0")}T12:00:00.000Z`,
+      });
+    }
+
+    const mixed = ledger.scores();
+    expect(mixed.n).toBe(10);
+    expect(mixed.metricCount).toBe(2);
+    expect(mixed.mae).toBeNull();
+    expect(mixed.bias).toBeNull();
+
+    const studyOnly = ledger.scores({ targetMetricId: "study.accuracy" });
+    expect(studyOnly.n).toBe(5);
+    expect(studyOnly.metricCount).toBe(1);
+    expect(studyOnly.mae).toBeCloseTo(0.1, 12);
+
+    const sleepOnly = ledger.scores({ targetMetricId: "sleep.duration" });
+    expect(sleepOnly.mae).toBeCloseTo(30, 12);
+  });
+
   it("returns honest nulls below MIN_RESOLVED_FOR_SCORES", async () => {
     const partial = await seededLedger([
       { predictedValue: 1, targetDate: "2025-06-01" },
@@ -227,6 +271,7 @@ describe("scores", () => {
     const report = partial.scores();
     expect(MIN_RESOLVED_FOR_SCORES).toBe(5);
     expect(report.n).toBe(4);
+    expect(report.metricCount).toBe(1);
     expect(report.mae).toBeNull();
     expect(report.bias).toBeNull();
     expect(report.withinIntervalShare).toBeNull();
