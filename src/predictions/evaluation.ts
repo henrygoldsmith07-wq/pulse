@@ -634,11 +634,21 @@ export function contributionsFor(model: PredictionModel, row: FeatureRow): Contr
   }
 
   const contributions: FeatureContribution[] = row.featureNames.map((name, i) => {
+    const centered = row.features[i]! - (means[i] ?? 0);
     const std = stds[i] ?? 0;
-    // A feature that never varied in training has no z-scale; its coefficient
-    // times anything would invent influence, so it contributes zero.
-    const z = std > 0 ? (row.features[i]! - (means[i] ?? 0)) / std : 0;
-    return { name, contribution: (model.coefficients[i + 1] ?? 0) * z };
+    const coefficient = model.coefficients[i + 1] ?? 0;
+
+    if (model.featureScale === "standardized") {
+      // New models are fitted on z-scaled features, so coefficient × z is the
+      // exact contribution relative to a typical (mean) feature value.
+      const z = std > 1e-12 ? centered / std : 0;
+      return { name, contribution: coefficient * z };
+    }
+
+    // Backward compatibility for persisted pre-standardization models: their
+    // coefficients operate on raw feature units, so the honest contribution is
+    // coefficient × raw deviation from the training mean.
+    return { name, contribution: coefficient * centered };
   });
 
   contributions.sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution));
