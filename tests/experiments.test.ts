@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { HypothesisTracker, type Hypothesis } from "../src/hypotheses/tracker.js";
+import { HypothesisTracker, createMemoryHypothesisAdapter, type Hypothesis } from "../src/hypotheses/tracker.js";
 import { buildAssignments, conditionForDate, designExperiment } from "../src/experiments/design.js";
 import { analyseExperiment } from "../src/experiments/analysis.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
@@ -133,6 +133,50 @@ describe("hypothesis tracking", () => {
     // An inconclusive hypothesis can be retested, but not abandoned twice.
     tracker.transition(hypothesis.id, "abandoned", "moving on");
     expect(() => tracker.transition(hypothesis.id, "testing", "changed my mind")).toThrow(/Cannot move/);
+  });
+
+  it("does not reset an existing preregistration when the same finding is proposed again", () => {
+    const tracker = new HypothesisTracker(clock);
+    const original = tracker.proposeFromFinding(finding)!;
+    tracker.transition(original.id, "testing", "experiment registered");
+
+    const replayed = tracker.proposeFromFinding(finding)!;
+    expect(replayed.id).toBe(original.id);
+    expect(replayed.status).toBe("testing");
+    expect(replayed.history.map((entry) => entry.to)).toEqual(["proposed", "testing"]);
+    expect(tracker.list()).toHaveLength(1);
+  });
+
+  it("returns defensive copies so callers cannot rewrite preregistered history", () => {
+    const tracker = new HypothesisTracker(clock);
+    const hypothesis = tracker.proposeFromFinding(finding)!;
+
+    hypothesis.status = "supported";
+    hypothesis.history[0]!.reason = "rewritten outside the tracker";
+    hypothesis.experimentIds.push("fake-experiment");
+
+    const stored = tracker.get(hypothesis.id)!;
+    expect(stored.status).toBe("proposed");
+    expect(stored.history[0]!.reason).not.toMatch(/rewritten/);
+    expect(stored.experimentIds).toEqual([]);
+  });
+
+  it("persists status history and experiment links across reloads", async () => {
+    const adapter = createMemoryHypothesisAdapter();
+    const writer = new HypothesisTracker(clock, adapter);
+    const hypothesis = writer.proposeFromFinding(finding)!;
+    writer.linkExperiment(hypothesis.id, "exp-persisted");
+    writer.transition(hypothesis.id, "testing", "pre-registered experiment");
+    await writer.flush();
+
+    const reader = new HypothesisTracker(clock, adapter);
+    await reader.load();
+    const restored = reader.get(hypothesis.id)!;
+
+    expect(restored.predictedEffect).toBe(hypothesis.predictedEffect);
+    expect(restored.status).toBe("testing");
+    expect(restored.experimentIds).toEqual(["exp-persisted"]);
+    expect(restored.history.map((entry) => entry.to)).toEqual(["proposed", "testing"]);
   });
 
   it("treats inconclusive as a terminal state, not a failure to record", () => {
