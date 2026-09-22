@@ -74,7 +74,14 @@ export interface PredictionModel {
 export interface PredictionOptions {
   registry: MetricRegistry;
   targetMetricId: string;
-  /** Driver metrics offered as same-day and previous-day features. */
+  /**
+   * Driver metrics offered as previous-day features.
+   *
+   * Same-day aggregates are deliberately excluded: without event-level
+   * availability guarantees, a value recorded later in the day can leak the
+   * future into an earlier target and make walk-forward validation look better
+   * than a real forecast.
+   */
   driverMetricIds?: string[];
   /** Days of history before the first prediction is attempted. */
   minTrainDays?: number;
@@ -107,8 +114,9 @@ export function buildFeatureTable(events: readonly PulseEvent[], options: Predic
     const date = targetSeries.dates[i]!;
     const value = targetSeries.values[i]!;
 
-    // Features are computed strictly from *earlier* days plus same-day driver
-    // values that are known before the outcome (a workout that morning).
+    // Features are computed strictly from earlier local-calendar days. Daily
+    // aggregates do not prove when during the day they became available, so a
+    // same-day driver is never admitted by default.
     const previous = history.length ? history[history.length - 1]! : null;
     const trailing = history.slice(-14);
 
@@ -120,10 +128,9 @@ export function buildFeatureTable(events: readonly PulseEvent[], options: Predic
     const features = [previous, median(trailing), stdDev(trailing) || 0, dow === 0 || dow === 6 ? 1 : 0];
 
     for (const driver of drivers) {
-      const sameDay = valueAt(driver.series, date);
       const priorDay = valueAt(driver.series, addDays(date, -1));
-      featureNames.push(`${driver.definition.id}_today`, `${driver.definition.id}_yesterday`);
-      features.push(sameDay ?? 0, priorDay ?? 0);
+      featureNames.push(`${driver.definition.id}_yesterday`);
+      features.push(priorDay ?? 0);
     }
 
     if (!Number.isFinite(value)) continue;
@@ -145,6 +152,11 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
 
   const featureNames = rows[0]?.featureNames ?? [];
   const limitations: string[] = [];
+  if ((options.driverMetricIds?.length ?? 0) > 0) {
+    limitations.push(
+      "Driver metrics are lagged by at least one local day so validation cannot use same-day values that may have been recorded after the target.",
+    );
+  }
 
   if (rows.length < minTrain + 15) {
     return unpublishable(
