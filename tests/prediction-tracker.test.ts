@@ -89,6 +89,9 @@ describe("issuing predictions", () => {
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: Number.NaN })).rejects.toThrow(/predictedValue/);
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: Number.POSITIVE_INFINITY })).rejects.toThrow(/predictedValue/);
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, targetDate: "06-02-2025" })).rejects.toThrow(/targetDate/);
+    await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, targetDate: "2025-02-30" })).rejects.toThrow(/real calendar date/);
+    await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, issuedAt: "not-an-instant" })).rejects.toThrow(/issuedAt/);
+    await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, issuedAt: "2025-06-01" })).rejects.toThrow(/issuedAt/);
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, horizonDays: 0 })).rejects.toThrow(/horizonDays/);
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, horizonDays: 1.5 })).rejects.toThrow(/horizonDays/);
   });
@@ -115,6 +118,54 @@ describe("resolving outcomes", () => {
     await fresh.resolve(pending!.id, { observedValue: 4, resolvedAt: "2025-06-02T00:00:00.000Z" });
     expect(fresh.list({ resolvedOnly: true })).toHaveLength(1);
     expect(fresh.list()[0]!.outcome).toEqual({ observedValue: 4, resolvedAt: "2025-06-02T00:00:00.000Z" });
+  });
+
+  it("returns deep defensive copies of resolved outcomes and intervals", async () => {
+    const ledger = await seededLedger([{ predictedValue: 5, targetDate: "2025-06-02" }]);
+    const issued = ledger.list()[0]!;
+    const resolved = await ledger.resolve(issued.id, {
+      observedValue: 6,
+      resolvedAt: "2025-06-03T12:00:00.000Z",
+      interval: { low: 4, high: 7 },
+    });
+
+    resolved.outcome!.observedValue = 999;
+    resolved.outcome!.interval!.low = -999;
+    const listed = ledger.list()[0]!;
+    expect(listed.outcome!.observedValue).toBe(6);
+    expect(listed.outcome!.interval).toEqual({ low: 4, high: 7 });
+
+    listed.outcome!.interval!.high = 999;
+    expect(ledger.list()[0]!.outcome!.interval).toEqual({ low: 4, high: 7 });
+  });
+
+  it("rejects impossible intervals and outcomes timestamped before issue", async () => {
+    const ledger = await seededLedger([{ predictedValue: 5, targetDate: "2025-06-02" }]);
+    const id = ledger.list()[0]!.id;
+
+    await expect(
+      ledger.resolve(id, {
+        observedValue: 5,
+        resolvedAt: "2025-06-03T12:00:00.000Z",
+        interval: { low: 8, high: 4 },
+      }),
+    ).rejects.toThrow(/interval\.low.*<=.*interval\.high/i);
+
+    await expect(
+      ledger.resolve(id, {
+        observedValue: 5,
+        resolvedAt: "2025-05-31T23:59:59.000Z",
+      }),
+    ).rejects.toThrow(/before issuedAt/i);
+
+    await expect(
+      ledger.resolve(id, {
+        observedValue: 5,
+        resolvedAt: "not-an-instant",
+      }),
+    ).rejects.toThrow(/resolvedAt/i);
+
+    expect(ledger.list()[0]!.outcome).toBeNull();
   });
 
   it("is idempotent for an identical re-resolve and refuses conflicting ones", async () => {
@@ -230,6 +281,12 @@ describe("scores", () => {
     expect(sparse.scores().mae).toBeCloseTo(0, 12);
   });
 
+  it("rejects an invalid since instant instead of silently ignoring the filter", async () => {
+    const { ledger } = await ledgerWithFiveResolved();
+    expect(() => ledger.scores({ since: "yesterday-ish" })).toThrow(/since.*ISO-8601 instant/i);
+    expect(() => ledger.scores({ since: "2025-07-03" })).toThrow(/since.*ISO-8601 instant/i);
+  });
+
   it("honours the since filter on resolvedAt", async () => {
     const { ledger } = await ledgerWithFiveResolved();
     expect(ledger.scores({ since: "2025-07-03T00:00:00.000Z" }).n).toBe(3);
@@ -261,6 +318,32 @@ describe("persistence round-trip", () => {
     expect(reader.list().map((record) => record.id)).toEqual(writer.list().map((record) => record.id));
     expect(reader.scores()).toEqual(writer.scores());
     expect(reader.scores().mae).toBeCloseTo(6 / 5, 12);
+  });
+
+  it("does not alias nested outcome objects through the memory adapter", async () => {
+    const adapter = createMemoryPredictionLedgerAdapter();
+    const writer = new PredictionOutcomeLedger(adapter);
+    const issued = await writer.record({
+      targetMetricId: "m",
+      predictedValue: 5,
+      targetDate: "2025-06-02",
+      horizonDays: 1,
+      issuedAt: T0,
+    });
+    await writer.resolve(issued.id, {
+      observedValue: 6,
+      resolvedAt: "2025-06-03T12:00:00.000Z",
+      interval: { low: 4, high: 7 },
+    });
+
+    const snapshot = (await adapter.load())!;
+    snapshot.records[0]!.outcome!.observedValue = 1000;
+    snapshot.records[0]!.outcome!.interval!.low = -1000;
+
+    const fresh = new PredictionOutcomeLedger(adapter);
+    await fresh.load();
+    expect(fresh.list()[0]!.outcome!.observedValue).toBe(6);
+    expect(fresh.list()[0]!.outcome!.interval).toEqual({ low: 4, high: 7 });
   });
 
   it("leaves memory and storage untouched when a resolve fails", async () => {
