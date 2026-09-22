@@ -458,7 +458,13 @@ export class RecommendationValueTracker {
     return value;
   }
 
-  /** Legacy compatibility: records a user-reported outcome (channel 1, NOT a measurement). */
+  /**
+   * Records a user-reported impression as channel 1 feedback only.
+   *
+   * It deliberately does not touch `outcome`: that field is reserved for
+   * channel 3 measurements so the "measured / helped" funnel can never count
+   * a button press as an observed metric change.
+   */
   recordOutcome(
     id: string,
     helped: boolean,
@@ -467,15 +473,18 @@ export class RecommendationValueTracker {
   ): RecommendationValue {
     const value = this.ensure(id);
     const at = new Date(this.now()).toISOString();
-    // Record as user feedback only â€” does NOT advance to "measured".
     value.responseHistory.push({
       response: helped ? "try-this" : "not-useful",
       at,
       note: note ?? `[user-reported] ${helped ? "helped" : "did not help"}`,
     });
-    value.outcome = helped ? "helped" : "did-not-help";
     if (options.window !== undefined) value.evaluationWindow = options.window;
-    if (options.adherence !== undefined && options.adherence !== null) value.adherence = options.adherence;
+    if (options.adherence !== undefined && options.adherence !== null) {
+      const score = clamp(options.adherence, 0, 1);
+      value.adherence = score;
+      value.adherenceScore = score;
+      if (score > 0) this.advanceInPlace(value, "followed", at);
+    }
     if (options.observedOutcome) value.observedOutcome = options.observedOutcome;
     if (options.uncertainty !== undefined) value.outcomeUncertainty = options.uncertainty;
     this.changed();
@@ -609,8 +618,11 @@ export class RecommendationValueTracker {
     const accepted = all.filter((v) => STAGE_ORDER[v.stage] >= STAGE_ORDER.accepted).length;
     const followed = all.filter((v) => STAGE_ORDER[v.stage] >= STAGE_ORDER.followed).length;
     const measured = all.filter((v) => v.stage === "measured").length;
-    const helped = all.filter((v) => v.outcome === "helped").length;
-    const didNotHelp = all.filter((v) => v.outcome === "did-not-help").length;
+    // Outcome labels only count once the recommendation reached the measured
+    // stage. This also protects migrated ledgers that may carry a legacy
+    // user-reported outcome string.
+    const helped = all.filter((v) => v.stage === "measured" && v.outcome === "helped").length;
+    const didNotHelp = all.filter((v) => v.stage === "measured" && v.outcome === "did-not-help").length;
     const rate = (numerator: number, denominator: number): number => (denominator === 0 ? 0 : numerator / denominator);
     return {
       recommended,
