@@ -303,6 +303,52 @@ describe("experiment analysis", () => {
     expect(result.adherence.outOfWindowSessions).toBe(10);
   });
 
+  it("grades multi-outcome confidence from the corrected primary p-value", () => {
+    const multi = designExperiment(makeHypothesis(), {
+      startDate: "2025-07-07",
+      type: "ab",
+      minSamplePerCondition: 4,
+      maxDurationDays: 14,
+      outcomes: [
+        {
+          metricId: "study.response_time",
+          predictedDirection: "decrease",
+          predictedEffect: 0.3,
+        },
+      ],
+      now: clock,
+    });
+    const multiDates = multi.assignments.map((assignment) => assignment.date);
+    const baseEvents = eventsForRun(
+      multiDates,
+      (date) => conditionForDate(multi, date),
+      { A: 0.78, B: 0.62 },
+      { perDay: 3, sd: 0.08, seed: "family-confidence" },
+    );
+    const events = baseEvents.map((event, index) => ({
+      ...event,
+      metrics: {
+        ...event.metrics,
+        // Same non-degenerate distribution in both arms: a useful null
+        // secondary that enlarges the family without deciding the verdict.
+        response_ms: 110_000 + (index % 3) * 10_000,
+      },
+    }));
+
+    const result = analyseExperiment(multi, events, {
+      registry,
+      predictedEffect: 0.45,
+      now: clock,
+    });
+
+    expect(result.family?.size).toBe(2);
+    expect(result.family?.primaryAdjustedP).not.toBeNull();
+    expect(result.comparison).not.toBeNull();
+    expect(result.family!.primaryAdjustedP!).toBeGreaterThanOrEqual(result.comparison!.pValue);
+    const confidenceText = [...result.confidence.reasons, ...result.confidence.limitations].join(" ");
+    expect(confidenceText).toContain(`adjusted p = ${result.family!.primaryAdjustedP!.toFixed(3)}`);
+  });
+
   it("uses a paired analysis for a crossover and an unpaired one for A/B", () => {
     const abDesign = designExperiment(makeHypothesis(), { startDate: "2025-07-07", type: "ab", sessionsPerWeek: 6, now: clock });
     const abDates = abDesign.assignments.map((assignment) => assignment.date);
