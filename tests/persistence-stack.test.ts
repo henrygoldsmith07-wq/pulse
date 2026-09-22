@@ -98,6 +98,32 @@ describe("blob storage over the stack", () => {
     expect(await library.read()).toBe(JSON.stringify({ entries: [] }));
   });
 
+  it("stores every logical snapshot inside the fixed blobs object store", async () => {
+    const kv = createMemoryKvDriver();
+    const history = createIdbBlobStorage(kv, "history");
+    const library = createIdbBlobStorage(kv, "library");
+    await history.write("history-value");
+    await library.write("library-value");
+
+    const rows = await kv.getAll("blobs");
+    expect(rows.map((row) => row.key).sort()).toEqual(["history", "library"]);
+    expect(await kv.getAll("history")).toEqual([]);
+    expect(await kv.getAll("library")).toEqual([]);
+  });
+
+  it("migrates legacy per-name blob stores on first read", async () => {
+    const kv = createMemoryKvDriver();
+    await kv.txn(["history"], "readwrite", (txn) =>
+      txn.put("history", "current", "legacy-history"),
+    );
+
+    const history = createIdbBlobStorage(kv, "history");
+    expect(await history.read()).toBe("legacy-history");
+    expect(await kv.getAll("blobs")).toEqual([
+      { key: "history", value: "legacy-history" },
+    ]);
+  });
+
   it("returns null from an empty store", async () => {
     const kv = createMemoryKvDriver();
     expect(await createIdbBlobStorage(kv, "nothing").read()).toBeNull();
@@ -239,8 +265,8 @@ describe("backup / export", () => {
     const blobs = createIdbBlobStorage(source, "history");
     await blobs.write(JSON.stringify({ scans: 3 }));
 
-    const backup = await exportKvBackup(source, ["events", "cursors", "history", "meta"]);
-    expect(Object.keys(backup.stores).sort()).toEqual(["cursors", "events", "history", "meta"].sort());
+    const backup = await exportKvBackup(source, ["events", "cursors", "blobs", "meta"]);
+    expect(Object.keys(backup.stores).sort()).toEqual(["blobs", "cursors", "events", "meta"].sort());
 
     const target = createMemoryKvDriver();
     await importKvBackup(target, backup);
@@ -257,6 +283,16 @@ describe("backup / export", () => {
 
 describe("real IndexedDB driver", () => {
   const hasIdb = typeof globalThis.indexedDB !== "undefined";
+  it.skipIf(!hasIdb)("stores named snapshots without requiring named IndexedDB object stores", async () => {
+    const kv = createIndexedDbKvDriver(`pulse-blob-test-${Date.now()}`);
+    const history = createIdbBlobStorage(kv, "history");
+    const hypotheses = createIdbBlobStorage(kv, "hypotheses");
+    await history.write("history-on-idb");
+    await hypotheses.write("hypotheses-on-idb");
+    expect(await history.read()).toBe("history-on-idb");
+    expect(await hypotheses.read()).toBe("hypotheses-on-idb");
+  });
+
   it.skipIf(!hasIdb)("opens, writes and reads through the same record adapter", async () => {
     const kv = createIndexedDbKvDriver(`pulse-test-${Date.now()}`);
     const records = createIdbRecordAdapter(kv);
