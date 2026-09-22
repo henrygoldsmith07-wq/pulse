@@ -87,8 +87,10 @@ export interface PredictionLedgerAdapter {
 }
 
 export interface LedgerScoreReport {
-  /** How many RESOLVED entries the score is computed over (after any `since`). */
+  /** How many RESOLVED entries the score is computed over (after filters). */
   n: number;
+  /** Number of target metrics represented in the resolved sample. */
+  metricCount: number;
   /** Mean |predicted − observed|; null below {@link MIN_RESOLVED_FOR_SCORES}. */
   mae: number | null;
   /** Mean (predicted − observed); positive = systematically high. Null below the minimum. */
@@ -320,24 +322,37 @@ export class PredictionOutcomeLedger {
    * (an ISO instant) restricts to outcomes resolved after that moment, so a
    * UI can ask "how has the model done lately?" without re-fitting anything.
    */
-  scores(opts: { since?: string } = {}): LedgerScoreReport {
+  scores(opts: { since?: string; targetMetricId?: string } = {}): LedgerScoreReport {
     const sinceMs = opts.since === undefined ? null : Date.parse(requireInstant(opts.since, "since"));
     const resolved = this.records.filter((record) => {
       if (!record.outcome) return false;
+      if (opts.targetMetricId && record.targetMetricId !== opts.targetMetricId) return false;
       if (sinceMs === null) return true;
       const at = Date.parse(record.outcome.resolvedAt);
       return !Number.isNaN(at) && at >= sinceMs;
     });
 
     const n = resolved.length;
-    if (n < MIN_RESOLVED_FOR_SCORES) return { n, mae: null, bias: null, withinIntervalShare: null };
+    const metricCount = new Set(resolved.map((record) => record.targetMetricId)).size;
+    if (n < MIN_RESOLVED_FOR_SCORES) {
+      return { n, metricCount, mae: null, bias: null, withinIntervalShare: null };
+    }
 
-    let absoluteError = 0;
-    let signedError = 0;
-    for (const record of resolved) {
-      const error = record.predictedValue - record.outcome!.observedValue;
-      absoluteError += Math.abs(error);
-      signedError += error;
+    // Absolute error only has a coherent unit within one target metric. A
+    // global ledger may contain percentages, minutes, kilograms and counts;
+    // averaging those together would produce a precise-looking nonsense unit.
+    let mae: number | null = null;
+    let bias: number | null = null;
+    if (metricCount <= 1) {
+      let absoluteError = 0;
+      let signedError = 0;
+      for (const record of resolved) {
+        const error = record.predictedValue - record.outcome!.observedValue;
+        absoluteError += Math.abs(error);
+        signedError += error;
+      }
+      mae = absoluteError / n;
+      bias = signedError / n;
     }
 
     const withInterval = resolved.filter((record) => record.outcome!.interval !== undefined && record.outcome!.interval !== null);
@@ -349,6 +364,6 @@ export class PredictionOutcomeLedger {
       withinIntervalShare = covered / withInterval.length;
     }
 
-    return { n, mae: absoluteError / n, bias: signedError / n, withinIntervalShare };
+    return { n, metricCount, mae, bias, withinIntervalShare };
   }
 }
