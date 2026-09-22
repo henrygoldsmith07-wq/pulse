@@ -284,6 +284,66 @@ describe("InsightHistory ledger", () => {
     expect(history.history()[0]!.sources).toEqual(["le-studio-french"]);
   });
 
+  it("drops an entire mixed scan when any finding used the forgotten source", () => {
+    const history = new InsightHistory();
+    history.recordScan(
+      scan("2025-07-01T00:00:00.000Z", [
+        finding({ id: "deleted", sources: ["revise", "arise"] }),
+        finding({
+          id: "survivor-in-same-family",
+          sources: ["le-studio-french"],
+          metricIds: ["language.pronunciation", "language.review_score"],
+          title: "French pronunciation tracks review score",
+        }),
+      ]),
+    );
+    history.recordScan(
+      scan("2025-08-01T00:00:00.000Z", [
+        finding({
+          id: "clean-scan",
+          sources: ["le-studio-french"],
+          metricIds: ["language.pronunciation", "language.review_score"],
+          title: "French pronunciation tracks review score",
+        }),
+      ]),
+    );
+
+    expect(history.pruneBySources(["revise", "arise"])).toBe(1);
+    expect(history.listScans()).toHaveLength(1);
+    expect(history.listScans()[0]!.findings[0]!.id).toBe("clean-scan");
+  });
+
+  it("drops a scan whose rejection trail touches a forgotten metric", () => {
+    const history = new InsightHistory();
+    history.recordScan(
+      scan(
+        "2025-07-01T00:00:00.000Z",
+        [
+          finding({
+            id: "unrelated-finding",
+            sources: ["le-studio-french"],
+            metricIds: ["language.pronunciation", "language.review_score"],
+            title: "French pronunciation tracks review score",
+          }),
+        ],
+        [
+          {
+            outcomeMetricId: "study.accuracy",
+            exposureMetricId: "exercise.volume",
+            reason: "Rejected study/exercise comparison",
+          },
+        ],
+      ),
+    );
+
+    const removed = history.pruneBySources(
+      ["revise", "arise"],
+      ["study.accuracy", "exercise.volume"],
+    );
+    expect(removed).toBe(1);
+    expect(history.size()).toBe(0);
+  });
+
   it("returns a defensive copy from listScans so callers cannot mutate the ledger", () => {
     const history = new InsightHistory();
     history.recordScan(scan("2025-07-01T00:00:00.000Z", [finding()]));
