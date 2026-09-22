@@ -16,6 +16,7 @@ import {
   MIN_RESOLVED_FOR_SCORES,
   PredictionOutcomeLedger,
   createMemoryPredictionLedgerAdapter,
+  type PredictionLedgerAdapter,
   type PredictionLedgerSnapshot,
 } from "../src/predictions/tracker.js";
 
@@ -26,6 +27,7 @@ interface IssueSpec {
   targetDate: string;
   metricId?: string;
   horizonDays?: number;
+  interval?: { low: number; high: number } | null;
 }
 
 async function seededLedger(specs: readonly IssueSpec[]): Promise<PredictionOutcomeLedger> {
@@ -39,6 +41,7 @@ async function seededLedger(specs: readonly IssueSpec[]): Promise<PredictionOutc
       horizonDays: spec.horizonDays ?? 1,
       issuedAt: T0,
       modelTag: "test-model",
+      interval: spec.interval ?? null,
     });
   }
   return ledger;
@@ -89,6 +92,9 @@ describe("issuing predictions", () => {
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: Number.NaN })).rejects.toThrow(/predictedValue/);
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: Number.POSITIVE_INFINITY })).rejects.toThrow(/predictedValue/);
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, targetDate: "06-02-2025" })).rejects.toThrow(/targetDate/);
+    await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, targetDate: "2025-02-30" })).rejects.toThrow(/real calendar date/);
+    await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, issuedAt: "not-an-instant" })).rejects.toThrow(/issuedAt/);
+    await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, issuedAt: "2025-06-01" })).rejects.toThrow(/issuedAt/);
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, horizonDays: 0 })).rejects.toThrow(/horizonDays/);
     await expect(ledger.record({ ...base, targetMetricId: "m", predictedValue: 1, horizonDays: 1.5 })).rejects.toThrow(/horizonDays/);
   });
@@ -99,7 +105,7 @@ describe("issuing predictions", () => {
     await ledger.record({ targetMetricId: "m", predictedValue: 5, targetDate: "2025-06-02", horizonDays: 1, issuedAt: T0 });
     const stored = (await adapter.load()) as PredictionLedgerSnapshot;
     expect(stored.records).toHaveLength(1);
-    expect(stored.version).toBe(1);
+    expect(stored.version).toBe(2);
   });
 });
 
@@ -115,6 +121,74 @@ describe("resolving outcomes", () => {
     await fresh.resolve(pending!.id, { observedValue: 4, resolvedAt: "2025-06-02T00:00:00.000Z" });
     expect(fresh.list({ resolvedOnly: true })).toHaveLength(1);
     expect(fresh.list()[0]!.outcome).toEqual({ observedValue: 4, resolvedAt: "2025-06-02T00:00:00.000Z" });
+  });
+
+  it("returns deep defensive copies of resolved outcomes and issued intervals", async () => {
+    const ledger = await seededLedger([
+      { predictedValue: 5, targetDate: "2025-06-02", interval: { low: 4, high: 7 } },
+    ]);
+    const issued = ledger.list()[0]!;
+    const resolved = await ledger.resolve(issued.id, {
+      observedValue: 6,
+      resolvedAt: "2025-06-03T12:00:00.000Z",
+    });
+
+    resolved.outcome!.observedValue = 999;
+    resolved.interval!.low = -999;
+    const listed = ledger.list()[0]!;
+    expect(listed.outcome!.observedValue).toBe(6);
+    expect(listed.interval).toEqual({ low: 4, high: 7 });
+    expect(listed.intervalProvenance).toBe("issued");
+
+    listed.interval!.high = 999;
+    expect(ledger.list()[0]!.interval).toEqual({ low: 4, high: 7 });
+  });
+
+  it("rejects impossible issue-time intervals and outcomes timestamped before issue", async () => {
+    const ledger = new PredictionOutcomeLedger();
+    await expect(
+      ledger.record({
+        targetMetricId: "m",
+        predictedValue: 5,
+        targetDate: "2025-06-02",
+        horizonDays: 1,
+        issuedAt: T0,
+        interval: { low: 8, high: 4 },
+      }),
+    ).rejects.toThrow(/interval\.low.*<=.*interval\.high/i);
+
+    const issued = await ledger.record({
+      targetMetricId: "m",
+      predictedValue: 5,
+      targetDate: "2025-06-02",
+      horizonDays: 1,
+      issuedAt: T0,
+    });
+    const id = issued.id;
+
+    await expect(
+      ledger.resolve(id, {
+        observedValue: 5,
+        resolvedAt: "2025-06-03T12:00:00.000Z",
+        interval: { low: 4, high: 8 },
+      }),
+    ).rejects.toThrow(/intervals must be recorded at issue time/i);
+
+    await expect(
+      ledger.resolve(id, {
+        observedValue: 5,
+        resolvedAt: "2025-05-31T23:59:59.000Z",
+      }),
+    ).rejects.toThrow(/before issuedAt/i);
+
+    await expect(
+      ledger.resolve(id, {
+        observedValue: 5,
+        resolvedAt: "not-an-instant",
+      }),
+    ).rejects.toThrow(/resolvedAt/i);
+
+    expect(ledger.list()[0]!.outcome).toBeNull();
   });
 
   it("is idempotent for an identical re-resolve and refuses conflicting ones", async () => {
@@ -145,6 +219,7 @@ describe("scores", () => {
     const report = ledger.scores();
     // Errors +2 −2 +1 −1 0: |errors| sum to 6 over 5; signed errors cancel.
     expect(report.n).toBe(5);
+    expect(report.metricCount).toBe(1);
     expect(report.mae).toBeCloseTo(6 / 5, 12);
     expect(report.bias).toBeCloseTo(0, 12);
   });
@@ -163,6 +238,49 @@ describe("scores", () => {
     expect(report.mae).toBeNull(); // below minimum n — honest null despite resolvable data
   });
 
+  it("refuses to average raw errors across metrics with different units", async () => {
+    const ledger = new PredictionOutcomeLedger();
+    for (let i = 0; i < 5; i += 1) {
+      const study = await ledger.record({
+        targetMetricId: "study.accuracy",
+        predictedValue: 0.8,
+        targetDate: `2025-06-${String(i + 1).padStart(2, "0")}`,
+        horizonDays: 1,
+        issuedAt: T0,
+      });
+      await ledger.resolve(study.id, {
+        observedValue: 0.7,
+        resolvedAt: `2025-07-${String(i + 1).padStart(2, "0")}T12:00:00.000Z`,
+      });
+
+      const sleep = await ledger.record({
+        targetMetricId: "sleep.duration",
+        predictedValue: 450,
+        targetDate: `2025-06-${String(i + 10).padStart(2, "0")}`,
+        horizonDays: 1,
+        issuedAt: T0,
+      });
+      await ledger.resolve(sleep.id, {
+        observedValue: 420,
+        resolvedAt: `2025-07-${String(i + 10).padStart(2, "0")}T12:00:00.000Z`,
+      });
+    }
+
+    const mixed = ledger.scores();
+    expect(mixed.n).toBe(10);
+    expect(mixed.metricCount).toBe(2);
+    expect(mixed.mae).toBeNull();
+    expect(mixed.bias).toBeNull();
+
+    const studyOnly = ledger.scores({ targetMetricId: "study.accuracy" });
+    expect(studyOnly.n).toBe(5);
+    expect(studyOnly.metricCount).toBe(1);
+    expect(studyOnly.mae).toBeCloseTo(0.1, 12);
+
+    const sleepOnly = ledger.scores({ targetMetricId: "sleep.duration" });
+    expect(sleepOnly.mae).toBeCloseTo(30, 12);
+  });
+
   it("returns honest nulls below MIN_RESOLVED_FOR_SCORES", async () => {
     const partial = await seededLedger([
       { predictedValue: 1, targetDate: "2025-06-01" },
@@ -176,6 +294,7 @@ describe("scores", () => {
     const report = partial.scores();
     expect(MIN_RESOLVED_FOR_SCORES).toBe(5);
     expect(report.n).toBe(4);
+    expect(report.metricCount).toBe(1);
     expect(report.mae).toBeNull();
     expect(report.bias).toBeNull();
     expect(report.withinIntervalShare).toBeNull();
@@ -188,7 +307,7 @@ describe("scores", () => {
     expect(partial.scores().mae).toBeCloseTo(0, 12);
   });
 
-  it("scores interval coverage only when intervals were supplied in quantity", async () => {
+  it("scores interval coverage only from intervals frozen before outcomes", async () => {
     const adapter = createMemoryPredictionLedgerAdapter();
     const ledger = new PredictionOutcomeLedger(adapter);
     for (let i = 0; i < 5; i += 1) {
@@ -198,19 +317,19 @@ describe("scores", () => {
         targetDate: `2025-06-0${i + 1}`,
         horizonDays: 1,
         issuedAt: T0,
+        interval: { low: 8, high: 12 },
       });
-      // Three of five observations land inside [8, 12]; two fall outside.
+      // Three of five observations land inside the already-frozen [8, 12].
       const inside = i < 3;
       await ledger.resolve(issued.id, {
         observedValue: inside ? 9 + i : 20,
         resolvedAt: T0,
-        interval: { low: 8, high: 12 },
       });
     }
     expect(ledger.scores().withinIntervalShare).toBeCloseTo(0.6, 12);
     expect(ledger.scores().mae).toBeGreaterThan(0);
 
-    // Fewer than the minimum carrying intervals → null share, real mae.
+    // Fewer than the minimum carrying issued intervals → null share, real mae.
     const sparse = new PredictionOutcomeLedger();
     for (let i = 0; i < 5; i += 1) {
       const issued = await sparse.record({
@@ -219,15 +338,21 @@ describe("scores", () => {
         targetDate: `2025-06-0${i + 1}`,
         horizonDays: 1,
         issuedAt: T0,
+        ...(i < 2 ? { interval: { low: 0, high: 100 } } : {}),
       });
       await sparse.resolve(issued.id, {
         observedValue: 10,
         resolvedAt: T0,
-        ...(i < 2 ? { interval: { low: 0, high: 100 } } : {}),
       });
     }
     expect(sparse.scores().withinIntervalShare).toBeNull();
     expect(sparse.scores().mae).toBeCloseTo(0, 12);
+  });
+
+  it("rejects an invalid since instant instead of silently ignoring the filter", async () => {
+    const { ledger } = await ledgerWithFiveResolved();
+    expect(() => ledger.scores({ since: "yesterday-ish" })).toThrow(/since.*ISO-8601 instant/i);
+    expect(() => ledger.scores({ since: "2025-07-03" })).toThrow(/since.*ISO-8601 instant/i);
   });
 
   it("honours the since filter on resolvedAt", async () => {
@@ -261,6 +386,67 @@ describe("persistence round-trip", () => {
     expect(reader.list().map((record) => record.id)).toEqual(writer.list().map((record) => record.id));
     expect(reader.scores()).toEqual(writer.scores());
     expect(reader.scores().mae).toBeCloseTo(6 / 5, 12);
+  });
+
+  it("does not alias nested outcome objects through the memory adapter", async () => {
+    const adapter = createMemoryPredictionLedgerAdapter();
+    const writer = new PredictionOutcomeLedger(adapter);
+    const issued = await writer.record({
+      targetMetricId: "m",
+      predictedValue: 5,
+      targetDate: "2025-06-02",
+      horizonDays: 1,
+      issuedAt: T0,
+      interval: { low: 4, high: 7 },
+    });
+    await writer.resolve(issued.id, {
+      observedValue: 6,
+      resolvedAt: "2025-06-03T12:00:00.000Z",
+    });
+
+    const snapshot = (await adapter.load())!;
+    snapshot.records[0]!.outcome!.observedValue = 1000;
+    snapshot.records[0]!.interval!.low = -1000;
+
+    const fresh = new PredictionOutcomeLedger(adapter);
+    await fresh.load();
+    expect(fresh.list()[0]!.outcome!.observedValue).toBe(6);
+    expect(fresh.list()[0]!.interval).toEqual({ low: 4, high: 7 });
+  });
+
+  it("migrates v1 post-outcome intervals but excludes them from coverage scoring", async () => {
+    const legacyRecords = Array.from({ length: 5 }, (_, index) => ({
+      id: `legacy-${index}`,
+      targetMetricId: "m",
+      predictedValue: 10,
+      targetDate: `2025-06-0${index + 1}`,
+      horizonDays: 1,
+      issuedAt: T0,
+      modelTag: "legacy",
+      outcome: {
+        observedValue: 10,
+        resolvedAt: `2025-07-0${index + 1}T12:00:00.000Z`,
+        interval: { low: 9, high: 11 },
+      },
+    }));
+    const adapter: PredictionLedgerAdapter = {
+      async load() {
+        return { version: 1, records: legacyRecords as never };
+      },
+      async save() {},
+    };
+
+    const ledger = new PredictionOutcomeLedger(adapter);
+    await ledger.load();
+    const first = ledger.list()[0]!;
+    expect(first.interval).toEqual({ low: 9, high: 11 });
+    expect(first.intervalProvenance).toBe("legacy-resolve");
+    expect(first.outcome).toEqual({
+      observedValue: 10,
+      resolvedAt: "2025-07-01T12:00:00.000Z",
+    });
+    expect(ledger.scores().n).toBe(5);
+    expect(ledger.scores().withinIntervalShare).toBeNull();
   });
 
   it("leaves memory and storage untouched when a resolve fails", async () => {
