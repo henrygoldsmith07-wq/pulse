@@ -9,7 +9,8 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
-import type { Pulse } from "../src/pulse.js";
+import { Pulse } from "../src/pulse.js";
+import { normaliseEvent } from "../src/events/normalise.js";
 import { RecommendationValueTracker } from "../src/recommendations/value.js";
 import type { ExperimentResult } from "../src/experiments/analysis.js";
 
@@ -102,6 +103,76 @@ describe("evaluateRecommendationOutcome", () => {
       expect(result.record.observedValue).not.toBeNull();
       expect(typeof result.record.delta).toBe("number");
     }
+  });
+
+  it("uses the user's local calendar for windows near a UTC date boundary", async () => {
+    // 11:30 UTC is already 00:30 on 3 January in Auckland. The old UTC
+    // slicing treated this as a 2 January acceptance and shifted both windows.
+    let nowMs = Date.parse("2026-01-02T11:30:00.000Z");
+    const timezone = "Pacific/Auckland";
+    const p = new Pulse({ timezone, now: () => nowMs });
+
+    const dates = [
+      "2025-12-31",
+      "2026-01-01",
+      "2026-01-02",
+      "2026-01-04",
+      "2026-01-05",
+      "2026-01-06",
+    ];
+    const events = dates.map((date, index) =>
+      normaliseEvent(
+        {
+          source: "revise",
+          sourceEventId: `timezone-${index}`,
+          type: "revise.attempt",
+          category: "study",
+          occurredAt: `${date}T12:00:00+13:00`,
+          metrics: {
+            accuracy: index < 3 ? 0.7 : 0.8,
+            marks_awarded: index < 3 ? 7 : 8,
+            marks_available: 10,
+            response_ms: 90_000,
+          },
+          attributes: { method: "practice", subject_id: "physics" },
+        },
+        {
+          connectorId: "revise",
+          connectorVersion: "1.0.0",
+          syncId: "timezone-window",
+          ingestMode: "backfill",
+          timezone,
+          now: () => nowMs,
+        },
+      ),
+    );
+    await p.store.put(events);
+
+    const rec = makeRec("timezone-local-day", ["study.accuracy"]);
+    p.value.recommended(rec.id, rec, {
+      expectedOutcome: {
+        evaluable: true,
+        evaluationWindowDays: 3,
+        baselineWindowDays: 3,
+        minimumMeaningfulEffect: null,
+      },
+    });
+    p.value.accepted(rec.id);
+
+    nowMs = Date.parse("2026-01-06T12:00:00.000Z");
+    const result = await p.evaluateRecommendationOutcome(rec.id);
+
+    expect(result).not.toBeNull();
+    expect(result!.evaluable).toBe(true);
+    expect(result!.record.window).toEqual({ from: "2026-01-04", to: "2026-01-06" });
+    expect(result!.record.baselineN).toBe(3);
+    expect(result!.record.outcomeN).toBe(3);
+    expect(result!.record.at).toBe("2026-01-06T12:00:00.000Z");
+
+    const stored = p.value.valueOf(rec.id)!;
+    expect(stored.outcomeHistory[0]?.evaluationVersion).toBe("pulse-outcome-eval-v1");
+    expect(stored.outcomeHistory[0]?.baselineN).toBe(3);
+    expect(stored.outcomeHistory[0]?.outcomeN).toBe(3);
   });
 
   it("does not advance to measured when the evaluation windows are too thin", async () => {
