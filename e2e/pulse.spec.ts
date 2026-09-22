@@ -104,7 +104,7 @@ test("shows the Today action surface and keeps feedback separate from measured o
   await page.keyboard.press("Enter");
   await page.getByRole("tab", { name: "Findings & brief", exact: true }).focus();
   await page.keyboard.press("Enter");
-  const followUp = page.getByText("Recommendation follow-up", { selector: "p" }).closest("article");
+  const followUp = page.locator("article").filter({ hasText: "Recommendation follow-up" }).first();
   await expect(followUp).toBeVisible();
 });
 
