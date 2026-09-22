@@ -381,6 +381,13 @@ interface SealedRecord<T> {
   payload: T;
 }
 
+export interface RecordStoreDelta {
+  putEvents?: readonly PulseEvent[];
+  putCursors?: readonly SyncCursor[];
+  deleteEventKeys?: readonly string[];
+  deleteCursors?: readonly SourceId[];
+}
+
 export interface RecordStoreAdapter {
   loadAll(): Promise<{
     events: AnyStoredEvent[];
@@ -393,6 +400,11 @@ export interface RecordStoreAdapter {
   deleteEventKeys(keys: readonly string[]): Promise<void>;
   deleteCursor(source: SourceId): Promise<void>;
   clearAll(): Promise<void>;
+  /**
+   * Optional atomic cross-store delta. The IndexedDB/local/memory production
+   * adapter implements this so event + cursor changes commit as one unit.
+   */
+  applyDelta?(delta: RecordStoreDelta): Promise<void>;
   verify(): Promise<{ ok: number; bad: { store: string; key: string }[] }>;
 }
 
@@ -435,6 +447,40 @@ export function createIdbRecordAdapter(driver: KvDriver, options: RecordAdapterO
     return unseal<T>(payload, hash);
   }
 
+  async function applyDelta(delta: RecordStoreDelta): Promise<void> {
+    const preparedEvents = await Promise.all(
+      (delta.putEvents ?? []).map(async (event) => ({
+        key: event.dedupeKey,
+        payload: await encodedSealed(event),
+      })),
+    );
+    const preparedCursors = await Promise.all(
+      (delta.putCursors ?? []).map(async (cursor) => ({
+        key: String(cursor.source),
+        payload: await encodedSealed(cursor),
+      })),
+    );
+    const eventDeletes = [...(delta.deleteEventKeys ?? [])];
+    const cursorDeletes = [...(delta.deleteCursors ?? [])];
+    if (
+      preparedEvents.length === 0 &&
+      preparedCursors.length === 0 &&
+      eventDeletes.length === 0 &&
+      cursorDeletes.length === 0
+    ) {
+      return;
+    }
+
+    await driver.txn([EVENTS, CURSORS], "readwrite", async (txn) => {
+      // Deletes first: if the same key is deleted and re-added in one logical
+      // delta, the upsert below is the final authoritative state.
+      for (const key of eventDeletes) await txn.delete(EVENTS, key);
+      for (const source of cursorDeletes) await txn.delete(CURSORS, String(source));
+      for (const item of preparedEvents) await txn.put(EVENTS, item.key, item.payload);
+      for (const item of preparedCursors) await txn.put(CURSORS, item.key, item.payload);
+    });
+  }
+
   return {
     async loadAll() {
       const corrupted: { store: string; key: string }[] = [];
@@ -454,35 +500,22 @@ export function createIdbRecordAdapter(driver: KvDriver, options: RecordAdapterO
     },
 
     async putEvents(events) {
-      const prepared = await Promise.all(
-        events.map(async (event) => ({ key: event.dedupeKey, payload: await encodedSealed(event) })),
-      );
-      if (prepared.length === 0) return;
-      await driver.txn([EVENTS], "readwrite", async (txn) => {
-        for (const item of prepared) await txn.put(EVENTS, item.key, item.payload);
-      });
+      await applyDelta({ putEvents: events });
     },
 
     async putCursors(cursors) {
-      const prepared = await Promise.all(
-        cursors.map(async (cursor) => ({ key: String(cursor.source), payload: await encodedSealed(cursor) })),
-      );
-      if (prepared.length === 0) return;
-      await driver.txn([CURSORS], "readwrite", async (txn) => {
-        for (const item of prepared) await txn.put(CURSORS, item.key, item.payload);
-      });
+      await applyDelta({ putCursors: cursors });
     },
 
     async deleteEventKeys(keys) {
-      if (keys.length === 0) return;
-      await driver.txn([EVENTS], "readwrite", async (txn) => {
-        for (const key of keys) await txn.delete(EVENTS, key);
-      });
+      await applyDelta({ deleteEventKeys: keys });
     },
 
     async deleteCursor(source) {
-      await driver.txn([CURSORS], "readwrite", (txn) => txn.delete(CURSORS, source));
+      await applyDelta({ deleteCursors: [source] });
     },
+
+    applyDelta,
 
     async clearAll() {
       const eventKeys = (await driver.getAll(EVENTS)).map((row) => row.key);
