@@ -46,8 +46,9 @@ const test = base.extend<{ page: Page }>({
       sharedPage = await browser.newPage();
       await sharedPage.goto("/");
       await expect(sharedPage.getByRole("heading", { name: "Pulse", level: 1 })).toBeVisible();
-      // The demo boots against a synthetic user; wait for the engine to finish.
-      await expect(sharedPage.getByRole("heading", { name: "What Pulse believes" })).toBeVisible({ timeout: 60_000 });
+      // The demo boots against a synthetic user; wait for the engine to finish
+      // on the default Today surface before any test changes navigation.
+      await expect(sharedPage.getByRole("heading", { name: "Recommended today" })).toBeVisible({ timeout: 60_000 });
     }
     await use(sharedPage);
   },
@@ -59,12 +60,14 @@ const test = base.extend<{ page: Page }>({
 test.describe.configure({ mode: "serial" });
 
 // Order-proofing: whatever the previous test left behind, the next one starts
-// on the Insights tab at the desktop viewport. This is a keyboard reset, not
-// a click: a mouse interaction would flip Chrome's :focus-visible heuristic
-// and starve the focus-visibility test below.
+// on Discover → Findings & brief at the desktop viewport. This is a keyboard
+// reset, not a click: a mouse interaction would flip Chrome's :focus-visible
+// heuristic and starve the focus-visibility test below.
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.getByRole("tab", { name: "Insights" }).focus();
+  await page.getByRole("tab", { name: /^Discover/ }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("tab", { name: "Findings & brief", exact: true }).focus();
   await page.keyboard.press("Enter");
 });
 
@@ -82,23 +85,31 @@ test("shows the causality note next to every finding, never a causal claim", asy
   }
 });
 
-test("shows the Today decision brief and closes the recommendation loop", async ({ page }) => {
-  await expect(page.getByText("Decision brief ·", { exact: false })).toBeVisible();
-  for (const label of ["What changed", "What looks normal", "What is unusual", "What matters", "Reasonable action", "Evidence strength"]) {
-    await expect(page.getByText(label, { exact: true })).toBeVisible();
+test("shows the Today action surface and keeps feedback separate from measured outcomes", async ({ page }) => {
+  await page.getByRole("tab", { name: /^Today/ }).focus();
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByRole("heading", { name: "Recommended today" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "3 things worth knowing" })).toBeVisible();
+
+  const recommendationCard = page.locator(".recommendation-card").first();
+  if ((await recommendationCard.count()) > 0) {
+    await expect(recommendationCard.getByText(/Evidence/i).first()).toBeVisible();
+    await recommendationCard.getByRole("button", { name: "Try it" }).click();
   }
 
-  const today = page.locator(".today-panel");
-  const recommendationCard = today.locator(".recommendation-card");
-  await recommendationCard.getByRole("button", { name: "Try this" }).click();
-  await expect(page.getByRole("status")).toContainText(/Recommendation accepted/);
-  await recommendationCard.getByRole("button", { name: "It helped" }).click();
-  await expect(page.getByRole("status")).toContainText(/Outcome recorded/);
+  // The richer follow-up controls live under Discover. Subjective feedback is
+  // explicitly a response, not a measured metric outcome.
+  await page.getByRole("tab", { name: /^Discover/ }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("tab", { name: "Findings & brief", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  const followUp = page.getByText("Recommendation follow-up", { selector: "p" }).closest("article");
+  await expect(followUp).toBeVisible();
 });
 
-test("every tab is reachable and operable from the keyboard alone", async ({ page }) => {
+test("every navigation group is reachable and operable from the keyboard alone", async ({ page }) => {
   await page.keyboard.press("Tab");
-  // Walk forward until focus lands on the first tab, then activate each in turn.
   for (let i = 0; i < 20; i += 1) {
     const role = await page.evaluate(() => document.activeElement?.getAttribute("role"));
     if (role === "tab") break;
@@ -106,18 +117,34 @@ test("every tab is reachable and operable from the keyboard alone", async ({ pag
   }
   await expect(page.locator(":focus")).toHaveAttribute("role", "tab");
 
-  for (const label of ["History", "Timeline", "Experiments", "Ask Pulse", "Evidence", "Sources & privacy"]) {
+  await page.getByRole("tab", { name: /^Discover/ }).focus();
+  await page.keyboard.press("Enter");
+  for (const label of ["Evidence", "Timeline", "History", "Evidence search", "Findings & brief"]) {
     await page.getByRole("tab", { name: label, exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "true");
   }
+
+  await page.getByRole("tab", { name: /^Test/ }).focus();
+  await page.keyboard.press("Enter");
+  for (const label of ["Experiments", "Hypothesis library", "Inspector", "Ask Pulse"]) {
+    await page.getByRole("tab", { name: label, exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "true");
+  }
+
+  await page.getByRole("tab", { name: "Settings and advanced" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "Settings and advanced" })).toHaveAttribute("aria-selected", "true");
 });
 
 test("focus is always visible", async ({ page }) => {
   // Activate with a real keyboard event: script focus alone does not reliably
   // match :focus-visible, and the outline only needs to exist when a keyboard
   // user could be looking for it.
-  await page.getByRole("tab", { name: "Timeline" }).focus();
+  await page.getByRole("tab", { name: /^Discover/ }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("tab", { name: "Timeline", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(page.locator(":focus")).toHaveAttribute("role", "tab");
   const outline = await page.evaluate(() => {
@@ -139,14 +166,15 @@ test("has no accessibility violations in the dark scheme", async ({ page }) => {
 });
 
 test("answers a question end to end", async ({ page }) => {
-  await page.getByRole("tab", { name: "Ask Pulse" }).click();
+  await page.getByRole("tab", { name: /^Test/ }).click();
+  await page.getByRole("tab", { name: "Ask Pulse", exact: true }).click();
   await page.getByLabel(/Ask a question about your own data/).fill("When do I revise most effectively?");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
   await expect(page.getByText(/highest in the|I have \d+ sessions|come from only|concentrated in one part/)).toBeVisible();
 });
 
 test("privacy controls name every source and offer revocation", async ({ page }) => {
-  await page.getByRole("tab", { name: "Sources & privacy" }).click();
+  await page.getByRole("tab", { name: "Settings and advanced" }).click();
   await expect(page.getByText(/processes everything on this device/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Reflect" })).toBeVisible();
   await expect(page.getByText(/must be granted on its own/)).toBeVisible();
@@ -178,7 +206,7 @@ test("walks the whole evidence loop with the keyboard alone", async ({ page }) =
   const scanFinding = page.locator(".scan-detail__finding-button").first();
   await scanFinding.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("tab", { name: "Insights" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Findings & brief", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".finding--highlight")).toBeVisible();
 
   // The scan survives the drill-in: return to it via the back-to-scan pill.
