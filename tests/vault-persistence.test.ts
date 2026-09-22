@@ -143,11 +143,27 @@ describe("the real vault survives a reload", () => {
     const hypothesis = pulse.proposeHypotheses()[0];
     if (!hypothesis) return; // seed-dependent guard
     const design = pulse.designExperiment(hypothesis.id, { startDate: "2026-08-01" });
+    pulse.recordDeviation({
+      designId: design.id,
+      date: "2026-08-02",
+      kind: "missed-assigned",
+      detail: "missed session before reload",
+    });
+    expect(pulse.experimentVersionHistory(design.id)).toHaveLength(1);
     const result = pulse.analyseExperiment(design.id);
     await pulse.flush();
 
     const reloaded = await open();
     expect(reloaded.listDesigns().some((d) => d.id === design.id)).toBe(true);
+    expect(reloaded.listDeviations(design.id)).toEqual([
+      expect.objectContaining({
+        designId: design.id,
+        date: "2026-08-02",
+        kind: "missed-assigned",
+      }),
+    ]);
+    expect(reloaded.experimentVersionHistory(design.id)).toHaveLength(1);
+
     const restoredHypothesis = reloaded.hypotheses.get(hypothesis.id);
     expect(restoredHypothesis).toBeDefined();
     expect(restoredHypothesis!.experimentIds).toContain(design.id);
@@ -158,5 +174,12 @@ describe("the real vault survives a reload", () => {
     expect(restoredResult).toBeDefined();
     expect(restoredResult!.verdict).toBe(result.verdict);
     expect(typeof restoredResult!.observedEffect).toBe("number");
+
+    // The preregistration lock must survive reload too. A caller can obtain
+    // the design object for inspection, but changing an analysis-relevant
+    // field is still detected before the next analysis runs.
+    const restoredDesign = reloaded.getDesign(design.id)!;
+    restoredDesign.minSamplePerCondition += 1;
+    expect(() => reloaded.analyseExperiment(design.id)).toThrow(/Protocol violation/);
   });
 });
