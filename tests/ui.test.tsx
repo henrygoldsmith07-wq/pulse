@@ -280,9 +280,13 @@ describe("the app shell", () => {
     const recommendationCard = screen.getByText("Recommendation follow-up", { selector: "p" }).closest("article");
     expect(recommendationCard).toBeTruthy();
     fireEvent.click(within(recommendationCard!).getByRole("button", { name: "It helped" }));
-    // V2: user-reported outcome does NOT advance to measured (that requires real metric data).
-    expect(pulse.value.valueOf(recommendation!.id)?.outcome).toBe("helped");
-    expect(pulse.value.valueOf(recommendation!.id)?.outcome).toBe("helped");
+    // V2: user-reported outcome stays subjective. It must not populate the
+    // measured outcome channel or the measured-value funnel.
+    const value = pulse.value.valueOf(recommendation!.id)!;
+    expect(value.stage).toBe("accepted");
+    expect(value.outcome).toBeNull();
+    expect(value.outcomeHistory).toHaveLength(0);
+    expect(value.responseHistory.at(-1)?.note).toMatch(/user-reported|helped/i);
     cleanup();
   });
 
