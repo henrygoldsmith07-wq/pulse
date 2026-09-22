@@ -1199,6 +1199,8 @@ export class Pulse {
       acceptedAt: value.acceptedAt,
       evaluationWindowDays: target.evaluationWindowDays,
       baselineWindowDays: target.baselineWindowDays,
+      timezone: this.timezone,
+      now: this.now,
     });
 
     // "Insufficient data" is a diagnostic state, not a measurement. Filing it
