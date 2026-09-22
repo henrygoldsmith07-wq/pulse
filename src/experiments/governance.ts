@@ -134,6 +134,23 @@ export interface DesignSnapshot {
 export class VersionLedger {
   private snapshots: DesignSnapshot[] = [];
 
+  constructor(initial: readonly DesignSnapshot[] = []) {
+    for (let index = 0; index < initial.length; index += 1) {
+      const snapshot = initial[index]!;
+      if (snapshot.version !== index + 1) {
+        throw new Error(
+          `Protocol version history must be contiguous from 1; found version ${snapshot.version} at position ${index + 1}.`,
+        );
+      }
+      if (designFingerprint(snapshot.design) !== snapshot.fingerprint) {
+        throw new Error(
+          `Protocol version ${snapshot.version} fingerprint does not match its stored design.`,
+        );
+      }
+    }
+    this.snapshots = initial.map(deepCopy);
+  }
+
   append(design: ExperimentDesign, event: { at: string; reason?: string }): DesignSnapshot | null {
     const fingerprint = designFingerprint(design);
     const last = this.snapshots[this.snapshots.length - 1];
@@ -205,6 +222,12 @@ export const DEVIATION_FLAG_COMPROMISED = 6;
 export class DeviationLedger {
   private entries: DeviationEntry[] = [];
   private nextSeq = 1;
+
+  constructor(initial: readonly DeviationEntry[] = []) {
+    this.entries = initial.map((entry) => ({ ...entry }));
+    this.nextSeq =
+      this.entries.reduce((highest, entry) => Math.max(highest, entry.seq), 0) + 1;
+  }
 
   record(entry: { designId: string; date: string; kind: DeviationKind; detail?: string }): DeviationEntry {
     if (!entry.designId) throw new Error("A deviation must name its design.");
