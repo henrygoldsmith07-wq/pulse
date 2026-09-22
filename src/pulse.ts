@@ -34,7 +34,7 @@ import {
   type CausalLibraryEntry,
 } from "./hypotheses/library.js";
 import type { Finding } from "./discovery/finding.js";
-import { HypothesisTracker, type Hypothesis } from "./hypotheses/tracker.js";
+import { HypothesisTracker, type Hypothesis, type HypothesisAdapter } from "./hypotheses/tracker.js";
 import {
   designExperiment,
   extendedAssignments,
@@ -145,6 +145,8 @@ export interface PulseOptions {
   historyAdapter?: InsightHistoryAdapter;
   /** Persists user-authored insight collections; without one they live for the process. */
   collectionsAdapter?: InsightCollectionsAdapter;
+  /** Persists preregistered hypotheses, their status history and experiment links. */
+  hypothesisAdapter?: HypothesisAdapter;
   /** Persists the causal hypothesis library; without one it lives for the process. */
   libraryAdapter?: CausalLibraryAdapter;
   /** Persists recommendation snapshots, responses and outcome evidence. */
@@ -245,7 +247,7 @@ export class Pulse {
     this.registry = options.registry ?? createDefaultRegistry();
   this.negativeControlMetricIds = [...(options.negativeControlMetricIds ?? [])];
     this.feedback = new FeedbackStore(this.now, options.feedbackAdapter ?? undefined);
-    this.hypotheses = new HypothesisTracker(this.now);
+    this.hypotheses = new HypothesisTracker(this.now, options.hypothesisAdapter ?? null);
     this.replication = new ReplicationLedger(this.now);
     this.contradictions = new ContradictionLedger(this.now);
     this.value = new RecommendationValueTracker(this.now, options.recommendationAdapter ?? null);
@@ -267,6 +269,7 @@ export class Pulse {
     // Consent first: everything downstream (sync sweeps, the dashboard, AI
     // eligibility) asks which sources are connected.
     await this.consent.load();
+    await this.hypotheses.load();
     await this.insightHistory.load();
   await this.calibration.load();
   await this.predictions.load();
@@ -775,6 +778,7 @@ export class Pulse {
       await this.insightHistory.persist();
       await this.calibration.persist();
       await this.insightCollections.persist();
+      await this.hypotheses.flush();
       // Which sources are connected decides whether anything is collected at
       // all, so it flushes with the rest rather than only on its own queue.
       await this.consent.persist();
