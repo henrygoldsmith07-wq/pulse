@@ -565,13 +565,21 @@ export class RecommendationValueTracker {
 
     const allResponses = relevant.flatMap((v) => v.responseHistory);
     const allAdherence = relevant.flatMap((v) => v.adherenceHistory);
-    const experimentBacked = relevant.filter(
-      (v) => v.provenance.experimentId !== null || v.experimentEvidence !== null,
-    );
-    const experimentBackedIds = new Set(experimentBacked.map((v) => v.recommendationId));
-    const observationalOutcomes = relevant
-      .filter((v) => !experimentBackedIds.has(v.recommendationId))
-      .flatMap((v) => v.outcomeHistory);
+    // Every ordinary post-recommendation metric comparison is observational,
+    // regardless of how the recommendation originated. Controlled evidence has
+    // its own typed ExperimentEvidenceSnapshot below.
+    const observationalOutcomes = relevant.flatMap((v) => v.outcomeHistory);
+    const newExperimentEvidence = relevant.flatMap((v) => {
+      const evidence = v.experimentEvidence;
+      if (!evidence) return [];
+      // If the recommendation itself was issued from this exact experiment,
+      // that result is already baked into its initial evidence confidence.
+      // Treating it as later learning would count the same experiment twice.
+      const wasOriginalBasis =
+        v.recommendation?.sourceKind === "experiment" &&
+        v.recommendation.sourceId === evidence.experimentId;
+      return wasOriginalBasis ? [] : [evidence];
+    });
 
     const channelsUsed: LearningPolicy["channelsUsed"] = [];
     let contradictory = false;
@@ -592,9 +600,7 @@ export class RecommendationValueTracker {
       feasibilityMultiplier = clamp(0.7 + followedRate * 0.6, 0.6, 1.2);
     }
 
-    // Channel 3: observational measured outcomes -> hypothesis evidence weight.
-    // Experiment-backed measurements are excluded so one observation cannot
-    // strengthen two different evidence classes at once.
+    // Channel 3: post-recommendation measurements are observational evidence.
     let hypothesisEvidenceMultiplier = 1;
     if (observationalOutcomes.length >= 5) {
       channelsUsed.push("observational-outcome");
@@ -605,16 +611,21 @@ export class RecommendationValueTracker {
       hypothesisEvidenceMultiplier = clamp(1 + 0.4 * delta, 0.7, 1.25);
     }
 
-    // Channel 4: experiment-backed -> action confidence.
+    // Channel 4: only actual controlled ExperimentResult snapshots may adjust
+    // action confidence. A neutral prior makes one experiment move ranking
+    // modestly; repeated independent results are needed for a large change.
     let actionConfidenceMultiplier = 1;
-    if (experimentBacked.length > 0) {
+    if (newExperimentEvidence.length > 0) {
       channelsUsed.push("experiment");
-      const experimentOutcomes = experimentBacked.flatMap((v) => v.outcomeHistory);
-      const expMet = experimentOutcomes.filter((o) => o.meetsThreshold === true).length;
-      const expTotal = experimentOutcomes.filter((o) => o.meetsThreshold !== null).length;
-      if (expTotal >= 3) {
-        const rate = expMet / expTotal;
-        actionConfidenceMultiplier = clamp(0.8 + rate * 0.4, 0.75, 1.15);
+      const supported = newExperimentEvidence.filter((e) => e.verdict === "supported");
+      const refuted = newExperimentEvidence.filter((e) => e.verdict === "refuted");
+      if (supported.length > 0 && refuted.length > 0) contradictory = true;
+      const supportWeight = supported.reduce((sum, e) => sum + e.confidenceScore, 0);
+      const refuteWeight = refuted.reduce((sum, e) => sum + e.confidenceScore, 0);
+      const decisiveCount = supported.length + refuted.length;
+      if (decisiveCount > 0) {
+        const signal = (supportWeight - refuteWeight) / (decisiveCount + 2);
+        actionConfidenceMultiplier = clamp(1 + 0.3 * signal, 0.8, 1.15);
       }
     }
 
