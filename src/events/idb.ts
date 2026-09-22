@@ -423,11 +423,6 @@ export function createIdbRecordAdapter(driver: KvDriver, options: RecordAdapterO
     return options.cipher ? options.cipher.encode(seal(value, hash)) : seal(value, hash);
   }
 
-  async function writeSealed(store: string, key: string, value: unknown): Promise<void> {
-    const payload = await encodedSealed(value);
-    await driver.txn([store], "readwrite", (txn) => txn.put(store, key, payload));
-  }
-
   async function readSealed<T>(raw: unknown): Promise<T | null> {
     let payload = raw;
     if (options.cipher && typeof payload === "string") {
