@@ -109,6 +109,8 @@ export interface SubsystemReport {
   subsystem: string;
   predictions: {
     resolved: number;
+    /** Resolved predictions for which a defensible normalization scale exists. */
+    normalizedN: number;
     metricCount: number;
     /** Raw-unit MAE, only meaningful when the subsystem has one target metric. */
     mae: number | null;
@@ -314,6 +316,7 @@ export function selfAssess(pulse: Pulse, now: () => number = Date.now): SelfAsse
       subsystem: name,
       predictions: {
         resolved: pResolved,
+        normalizedN: entry.predictions.normalizableResolved,
         metricCount,
         mae: rawMae === null ? null : Math.round(rawMae * 1000) / 1000,
         normalizedMae: normalizedMae === null ? null : Math.round(normalizedMae * 1000) / 1000,
@@ -353,8 +356,8 @@ export function selfAssess(pulse: Pulse, now: () => number = Date.now): SelfAsse
   const reversedGlobal = findings.filter((f) => f.replicationStatus === "contradicted").length;
 
   const normalizedPredictionErrors = subsystems.flatMap((report) => {
-    if (report.predictions.normalizedMae === null || report.predictions.resolved === 0) return [];
-    return Array.from({ length: report.predictions.resolved }, () => report.predictions.normalizedMae!);
+    if (report.predictions.normalizedMae === null || report.predictions.normalizedN === 0) return [];
+    return Array.from({ length: report.predictions.normalizedN }, () => report.predictions.normalizedMae!);
   });
   const globalNormalizedMae =
     normalizedPredictionErrors.length > 0
