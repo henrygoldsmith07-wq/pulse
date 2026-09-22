@@ -36,16 +36,11 @@ import type { PredictionLedgerSnapshot } from "../predictions/tracker.js";
 import type { CalibrationSnapshot } from "../history/calibration.js";
 import type { ForqLedgerSnapshot } from "../forq/ledger.js";
 import type { InsightCollectionsSnapshot } from "../history/insight-collections.js";
-import type { ExperimentResult } from "../experiments/analysis.js";
-import type { ExperimentDesign } from "../experiments/design.js";
-import type { ExperimentStoreAdapter } from "../pulse.js";
+import type { ExperimentStoreAdapter, ExperimentStoreSnapshot } from "../pulse.js";
 import type { ConsentSnapshot } from "../privacy/consent.js";
 
-/** What the experiments store persists — designs and verdicts together. */
-export interface ExperimentPersistenceSnapshot {
-  designs: ExperimentDesign[];
-  results: ExperimentResult[];
-}
+/** Public alias used by vault tests and backup tooling. */
+export type ExperimentPersistenceSnapshot = ExperimentStoreSnapshot;
 import { applySavedAi } from "../ai/settings.js";
 import type { Connector } from "../connectors/types.js";
 import {
