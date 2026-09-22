@@ -1441,6 +1441,7 @@ export class Pulse {
         .map((design) => design.id),
     );
     this.hypotheses.pruneByIds(invalidatedHypotheses);
+    await this.hypotheses.flush();
     for (const designId of invalidatedDesignIds) {
       this.designs.delete(designId);
       this.experimentResults.delete(designId);
@@ -1476,6 +1477,10 @@ export class Pulse {
     this.lastDiscoveryReport = null;
     this.lastRejected = [];
     this.syncReports.delete(source);
+
+    // Revocation is part of the privacy transaction: do not report success
+    // until the permission snapshot itself is durable too.
+    await this.consent.persist();
     return report;
   }
 }
