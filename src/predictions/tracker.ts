@@ -110,6 +110,38 @@ export const MIN_RESOLVED_FOR_SCORES = 5;
 
 const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+function requireLocalDate(value: unknown, name: string): string {
+  if (typeof value !== "string" || !LOCAL_DATE_RE.test(value)) {
+    throw new Error(`Prediction ledger: ${name} must be YYYY-MM-DD (received "${String(value)}")`);
+  }
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year!, month! - 1, day!));
+  if (parsed.toISOString().slice(0, 10) !== value) {
+    throw new Error(`Prediction ledger: ${name} must be a real calendar date (received "${value}")`);
+  }
+  return value;
+}
+
+function requireInstant(value: unknown, name: string): string {
+  const text = requireNonEmpty(value, name);
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(text) || !Number.isFinite(Date.parse(text))) {
+    throw new Error(`Prediction ledger: ${name} must be a parseable ISO-8601 instant`);
+  }
+  return text;
+}
+
+function cloneOutcome(outcome: ResolvedOutcome | null): ResolvedOutcome | null {
+  if (!outcome) return null;
+  return {
+    ...outcome,
+    ...(outcome.interval ? { interval: { ...outcome.interval } } : {}),
+  };
+}
+
+function cloneRecord(record: PredictionRecord): PredictionRecord {
+  return { ...record, outcome: cloneOutcome(record.outcome) };
+}
+
 function requireFinite(value: number, name: string): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     throw new Error(`Prediction ledger: ${name} must be a finite number (received ${String(value)})`);
@@ -141,10 +173,10 @@ export function createMemoryPredictionLedgerAdapter(): PredictionLedgerAdapter {
   let snapshot: PredictionLedgerSnapshot | null = null;
   return {
     async load() {
-      return snapshot ? { version: 1, records: snapshot.records.map((record) => ({ ...record })) } : null;
+      return snapshot ? { version: 1, records: snapshot.records.map(cloneRecord) } : null;
     },
     async save(next) {
-      snapshot = { version: 1, records: next.records.map((record) => ({ ...record })) };
+      snapshot = { version: 1, records: next.records.map(cloneRecord) };
     },
   };
 }
@@ -163,7 +195,7 @@ export class PredictionOutcomeLedger {
     if (this.loaded || !this.adapter) return;
     const stored = await this.adapter.load();
     if (stored && stored.version === 1 && Array.isArray(stored.records)) {
-      this.records = stored.records;
+      this.records = stored.records.map(cloneRecord);
     }
     this.loaded = true;
   }
@@ -174,7 +206,7 @@ export class PredictionOutcomeLedger {
 
   /** Snapshot with defensive copies, so callers cannot mutate live state. */
   private snapshotWith(records: PredictionRecord[]): PredictionLedgerSnapshot {
-    return { version: 1, records: records.map((record) => ({ ...record })) };
+    return { version: 1, records: records.map(cloneRecord) };
   }
 
   /**
@@ -186,13 +218,11 @@ export class PredictionOutcomeLedger {
     await this.ensureLoaded();
     const targetMetricId = requireNonEmpty(input.targetMetricId, "targetMetricId");
     const predictedValue = requireFinite(input.predictedValue, "predictedValue");
-    if (typeof input.targetDate !== "string" || !LOCAL_DATE_RE.test(input.targetDate)) {
-      throw new Error(`Prediction ledger: targetDate must be YYYY-MM-DD (received "${String(input.targetDate)}")`);
-    }
+    const targetDate = requireLocalDate(input.targetDate, "targetDate");
     if (!Number.isInteger(input.horizonDays) || input.horizonDays < 1) {
       throw new Error(`Prediction ledger: horizonDays must be a positive integer (received ${String(input.horizonDays)})`);
     }
-    const issuedAt = input.issuedAt === undefined ? new Date().toISOString() : requireNonEmpty(input.issuedAt, "issuedAt");
+    const issuedAt = input.issuedAt === undefined ? new Date().toISOString() : requireInstant(input.issuedAt, "issuedAt");
     const modelTag = input.modelTag === undefined ? "unknown" : requireNonEmpty(input.modelTag, "modelTag");
 
     // Sequence-numbered content hash: deterministic, and distinct even when
@@ -203,7 +233,7 @@ export class PredictionOutcomeLedger {
       id,
       targetMetricId,
       predictedValue,
-      targetDate: input.targetDate,
+      targetDate,
       horizonDays: input.horizonDays,
       issuedAt,
       modelTag,
@@ -212,7 +242,7 @@ export class PredictionOutcomeLedger {
 
     if (this.adapter) await this.adapter.save(this.snapshotWith([...this.records, candidate]));
     this.records.push(candidate);
-    return { ...candidate };
+    return cloneRecord(candidate);
   }
 
   /**
@@ -229,26 +259,31 @@ export class PredictionOutcomeLedger {
     await this.ensureLoaded();
     const observedValue = requireFinite(outcome.observedValue, "observedValue");
     const resolvedAt =
-      outcome.resolvedAt === undefined ? new Date().toISOString() : requireNonEmpty(outcome.resolvedAt, "resolvedAt");
+      outcome.resolvedAt === undefined ? new Date().toISOString() : requireInstant(outcome.resolvedAt, "resolvedAt");
 
     const index = this.records.findIndex((record) => record.id === id);
     if (index < 0) {
       throw new Error(`Prediction ledger: unknown prediction id "${id}" (ledger holds ${this.records.length} record(s))`);
     }
     const existing = this.records[index]!;
+    let interval: { low: number; high: number } | null = null;
+    if (outcome.interval != null) {
+      const low = requireFinite(outcome.interval.low, "interval.low");
+      const high = requireFinite(outcome.interval.high, "interval.high");
+      if (low > high) {
+        throw new Error(`Prediction ledger: interval.low (${low}) must be <= interval.high (${high})`);
+      }
+      interval = { low, high };
+    }
+    if (Date.parse(resolvedAt) < Date.parse(existing.issuedAt)) {
+      throw new Error(
+        `Prediction ledger: resolvedAt ${resolvedAt} cannot be before issuedAt ${existing.issuedAt}`,
+      );
+    }
     const nextOutcome: ResolvedOutcome =
-      outcome.interval == null
-        ? { observedValue, resolvedAt }
-        : {
-            observedValue,
-            resolvedAt,
-            interval: {
-              low: requireFinite(outcome.interval.low, "interval.low"),
-              high: requireFinite(outcome.interval.high, "interval.high"),
-            },
-          };
+      interval === null ? { observedValue, resolvedAt } : { observedValue, resolvedAt, interval };
     if (existing.outcome) {
-      if (sameOutcome(existing.outcome, nextOutcome)) return { ...existing };
+      if (sameOutcome(existing.outcome, nextOutcome)) return cloneRecord(existing);
       throw new Error(
         `Prediction ledger: prediction "${id}" was already resolved at ${existing.outcome.resolvedAt} with observed ${existing.outcome.observedValue}; refusing the conflicting outcome`,
       );
@@ -259,7 +294,7 @@ export class PredictionOutcomeLedger {
     nextRecords[index] = updated;
     if (this.adapter) await this.adapter.save(this.snapshotWith(nextRecords));
     this.records = nextRecords;
-    return { ...updated };
+    return cloneRecord(updated);
   }
 
   /**
@@ -272,7 +307,7 @@ export class PredictionOutcomeLedger {
         (!filter.targetMetricId || record.targetMetricId === filter.targetMetricId) &&
         (!filter.resolvedOnly || record.outcome !== null),
     );
-    return matching.map((record) => ({ ...record }));
+    return matching.map(cloneRecord);
   }
 
   size(): number {
@@ -286,10 +321,10 @@ export class PredictionOutcomeLedger {
    * UI can ask "how has the model done lately?" without re-fitting anything.
    */
   scores(opts: { since?: string } = {}): LedgerScoreReport {
-    const sinceMs = opts.since === undefined ? null : Date.parse(opts.since);
+    const sinceMs = opts.since === undefined ? null : Date.parse(requireInstant(opts.since, "since"));
     const resolved = this.records.filter((record) => {
       if (!record.outcome) return false;
-      if (sinceMs === null || Number.isNaN(sinceMs)) return true;
+      if (sinceMs === null) return true;
       const at = Date.parse(record.outcome.resolvedAt);
       return !Number.isNaN(at) && at >= sinceMs;
     });
