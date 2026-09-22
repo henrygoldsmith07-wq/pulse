@@ -346,6 +346,73 @@ describe("event store", () => {
     expect(saves).toBe(2);
   });
 
+  it("rolls live state back when snapshot persistence rejects a put", async () => {
+    let persisted: { events: PulseEvent[]; cursors: import("../src/events/store.js").SyncCursor[] } | null = null;
+    let failWrites = false;
+    const adapter: PersistenceAdapter = {
+      async load() {
+        return persisted
+          ? { events: persisted.events as unknown as import("../src/events/migrate.js").AnyStoredEvent[], cursors: persisted.cursors }
+          : null;
+      },
+      async save(snapshot) {
+        if (failWrites) throw new Error("disk full");
+        persisted = { events: [...snapshot.events], cursors: [...snapshot.cursors] };
+      },
+    };
+    const store = new MemoryEventStore(adapter);
+    await store.load();
+    const original = build({ sourceEventId: "kept" });
+    await store.put([original]);
+
+    failWrites = true;
+    const second = build({ sourceEventId: "not-durable", occurredAt: "2025-06-16T10:00:00Z" });
+    await expect(store.put([second])).rejects.toThrow(/disk full/);
+    expect(store.size).toBe(1);
+    expect(store.getById(original.id)).toBeDefined();
+    expect(store.getById(second.id)).toBeUndefined();
+
+    const edited = build({ sourceEventId: "kept", metrics: { accuracy: 0.95, marks_awarded: 9.5 } });
+    await expect(store.put([edited])).rejects.toThrow(/disk full/);
+    expect(store.getById(original.id)?.metrics.accuracy).toBe(0.8);
+  });
+
+  it("rolls deletes, cursors and clear back when snapshot persistence fails", async () => {
+    let failWrites = false;
+    const adapter: PersistenceAdapter = {
+      async load() {
+        return null;
+      },
+      async save() {
+        if (failWrites) throw new Error("storage unavailable");
+      },
+    };
+    const store = new MemoryEventStore(adapter);
+    const event = build({ sourceEventId: "privacy-keep" });
+    await store.put([event]);
+    const cursor = {
+      source: "revise" as const,
+      cursor: "c1",
+      lastSyncedAt: "2025-07-01T12:00:00Z",
+      lastEventAt: "2025-06-15T15:30:00Z",
+    };
+    await store.setCursor(cursor);
+
+    failWrites = true;
+    await expect(store.deleteBySource("revise")).rejects.toThrow(/storage unavailable/);
+    expect(store.getById(event.id)).toBeDefined();
+    expect(store.getCursor("revise")).toEqual(cursor);
+
+    await expect(
+      store.setCursor({ ...cursor, cursor: "c2", lastSyncedAt: "2025-07-02T12:00:00Z" }),
+    ).rejects.toThrow(/storage unavailable/);
+    expect(store.getCursor("revise")).toEqual(cursor);
+
+    await expect(store.clear()).rejects.toThrow(/storage unavailable/);
+    expect(store.size).toBe(1);
+    expect(store.getCursor("revise")).toEqual(cursor);
+  });
+
   it("filters by source, type, category, subject and time window", async () => {
     const store = new MemoryEventStore();
     await store.put([
