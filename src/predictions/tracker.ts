@@ -24,6 +24,9 @@
 import { hash128 } from "../events/hash.js";
 
 /** One issued prediction, carried verbatim until its outcome arrives. */
+export type PredictionInterval = { low: number; high: number };
+export type IntervalProvenance = "issued" | "legacy-resolve";
+
 export interface PredictionRecord {
   /** Stable, content-derived id (`pred-<16 hex>`), deterministic per issue order. */
   id: string;
@@ -37,6 +40,17 @@ export interface PredictionRecord {
   issuedAt: string;
   /** Which model produced it, so scores can be split by model generation. */
   modelTag: string;
+  /**
+   * Absolute prediction interval frozen when the forecast is issued.
+   * Null means the model made a point prediction only.
+   */
+  interval: PredictionInterval | null;
+  /**
+   * "issued" is eligible for empirical coverage scoring. "legacy-resolve"
+   * marks a pre-v2 interval that was historically attached after the outcome
+   * and therefore cannot honestly count toward calibration.
+   */
+  intervalProvenance: IntervalProvenance | null;
   /** The observed value, attached by {@link PredictionOutcomeLedger.resolve}; null while pending. */
   outcome: ResolvedOutcome | null;
 }
@@ -46,11 +60,10 @@ export interface ResolvedOutcome {
   /** ISO-8601 instant the outcome was attached. */
   resolvedAt: string;
   /**
-   * The interval the model quoted around this prediction, when it quoted one.
-   * Bounds are absolute values (not offsets from the prediction) so coverage
-   * can be checked without knowing the model again.
+   * @deprecated V1 snapshots stored the interval here at resolution time.
+   * It is read only during migration and stripped from live V2 records.
    */
-  interval?: { low: number; high: number } | null;
+  interval?: PredictionInterval | null;
 }
 
 export interface RecordPredictionInput {
@@ -62,16 +75,22 @@ export interface RecordPredictionInput {
   issuedAt?: string;
   /** Optional label of the issuing model; defaults to `"unknown"`. */
   modelTag?: string;
+  /** Interval quoted to the user at issue time. It is immutable once filed. */
+  interval?: PredictionInterval | null;
 }
 
 export interface ResolveOutcomeInput {
   observedValue: number;
   resolvedAt?: string;
-  interval?: { low: number; high: number } | null;
+  /**
+   * @deprecated Intervals must be frozen in record(). Supplying one at resolve
+   * time is rejected because the outcome is already known by then.
+   */
+  interval?: PredictionInterval | null;
 }
 
 export interface PredictionLedgerSnapshot {
-  version: 1;
+  version: 1 | 2;
   records: PredictionRecord[];
 }
 
@@ -96,8 +115,8 @@ export interface LedgerScoreReport {
   /** Mean (predicted − observed); positive = systematically high. Null below the minimum. */
   bias: number | null;
   /**
-   * Share of resolved entries whose observed value fell inside the interval
-   * quoted at resolve time; null when fewer than the minimum carry intervals,
+   * Share of resolved entries whose observed value fell inside an interval
+   * frozen at prediction issue time; null when fewer than the minimum carry eligible intervals,
    * so a single lucky hit can never be shown as "100% coverage".
    */
   withinIntervalShare: number | null;
@@ -132,16 +151,37 @@ function requireInstant(value: unknown, name: string): string {
   return text;
 }
 
+function cloneInterval(interval: PredictionInterval | null | undefined): PredictionInterval | null {
+  return interval ? { ...interval } : null;
+}
+
 function cloneOutcome(outcome: ResolvedOutcome | null): ResolvedOutcome | null {
   if (!outcome) return null;
+  return { observedValue: outcome.observedValue, resolvedAt: outcome.resolvedAt };
+}
+
+function normalizeRecord(record: PredictionRecord): PredictionRecord {
+  const legacyOutcomeInterval = record.outcome?.interval ?? null;
+  const hasOwnInterval = Object.prototype.hasOwnProperty.call(record, "interval");
+  const interval = hasOwnInterval ? cloneInterval(record.interval) : cloneInterval(legacyOutcomeInterval);
+  const intervalProvenance: IntervalProvenance | null =
+    record.intervalProvenance ??
+    (hasOwnInterval && interval ? "issued" : legacyOutcomeInterval ? "legacy-resolve" : null);
   return {
-    ...outcome,
-    ...(outcome.interval ? { interval: { ...outcome.interval } } : {}),
+    ...record,
+    interval,
+    intervalProvenance,
+    outcome: cloneOutcome(record.outcome),
   };
 }
 
 function cloneRecord(record: PredictionRecord): PredictionRecord {
-  return { ...record, outcome: cloneOutcome(record.outcome) };
+  const normalized = normalizeRecord(record);
+  return {
+    ...normalized,
+    interval: cloneInterval(normalized.interval),
+    outcome: cloneOutcome(normalized.outcome),
+  };
 }
 
 function requireFinite(value: number, name: string): number {
@@ -158,16 +198,21 @@ function requireNonEmpty(value: unknown, name: string): string {
   return value;
 }
 
-/** Structural equality — a re-resolve carries a *new* interval object, so identity would lie. */
 function sameOutcome(a: ResolvedOutcome, b: ResolvedOutcome): boolean {
-  const aInterval = a.interval ?? null;
-  const bInterval = b.interval ?? null;
-  if ((aInterval === null) !== (bInterval === null)) return false;
-  return (
-    a.observedValue === b.observedValue &&
-    a.resolvedAt === b.resolvedAt &&
-    (aInterval === null || (aInterval.low === bInterval!.low && aInterval.high === bInterval!.high))
-  );
+  return a.observedValue === b.observedValue && a.resolvedAt === b.resolvedAt;
+}
+
+function requireInterval(
+  interval: PredictionInterval | null | undefined,
+  name = "interval",
+): PredictionInterval | null {
+  if (interval == null) return null;
+  const low = requireFinite(interval.low, `${name}.low`);
+  const high = requireFinite(interval.high, `${name}.high`);
+  if (low > high) {
+    throw new Error(`Prediction ledger: ${name}.low (${low}) must be <= ${name}.high (${high})`);
+  }
+  return { low, high };
 }
 
 /** In-memory adapter, used by tests — mirrors `createMemoryInsightHistoryAdapter`. */
@@ -175,10 +220,10 @@ export function createMemoryPredictionLedgerAdapter(): PredictionLedgerAdapter {
   let snapshot: PredictionLedgerSnapshot | null = null;
   return {
     async load() {
-      return snapshot ? { version: 1, records: snapshot.records.map(cloneRecord) } : null;
+      return snapshot ? { version: snapshot.version, records: snapshot.records.map(cloneRecord) } : null;
     },
     async save(next) {
-      snapshot = { version: 1, records: next.records.map(cloneRecord) };
+      snapshot = { version: 2, records: next.records.map(cloneRecord) };
     },
   };
 }
@@ -196,8 +241,8 @@ export class PredictionOutcomeLedger {
   async load(): Promise<void> {
     if (this.loaded || !this.adapter) return;
     const stored = await this.adapter.load();
-    if (stored && stored.version === 1 && Array.isArray(stored.records)) {
-      this.records = stored.records.map(cloneRecord);
+    if (stored && (stored.version === 1 || stored.version === 2) && Array.isArray(stored.records)) {
+      this.records = stored.records.map(normalizeRecord);
     }
     this.loaded = true;
   }
@@ -208,7 +253,7 @@ export class PredictionOutcomeLedger {
 
   /** Snapshot with defensive copies, so callers cannot mutate live state. */
   private snapshotWith(records: PredictionRecord[]): PredictionLedgerSnapshot {
-    return { version: 1, records: records.map(cloneRecord) };
+    return { version: 2, records: records.map(cloneRecord) };
   }
 
   /**
@@ -226,11 +271,14 @@ export class PredictionOutcomeLedger {
     }
     const issuedAt = input.issuedAt === undefined ? new Date().toISOString() : requireInstant(input.issuedAt, "issuedAt");
     const modelTag = input.modelTag === undefined ? "unknown" : requireNonEmpty(input.modelTag, "modelTag");
+    const interval = requireInterval(input.interval);
 
     // Sequence-numbered content hash: deterministic, and distinct even when
-    // two identical forecasts are issued back-to-back.
+    // two identical forecasts are issued back-to-back. The interval is part of
+    // the issued forecast, so changing it necessarily changes the id.
     const seq = this.records.length + 1;
-    const id = `pred-${hash128(`${seq}:${targetMetricId}:${input.targetDate}:${predictedValue}:${issuedAt}:${modelTag}`).slice(0, 16)}`;
+    const intervalKey = interval ? `${interval.low}:${interval.high}` : "point";
+    const id = `pred-${hash128(`${seq}:${targetMetricId}:${targetDate}:${predictedValue}:${issuedAt}:${modelTag}:${intervalKey}`).slice(0, 16)}`;
     const candidate: PredictionRecord = {
       id,
       targetMetricId,
@@ -239,6 +287,8 @@ export class PredictionOutcomeLedger {
       horizonDays: input.horizonDays,
       issuedAt,
       modelTag,
+      interval,
+      intervalProvenance: interval ? "issued" : null,
       outcome: null,
     };
 
@@ -268,22 +318,17 @@ export class PredictionOutcomeLedger {
       throw new Error(`Prediction ledger: unknown prediction id "${id}" (ledger holds ${this.records.length} record(s))`);
     }
     const existing = this.records[index]!;
-    let interval: { low: number; high: number } | null = null;
     if (outcome.interval != null) {
-      const low = requireFinite(outcome.interval.low, "interval.low");
-      const high = requireFinite(outcome.interval.high, "interval.high");
-      if (low > high) {
-        throw new Error(`Prediction ledger: interval.low (${low}) must be <= interval.high (${high})`);
-      }
-      interval = { low, high };
+      throw new Error(
+        "Prediction ledger: prediction intervals must be recorded at issue time, before the outcome is known",
+      );
     }
     if (Date.parse(resolvedAt) < Date.parse(existing.issuedAt)) {
       throw new Error(
         `Prediction ledger: resolvedAt ${resolvedAt} cannot be before issuedAt ${existing.issuedAt}`,
       );
     }
-    const nextOutcome: ResolvedOutcome =
-      interval === null ? { observedValue, resolvedAt } : { observedValue, resolvedAt, interval };
+    const nextOutcome: ResolvedOutcome = { observedValue, resolvedAt };
     if (existing.outcome) {
       if (sameOutcome(existing.outcome, nextOutcome)) return cloneRecord(existing);
       throw new Error(
@@ -355,11 +400,15 @@ export class PredictionOutcomeLedger {
       bias = signedError / n;
     }
 
-    const withInterval = resolved.filter((record) => record.outcome!.interval !== undefined && record.outcome!.interval !== null);
+    const withInterval = resolved.filter(
+      (record) => record.intervalProvenance === "issued" && record.interval !== null,
+    );
     let withinIntervalShare: number | null = null;
     if (withInterval.length >= MIN_RESOLVED_FOR_SCORES) {
       const covered = withInterval.filter(
-        (record) => record.outcome!.observedValue >= record.outcome!.interval!.low && record.outcome!.observedValue <= record.outcome!.interval!.high,
+        (record) =>
+          record.outcome!.observedValue >= record.interval!.low &&
+          record.outcome!.observedValue <= record.interval!.high,
       ).length;
       withinIntervalShare = covered / withInterval.length;
     }
