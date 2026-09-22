@@ -358,7 +358,7 @@ describe("recommendation outcome learning", () => {
     expect(value.adherenceHistory).toHaveLength(0);
   });
 
-  it("preserves experiment provenance and applies controlled follow-up through the experiment channel only", () => {
+  it("preserves experiment provenance without counting the source experiment twice", () => {
     const [base] = rankRecommendations([], [supportedExperiment], {
       registry,
       now: clock,
@@ -368,23 +368,33 @@ describe("recommendation outcome learning", () => {
 
     const tracker = new RecommendationValueTracker(clock, undefined, registry);
     tracker.recommended(base!.id, base!);
-
     expect(tracker.valueOf(base!.id)?.provenance.experimentId).toBe("e1");
 
-    for (let index = 0; index < 3; index += 1) {
-      tracker.recordMeasuredOutcome(base!.id, {
-        observedValue: 0.85 + index * 0.01,
-        baselineValue: 0.75,
-      });
-    }
+    // Attaching the exact experiment that already created this recommendation
+    // is provenance, not new evidence. It must not inflate confidence again.
+    tracker.recordExperimentEvidence(base!.id, supportedExperiment);
+    const learning = tracker.learningFor(base!.id, ["study.accuracy"]);
+    expect(learning).toBeNull();
+  });
 
-    const learning = tracker.learningFor(base!.id, ["study.accuracy"])!;
+  it("applies later controlled experiment evidence to action confidence, not observational hypothesis weight", () => {
+    const [base] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+    });
+    const tracker = new RecommendationValueTracker(clock, undefined, registry);
+    tracker.recommended(base!.id, base!);
+
+    tracker.recordExperimentEvidence(base!.id, supportedExperiment);
+    const learning = tracker.learningFor(base!.id, base!.metricIds)!;
+
     expect(learning.channelsUsed).toContain("experiment");
     expect(learning.channelsUsed).not.toContain("observational-outcome");
     expect(learning.actionConfidenceMultiplier).toBeGreaterThan(1);
     expect(learning.hypothesisEvidenceMultiplier).toBe(1);
 
-    const [adapted] = rankRecommendations([], [supportedExperiment], {
+    const [adapted] = rankRecommendations([finding()], [], {
       registry,
       now: clock,
       today: "2025-07-01",
