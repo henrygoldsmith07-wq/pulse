@@ -562,12 +562,18 @@ export class RecommendationValueTracker {
 
     const allResponses = relevant.flatMap((v) => v.responseHistory);
     const allAdherence = relevant.flatMap((v) => v.adherenceHistory);
-    const allMeasuredOutcomes = relevant.flatMap((v) => v.outcomeHistory);
+    const experimentBacked = relevant.filter(
+      (v) => v.provenance.experimentId !== null || v.experimentEvidence !== null,
+    );
+    const experimentBackedIds = new Set(experimentBacked.map((v) => v.recommendationId));
+    const observationalOutcomes = relevant
+      .filter((v) => !experimentBackedIds.has(v.recommendationId))
+      .flatMap((v) => v.outcomeHistory);
 
     const channelsUsed: LearningPolicy["channelsUsed"] = [];
     let contradictory = false;
 
-    // Channel 1: feedback â†’ relevance
+    // Channel 1: feedback -> relevance
     let relevanceMultiplier = 1;
     if (allResponses.length > 0) {
       channelsUsed.push("feedback");
@@ -575,7 +581,7 @@ export class RecommendationValueTracker {
       relevanceMultiplier = clamp(1 + responseSum / (allResponses.length + 4), 0.55, 1.35);
     }
 
-    // Channel 2: adherence â†’ feasibility
+    // Channel 2: adherence -> feasibility
     let feasibilityMultiplier = 1;
     if (allAdherence.length >= 3) {
       channelsUsed.push("adherence");
@@ -583,31 +589,33 @@ export class RecommendationValueTracker {
       feasibilityMultiplier = clamp(0.7 + followedRate * 0.6, 0.6, 1.2);
     }
 
-    // Channel 3: observational measured outcomes â†’ hypothesis evidence weight
+    // Channel 3: observational measured outcomes -> hypothesis evidence weight.
+    // Experiment-backed measurements are excluded so one observation cannot
+    // strengthen two different evidence classes at once.
     let hypothesisEvidenceMultiplier = 1;
-    if (allMeasuredOutcomes.length >= 5) {
+    if (observationalOutcomes.length >= 5) {
       channelsUsed.push("observational-outcome");
-      const metThreshold = allMeasuredOutcomes.filter((o) => o.meetsThreshold === true).length;
-      const didNotMeet = allMeasuredOutcomes.filter((o) => o.meetsThreshold === false).length;
+      const metThreshold = observationalOutcomes.filter((o) => o.meetsThreshold === true).length;
+      const didNotMeet = observationalOutcomes.filter((o) => o.meetsThreshold === false).length;
       contradictory = metThreshold > 0 && didNotMeet > 0;
-      const delta = (metThreshold - didNotMeet) / (allMeasuredOutcomes.length + 4);
+      const delta = (metThreshold - didNotMeet) / (observationalOutcomes.length + 4);
       hypothesisEvidenceMultiplier = clamp(1 + 0.4 * delta, 0.7, 1.25);
     }
 
-    // Channel 4: experiment-backed â†’ action confidence
+    // Channel 4: experiment-backed -> action confidence.
     let actionConfidenceMultiplier = 1;
-    const experimentBacked = relevant.filter((v) => v.provenance.experimentId !== null);
     if (experimentBacked.length > 0) {
       channelsUsed.push("experiment");
-      const expMet = experimentBacked.flatMap((v) => v.outcomeHistory).filter((o) => o.meetsThreshold === true).length;
-      const expTotal = experimentBacked.flatMap((v) => v.outcomeHistory).filter((o) => o.meetsThreshold !== null).length;
+      const experimentOutcomes = experimentBacked.flatMap((v) => v.outcomeHistory);
+      const expMet = experimentOutcomes.filter((o) => o.meetsThreshold === true).length;
+      const expTotal = experimentOutcomes.filter((o) => o.meetsThreshold !== null).length;
       if (expTotal >= 3) {
         const rate = expMet / expTotal;
         actionConfidenceMultiplier = clamp(0.8 + rate * 0.4, 0.75, 1.15);
       }
     }
 
-    if (Object.keys(channelsUsed).length === 0) return null;
+    if (channelsUsed.length === 0) return null;
 
     return { relevanceMultiplier, feasibilityMultiplier, hypothesisEvidenceMultiplier, actionConfidenceMultiplier, contradictory, channelsUsed };
   }
@@ -678,7 +686,9 @@ export class RecommendationValueTracker {
             ? [recommendation.sourceId]
             : []),
         metricIds: recommendation ? [...recommendation.metricIds] : [],
-        experimentId: options?.experimentId ?? null,
+        experimentId:
+          options?.experimentId ??
+          (recommendation?.sourceKind === "experiment" && recommendation.sourceId ? recommendation.sourceId : null),
         evidenceIds: recommendation?.evidence.map((_, i) => `ev-${i}`) ?? [],
         engineVersion: options?.engineVersion ?? "unknown",
       };
