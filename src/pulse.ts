@@ -236,6 +236,7 @@ export class Pulse {
   private lastRejected: RejectedClaim[] = [];
   private historyPersistQueue: Promise<void> = Promise.resolve();
   private libraryPersistQueue: Promise<void> = Promise.resolve();
+  private experimentPersistQueue: Promise<void> = Promise.resolve();
   private recommendationPersistQueue: Promise<void> = Promise.resolve();
   private recommendationPersistedRevision = 0;
 
@@ -522,16 +523,23 @@ export class Pulse {
    * persist and encryption is genuinely async, so without the queue two writes
    * could complete out of order and leave an older snapshot on disk.
    */
-  private async persistExperiments(): Promise<void> {
-    if (!this.experimentsStore) return;
-    try {
-      await this.experimentsStore.save({
-        designs: [...this.designs.values()],
-        results: [...this.experimentResults.values()],
+  private persistExperiments(): Promise<void> {
+    if (!this.experimentsStore) return Promise.resolve();
+    this.experimentPersistQueue = this.experimentPersistQueue
+      .then(() =>
+        this.experimentsStore!.save({
+          // Read the maps when this queued write executes. If more mutations
+          // arrived while an earlier encrypted save was in flight, the older
+          // write therefore also sees at least the latest state rather than
+          // capturing stale object references.
+          designs: [...this.designs.values()],
+          results: [...this.experimentResults.values()],
+        }),
+      )
+      .catch((error: unknown) => {
+        console.error("Pulse: failed to persist experiment layer", error);
       });
-    } catch (error) {
-      console.error("Pulse: failed to persist experiment layer", error);
-    }
+    return this.experimentPersistQueue;
   }
 
   private persistInsightHistory(): void {
@@ -779,6 +787,17 @@ export class Pulse {
       await this.calibration.persist();
       await this.insightCollections.persist();
       await this.hypotheses.flush();
+
+      // Drain queued whole-snapshot writers before forcing one final snapshot.
+      // This prevents an older encryption/write from landing after the state
+      // the caller believed flush() had made durable.
+      await this.libraryPersistQueue;
+      await this.causalLibrary.persist();
+      await this.recommendationPersistQueue;
+      await this.value.persist();
+      await this.feedback.persist();
+      await this.persistExperiments();
+
       // Which sources are connected decides whether anything is collected at
       // all, so it flushes with the rest rather than only on its own queue.
       await this.consent.persist();
