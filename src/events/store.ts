@@ -7,8 +7,8 @@
  * requirement, not a convenience), and sync cursors.
  */
 
-import type { PulseEvent, SourceId } from "./schema.js";
-import { migrateEvent, needsMigration, type AnyStoredEvent } from "./migrate.js";
+import { assertValidEvent, type PulseEvent, type SourceId } from "./schema.js";
+import { migrateEvent, type AnyStoredEvent } from "./migrate.js";
 import { toInstant } from "./time.js";
 import type { RecordStoreAdapter } from "./idb.js";
 
@@ -88,11 +88,74 @@ export class MemoryEventStore {
       snapshot = await (this.adapter as PersistenceAdapter).load();
     }
     if (snapshot) {
-      for (const stored of snapshot.events) {
-        const event = needsMigration(stored) ? migrateEvent(stored) : (stored as unknown as PulseEvent);
-        this.byDedupeKey.set(event.dedupeKey, event);
+      // Stage the entire snapshot before touching live state. Persisted bytes
+      // are untrusted input: one corrupt row must never leave a half-loaded
+      // store that downstream analytics can mistake for complete history.
+      const stagedEvents = new Map<string, PulseEvent>();
+      const dedupeKeyById = new Map<string, string>();
+      for (let index = 0; index < snapshot.events.length; index += 1) {
+        const stored = snapshot.events[index];
+        let event: PulseEvent;
+        try {
+          if (typeof stored !== "object" || stored === null || Array.isArray(stored)) {
+            throw new Error("expected an event object");
+          }
+          // migrateEvent is deliberately called for every row, including
+          // current-schema rows: it is the boundary that rejects a future
+          // schema version instead of casting it into trusted state.
+          event = assertValidEvent(migrateEvent(stored));
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error(`Pulse event store: corrupt persisted event at index ${index}: ${detail}`);
+        }
+
+        const existing = stagedEvents.get(event.dedupeKey);
+        if (existing) {
+          const identical =
+            existing.id === event.id &&
+            existing.provenance.rawHash === event.provenance.rawHash;
+          if (!identical) {
+            throw new Error(
+              `Pulse event store: conflicting persisted events share dedupeKey "${event.dedupeKey}" (ids "${existing.id}" and "${event.id}")`,
+            );
+          }
+          continue;
+        }
+
+        const priorKey = dedupeKeyById.get(event.id);
+        if (priorKey && priorKey !== event.dedupeKey) {
+          throw new Error(
+            `Pulse event store: persisted event id "${event.id}" appears under multiple dedupe keys ("${priorKey}" and "${event.dedupeKey}")`,
+          );
+        }
+        stagedEvents.set(event.dedupeKey, event);
+        dedupeKeyById.set(event.id, event.dedupeKey);
       }
-      for (const cursor of snapshot.cursors) this.cursors.set(cursor.source, cursor);
+
+      const stagedCursors = new Map<SourceId, SyncCursor>();
+      for (let index = 0; index < snapshot.cursors.length; index += 1) {
+        const cursor = snapshot.cursors[index];
+        if (
+          !cursor ||
+          typeof cursor.source !== "string" ||
+          cursor.source.length === 0 ||
+          (cursor.cursor !== null && typeof cursor.cursor !== "string") ||
+          typeof cursor.lastSyncedAt !== "string" ||
+          !Number.isFinite(Date.parse(cursor.lastSyncedAt)) ||
+          (cursor.lastEventAt !== null &&
+            (typeof cursor.lastEventAt !== "string" || !Number.isFinite(Date.parse(cursor.lastEventAt))))
+        ) {
+          throw new Error(`Pulse event store: corrupt persisted cursor at index ${index}`);
+        }
+        const prior = stagedCursors.get(cursor.source);
+        if (prior && JSON.stringify(prior) !== JSON.stringify(cursor)) {
+          throw new Error(`Pulse event store: conflicting persisted cursors for source "${cursor.source}"`);
+        }
+        stagedCursors.set(cursor.source, { ...cursor });
+      }
+
+      this.byDedupeKey = stagedEvents;
+      this.cursors = stagedCursors;
     }
     if (corrupted.length > 0) {
       // Quarantine is loud, never silent: integrity failures are stated with
