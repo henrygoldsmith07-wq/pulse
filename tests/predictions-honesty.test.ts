@@ -436,6 +436,24 @@ describe("integration: trainAndValidate retains the honesty extras", () => {
     }
     expect(model.trainMeans!.length).toBe(model.featureNames.length);
     expect(model.trainStds!.length).toBe(model.featureNames.length);
+    expect(model.featureNames.some((name) => name.endsWith("_today"))).toBe(false);
+    expect(model.featureNames).toContain("exercise.volume_yesterday");
+    expect(model.limitations.join(" ")).toMatch(/lagged by at least one local day/i);
+  });
+
+  it("never exposes a same-day aggregate driver as a model feature", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 90, seed: "honesty-no-same-day-leak" });
+    const rows = buildFeatureTable(pulse.events(), {
+      registry,
+      targetMetricId: "study.accuracy",
+      driverMetricIds: ["exercise.volume"],
+    });
+
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows.slice(0, 10)) {
+      expect(row.featureNames).toContain("exercise.volume_yesterday");
+      expect(row.featureNames).not.toContain("exercise.volume_today");
+    }
   });
 
   it("explains a real forecast through retained statistics", async () => {
