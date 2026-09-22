@@ -272,13 +272,6 @@ export class Pulse {
   await this.predictions.load();
   await this.forqOutcomes.load();
   await this.study.load();
-  if (this.experimentsStore) {
-    const stored = await this.experimentsStore.load();
-    if (stored) {
-      for (const design of stored.designs) this.designs.set(design.id, design);
-      for (const result of stored.results) this.experimentResults.set(result.experimentId, result);
-    }
-  }
     await this.insightCollections.load();
     await this.causalLibrary.load();
     await this.value.load();
@@ -1370,27 +1363,56 @@ export class Pulse {
       hypotheses: this.hypotheses.list(),
     }, this.now);
     const invalidated = new Set(report.invalidatedFindings);
+    const invalidatedHypotheses = new Set(report.invalidatedHypotheses);
     this.cachedFindings = this.cachedFindings.filter((finding) => !invalidated.has(finding.id));
     const keepFindingIds = new Set(this.cachedFindings.map((finding) => finding.id));
     this.replication.prune(keepFindingIds);
     this.contradictions.prune(keepFindingIds);
-    // A finding built on deleted data is unverifiable; so is its history, and
-    // so is the library evidence it supplied. Drain the queues first so no
-    // in-flight write lands after the prune.
+
+    // Hypotheses and experiments are derived evidence too. Once their origin
+    // finding is deleted, retaining the protocol/result would preserve a
+    // claim whose provenance the user explicitly asked Pulse to forget.
+    const invalidatedDesignIds = new Set(
+      [...this.designs.values()]
+        .filter((design) => invalidatedHypotheses.has(design.hypothesisId))
+        .map((design) => design.id),
+    );
+    this.hypotheses.pruneByIds(invalidatedHypotheses);
+    for (const designId of invalidatedDesignIds) {
+      this.designs.delete(designId);
+      this.experimentResults.delete(designId);
+      this.designLocks.delete(designId);
+      this.designVersions.delete(designId);
+    }
+    this.deviations.pruneByDesignIds(invalidatedDesignIds);
+    await this.persistExperiments();
+
+    // A finding built on deleted data is unverifiable; so is its history,
+    // confidence calibration and library evidence. Drain queued writes first
+    // so no in-flight snapshot can resurrect the rows after the prune.
     await this.historyPersistQueue;
+    this.calibration.pruneByClaimIds(invalidated);
     this.insightCollections.prune(new Set(this.cachedFindings.map((finding) => ReplicationLedger.signature(finding))));
     this.insightHistory.pruneBySources([source]);
     await this.insightHistory.persist();
+    await this.calibration.persist();
     await this.libraryPersistQueue;
-    this.causalLibrary.pruneEvidence(new Set(report.invalidatedFindings), new Set(report.invalidatedHypotheses));
+    this.causalLibrary.pruneEvidence(invalidated, invalidatedHypotheses);
     await this.causalLibrary.persist();
     await this.insightCollections.persist();
+
     this.value.pruneBySource(source);
     this.persistRecommendationValue();
     await this.recommendationPersistQueue;
     const deletedMetricIds = this.registry.list().filter((definition) => sourcesOf(definition).includes(source)).map((definition) => definition.id);
     this.feedback.pruneByMetrics(deletedMetricIds, report.invalidatedFindings);
     await this.feedback.persist();
+
+    // The current discovery report/rejection trail was computed over the old
+    // event universe. Keeping it would let monitoring/export surfaces describe
+    // evidence the user has just removed.
+    this.lastDiscoveryReport = null;
+    this.lastRejected = [];
     this.syncReports.delete(source);
     return report;
   }
