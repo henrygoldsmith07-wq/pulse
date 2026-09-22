@@ -317,22 +317,49 @@ export class RecommendationValueTracker {
     return value;
   }
 
-  /** Records adherence separately from outcome â€” did they actually do it? */
+  /** Records one adherence observation separately from outcome. */
   recordAdherence(id: string, followed: boolean, detail?: string): RecommendationValue {
     const value = this.ensure(id);
     const at = new Date(this.now()).toISOString();
     value.adherenceHistory.push({ followed, at, detail: detail ?? null });
-    const followedCount = value.adherenceHistory.filter((a) => a.followed).length;
-    value.adherenceScore = value.adherenceHistory.length > 0 ? followedCount / value.adherenceHistory.length : null;
-    this.advanceInPlace(value, "followed", at);
+    const followedCount = value.adherenceHistory.filter((entry) => entry.followed).length;
+    value.adherenceScore =
+      value.adherenceHistory.length > 0 ? followedCount / value.adherenceHistory.length : null;
+    // Keep the legacy aggregate field aligned with the V2 adherence channel.
+    value.adherence = value.adherenceScore;
+    if (followed) this.advanceInPlace(value, "followed", at);
     this.changed();
     return value;
   }
 
   /**
-   * Records a MEASURED OUTCOME against the preregistered target.
-   * This is the only method that advances to "measured" stage.
-   * User feedback (`respond`) does NOT advance past "accepted".
+   * Stores an aggregate adherence score supplied by a trusted caller.
+   *
+   * This exists for integrations that know "5 of 7 days" but do not have the
+   * individual daily observations. It deliberately does not fabricate boolean
+   * adherence-history rows. The score still participates in persistence and
+   * the lifecycle, unlike the old Pulse-side private-map mutation.
+   */
+  setAdherenceScore(id: string, adherence: number): RecommendationValue {
+    if (!Number.isFinite(adherence)) {
+      throw new Error("Recommendation adherence must be a finite number");
+    }
+    const value = this.ensure(id);
+    const at = new Date(this.now()).toISOString();
+    const score = clamp(adherence, 0, 1);
+    value.adherenceScore = score;
+    value.adherence = score;
+    if (score > 0) this.advanceInPlace(value, "followed", at);
+    this.changed();
+    return value;
+  }
+
+  /**
+   * Records a caller-supplied measured outcome.
+   *
+   * The target direction is respected even when no minimum meaningful effect
+   * was pre-registered: for a lower-is-better metric, a negative delta is the
+   * improving direction.
    */
   recordMeasuredOutcome(
     id: string,
@@ -348,11 +375,21 @@ export class RecommendationValueTracker {
     const observed = outcome.observedValue ?? null;
     const baseline = outcome.baselineValue ?? null;
     const delta = observed !== null && baseline !== null ? observed - baseline : null;
-    const threshold = value.expectedOutcomeTarget?.minimumMeaningfulEffect ?? null;
+    const target = value.expectedOutcomeTarget;
+    const threshold = target?.minimumMeaningfulEffect ?? null;
+    const direction = target?.direction ?? "increase";
     const meetsThreshold =
-      delta !== null && threshold !== null ? (value.expectedOutcomeTarget!.direction === "increase" ? delta >= threshold : delta <= -threshold) : null;
+      delta === null
+        ? null
+        : threshold !== null
+          ? direction === "increase"
+            ? delta >= threshold
+            : delta <= -threshold
+          : direction === "increase"
+            ? delta > 0
+            : delta < 0;
 
-    value.outcomeHistory.push({
+    return this.recordMeasuredOutcomeRecord(id, {
       at,
       observedValue: observed,
       baselineValue: baseline,
@@ -360,36 +397,63 @@ export class RecommendationValueTracker {
       meetsThreshold,
       window: outcome.window ?? null,
       note: outcome.note ?? null,
-      targetMetricId: value.expectedOutcomeTarget?.targetMetricId ?? null,
+      targetMetricId: target?.targetMetricId ?? null,
       metricDefinitionVersion: null,
       baselineN: null,
       outcomeN: null,
       dataQuality: null,
       evaluationVersion: "caller-supplied",
     });
-    value.measuredAt = value.measuredAt ?? at;
-    value.observedOutcome = delta !== null ? `${delta > 0 ? "+" : ""}${delta.toFixed(2)}` : "measured";
+  }
 
-    // Derive legacy compatibility fields from channel 3 only.
-    const helpedCount = value.outcomeHistory.filter((o) => o.meetsThreshold === true).length;
-    const notHelpedCount = value.outcomeHistory.filter((o) => o.meetsThreshold === false).length;
-    // When no minimum threshold was set, use the delta sign as a fallback.
-    const noThresholdEntries = value.outcomeHistory.filter((o) => o.meetsThreshold === null && o.delta !== null);
-    const positiveDeltas = noThresholdEntries.filter((o) => o.delta! > 0).length;
-    const negativeDeltas = noThresholdEntries.filter((o) => o.delta! < 0).length;
-    const effectiveHelped = helpedCount + positiveDeltas;
-    const effectiveNotHelped = notHelpedCount + negativeDeltas;
+  /**
+   * Files a complete measurement produced by Pulse's deterministic evaluator.
+   * All provenance is retained verbatim instead of being downgraded to a
+   * caller-supplied record.
+   */
+  recordMeasuredOutcomeRecord(id: string, record: MeasuredOutcomeRecord): RecommendationValue {
+    const value = this.ensure(id);
+    const targetMetricId = value.expectedOutcomeTarget?.targetMetricId ?? null;
+    if (targetMetricId && record.targetMetricId && record.targetMetricId !== targetMetricId) {
+      throw new Error(
+        `Recommendation outcome metric mismatch: expected "${targetMetricId}", received "${record.targetMetricId}"`,
+      );
+    }
 
-    if (effectiveHelped > effectiveNotHelped) value.outcome = "helped";
-    else if (effectiveNotHelped > effectiveHelped) value.outcome = "did-not-help";
-    else if (effectiveHelped > 0) value.outcome = "helped";
+    const stored: MeasuredOutcomeRecord = {
+      ...record,
+      window: record.window ? { ...record.window } : null,
+    };
+    value.outcomeHistory.push(stored);
 
-    if (effectiveHelped > 0 && effectiveNotHelped > 0) value.evidenceDelta = "weakened";
-    else if (effectiveHelped > 1 || effectiveNotHelped > 1) value.evidenceDelta = effectiveHelped > effectiveNotHelped ? "strengthened" : "weakened";
-    else value.evidenceDelta = "unchanged";
+    const hasMeasurement =
+      stored.observedValue !== null &&
+      Number.isFinite(stored.observedValue) &&
+      stored.baselineValue !== null &&
+      Number.isFinite(stored.baselineValue) &&
+      stored.delta !== null &&
+      Number.isFinite(stored.delta);
 
-    if (outcome.window !== undefined) value.evaluationWindow = outcome.window;
-    this.advanceInPlace(value, "measured", at);
+    if (hasMeasurement) {
+      value.measuredAt = value.measuredAt ?? stored.at;
+      value.observedOutcome = `${stored.delta! > 0 ? "+" : ""}${stored.delta!.toFixed(2)}`;
+      if (stored.window) value.evaluationWindow = { ...stored.window };
+      this.advanceInPlace(value, "measured", stored.at);
+
+      const helpedCount = value.outcomeHistory.filter((entry) => entry.meetsThreshold === true).length;
+      const notHelpedCount = value.outcomeHistory.filter((entry) => entry.meetsThreshold === false).length;
+      if (helpedCount > notHelpedCount) value.outcome = "helped";
+      else if (notHelpedCount > helpedCount) value.outcome = "did-not-help";
+      else value.outcome = null;
+
+      if (helpedCount > 0 && notHelpedCount > 0) value.evidenceDelta = "weakened";
+      else if (helpedCount + notHelpedCount > 1) {
+        value.evidenceDelta = helpedCount > notHelpedCount ? "strengthened" : "weakened";
+      } else {
+        value.evidenceDelta = "unchanged";
+      }
+    }
+
     this.changed();
     return value;
   }
@@ -694,15 +758,20 @@ export class RecommendationValueTracker {
 
   private advance(id: string, stage: RecommendationStage): RecommendationValue {
     const value = this.ensure(id);
+    const before = value.stage;
     this.advanceInPlace(value, stage, new Date(this.now()).toISOString());
+    if (value.stage !== before) this.changed();
     return value;
   }
 
   private advanceInPlace(value: RecommendationValue, stage: RecommendationStage, at: string): void {
     if (STAGE_ORDER[stage] <= STAGE_ORDER[value.stage]) return;
     value.stage = stage;
-    if (stage === "accepted") value.acceptedAt = at;
-    if (stage === "followed") value.followedAt = at;
+    // A later lifecycle state implies the earlier states happened too. Filling
+    // their timestamps keeps the funnel monotonic and gives the evaluator a
+    // real acceptance anchor even for "already doing this" / direct follow-up.
+    if (STAGE_ORDER[stage] >= STAGE_ORDER.accepted) value.acceptedAt = value.acceptedAt ?? at;
+    if (STAGE_ORDER[stage] >= STAGE_ORDER.followed) value.followedAt = value.followedAt ?? at;
     if (stage === "measured") value.measuredAt = value.measuredAt ?? at;
   }
 
