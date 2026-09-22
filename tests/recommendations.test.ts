@@ -293,8 +293,10 @@ describe("recommendation outcome learning", () => {
     expect(value.recommendation?.confidence.level).toBe("moderate");
     expect(value.recommendation?.causalStatus).toBe("association");
     expect(value.latestResponse).toBe("try-this");
-    // V2: recordOutcome is subjective feedback; only recordMeasuredOutcome advances.
+    // V2: recordOutcome is subjective feedback; only a real metric measurement
+    // may populate the measured outcome channel.
     expect(value.stage).toBe("followed");
+    expect(value.outcome).toBeNull();
     expect(value.followedAt).toBeTruthy();
     expect(value.laterEvidence[0]?.eventCount).toBe(3);
     // Provenance preserves actual metric IDs honestly.
@@ -365,6 +367,24 @@ describe("recommendation outcome learning", () => {
 
     const [adapted] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01", value: tracker });
     expect(adapted!.score).toBeLessThanOrEqual(base!.score + 0.001);
+  });
+
+  it("never counts subjective 'helped' feedback as a measured outcome", () => {
+    const [recommendation] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
+    const tracker = new RecommendationValueTracker(clock);
+    tracker.recommended(recommendation!.id, recommendation);
+    tracker.respond(recommendation!.id, "try-this");
+    tracker.recordOutcome(recommendation!.id, true, "felt better");
+
+    const value = tracker.valueOf(recommendation!.id)!;
+    const funnel = tracker.funnel();
+
+    expect(value.outcome).toBeNull();
+    expect(value.outcomeHistory).toHaveLength(0);
+    expect(funnel.measured).toBe(0);
+    expect(funnel.helped).toBe(0);
+    expect(funnel.helpRate).toBe(0);
+    expect(funnel.valueScore).toBe(0);
   });
 
   it("user-reported contradictory outcomes do NOT reduce causal evidence confidence", () => {
