@@ -85,8 +85,17 @@ export function standardisedDifferenceCi(g: number, nA: number, nB: number, z = 
 
 /** Rank-biserial correlation from a Mann-Whitney U — the non-parametric effect size. */
 export function rankBiserial(u: number, nA: number, nB: number): number {
-  if (nA === 0 || nB === 0) return 0;
-  return (2 * u) / (nA * nB) - 1;
+  if (!Number.isSafeInteger(nA) || nA < 0) throw new Error(`nA must be a non-negative safe integer count, got ${String(nA)}.`);
+  if (!Number.isSafeInteger(nB) || nB < 0) throw new Error(`nB must be a non-negative safe integer count, got ${String(nB)}.`);
+  if (!Number.isFinite(u)) throw new Error(`u must be finite, got ${String(u)}.`);
+  if (nA === 0 || nB === 0) {
+    if (u !== 0) throw new Error(`u must be 0 when either group is empty, got ${u}.`);
+    return 0;
+  }
+  const maxU = nA * nB;
+  if (!Number.isSafeInteger(maxU)) throw new Error("nA * nB exceeds the exact integer range for rank-biserial evidence.");
+  if (u < 0 || u > maxU) throw new Error(`u must lie between 0 and nA*nB (${maxU}), got ${u}.`);
+  return (2 * u) / maxU - 1;
 }
 
 export function relativeChange(from: number, to: number): number {
