@@ -15,12 +15,34 @@ export interface PowerResult {
   n: number;
 }
 
+function requireFinite(name: string, value: number): number {
+  if (!Number.isFinite(value)) throw new Error(`${name} must be a finite number, got ${String(value)}.`);
+  return value;
+}
+
+function requireProbability(name: string, value: number): number {
+  requireFinite(name, value);
+  if (value <= 0 || value >= 1) {
+    throw new Error(`${name} must lie strictly between 0 and 1, got ${value}.`);
+  }
+  return value;
+}
+
+function requireSampleSize(name: string, value: number): number {
+  requireFinite(name, value);
+  if (value < 0) throw new Error(`${name} must be non-negative, got ${value}.`);
+  return value;
+}
+
 /**
  * Power of a two-sample t-test, normal approximation with a df adjustment.
  * Accurate to within ~0.02 of the exact non-central t for n >= 10 per group,
  * which is well inside the precision this decision needs.
  */
 export function twoSampleTPower(effectSize: number, nPerGroup: number, alpha = 0.05): number {
+  requireFinite("effectSize", effectSize);
+  requireSampleSize("nPerGroup", nPerGroup);
+  requireProbability("alpha", alpha);
   if (nPerGroup < 2) return 0;
   const ncp = Math.abs(effectSize) * Math.sqrt(nPerGroup / 2);
   const df = 2 * nPerGroup - 2;
@@ -42,22 +64,44 @@ export function effectiveNPerGroup(nA: number, nB: number): number {
 
 /** Minimum per-group sample for a target power. Returns Infinity for a zero effect. */
 export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05): number {
-  const d = Math.abs(effectSize);
+  const d = Math.abs(requireFinite("effectSize", effectSize));
+  requireProbability("power", power);
+  requireProbability("alpha", alpha);
   if (d === 0) return Infinity;
+
   const za = normalQuantile(1 - alpha / 2);
   const zb = normalQuantile(power);
-  const approx = Math.ceil((2 * (za + zb) ** 2) / (d * d));
-  // Step up until the more accurate power function agrees; the closed form
-  // under-estimates for small n because it ignores the t-distribution's tails.
-  for (let n = Math.max(2, approx); n < approx + 60; n += 1) {
-    if (twoSampleTPower(d, n, alpha) >= power) return n;
+  const approx = Math.max(2, Math.ceil((2 * (za + zb) ** 2) / (d * d)));
+  const limit = 10_000_000;
+  if (approx > limit) {
+    throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
   }
-  return approx;
+
+  // The closed form is only a starting point. It can land on either side of
+  // the true threshold because twoSampleTPower includes a small-df correction.
+  // Find a powered upper bound, then binary-search the first powered integer.
+  let hi = approx;
+  while (twoSampleTPower(d, hi, alpha) < power) {
+    if (hi >= limit) {
+      throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
+    }
+    hi = Math.min(limit, Math.max(hi + 1, Math.ceil(hi * 1.5)));
+  }
+
+  let lo = 2;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (twoSampleTPower(d, mid, alpha) >= power) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
 }
 
 /** Minimum number of pairs for a paired/crossover design. */
 export function minSamplePaired(effectSize: number, power = 0.8, alpha = 0.05): number {
-  const d = Math.abs(effectSize);
+  const d = Math.abs(requireFinite("effectSize", effectSize));
+  requireProbability("power", power);
+  requireProbability("alpha", alpha);
   if (d === 0) return Infinity;
   const za = normalQuantile(1 - alpha / 2);
   const zb = normalQuantile(power);
@@ -66,6 +110,9 @@ export function minSamplePaired(effectSize: number, power = 0.8, alpha = 0.05): 
 
 /** Smallest standardised effect this sample could detect at the given power. */
 export function detectableEffect(nPerGroup: number, power = 0.8, alpha = 0.05): number {
+  requireSampleSize("nPerGroup", nPerGroup);
+  requireProbability("power", power);
+  requireProbability("alpha", alpha);
   if (nPerGroup < 2) return Infinity;
   let lo = 0.001;
   let hi = 5;
@@ -79,7 +126,9 @@ export function detectableEffect(nPerGroup: number, power = 0.8, alpha = 0.05): 
 
 /** Minimum sample per group for a correlation of magnitude `r`. */
 export function minSampleForCorrelation(r: number, power = 0.8, alpha = 0.05): number {
-  const rho = Math.abs(r);
+  const rho = Math.abs(requireFinite("r", r));
+  requireProbability("power", power);
+  requireProbability("alpha", alpha);
   if (rho === 0 || rho >= 1) return Infinity;
   const z = 0.5 * Math.log((1 + rho) / (1 - rho));
   const za = normalQuantile(1 - alpha / 2);
@@ -88,6 +137,7 @@ export function minSampleForCorrelation(r: number, power = 0.8, alpha = 0.05): n
 }
 
 export function assess(effectSize: number, nPerGroup: number, alpha = 0.05, target = 0.8): PowerResult {
+  requireProbability("target", target);
   return {
     power: twoSampleTPower(effectSize, nPerGroup, alpha),
     detectableEffect: detectableEffect(nPerGroup, target, alpha),
@@ -103,5 +153,7 @@ export function assess(effectSize: number, nPerGroup: number, alpha = 0.05, targ
  * refuses to publish either verdict when this returns false.
  */
 export function isAdequatelyPowered(nA: number, nB: number, expectedEffect = 0.5, alpha = 0.05): boolean {
+  requireFinite("expectedEffect", expectedEffect);
+  requireProbability("alpha", alpha);
   return twoSampleTPower(expectedEffect, effectiveNPerGroup(nA, nB), alpha) >= 0.5;
 }
