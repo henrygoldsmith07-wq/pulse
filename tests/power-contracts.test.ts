@@ -14,7 +14,6 @@ describe("power-analysis contract integrity", () => {
     for (const alpha of [0, 1, -0.01, 1.01, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => twoSampleTPower(0.5, 64, alpha)).toThrow(/alpha/);
     }
-
     for (const power of [0, 1, -0.1, 1.1, Number.NaN]) {
       expect(() => minSamplePerGroup(0.5, power)).toThrow(/power/);
       expect(() => minSamplePaired(0.5, power)).toThrow(/power/);
@@ -42,13 +41,14 @@ describe("power-analysis contract integrity", () => {
     expect(() => detectableEffect(-1)).toThrow(/nPerGroup/);
   });
 
-  it("rejects corrupted effective group counts instead of disguising them as zero evidence", () => {
-    for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+  it("rejects corrupted effective group counts instead of disguising them as evidence", () => {
+    for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => effectiveNPerGroup(invalid, 10)).toThrow(/nA/);
       expect(() => effectiveNPerGroup(10, invalid)).toThrow(/nB/);
     }
     expect(effectiveNPerGroup(0, 10)).toBe(0);
     expect(effectiveNPerGroup(10, 0)).toBe(0);
+    expect(effectiveNPerGroup(10, 20)).toBeCloseTo(40 / 3);
   });
 
   it("rejects impossible correlation coefficients but accepts perfect correlation", () => {
@@ -81,12 +81,5 @@ describe("power-analysis contract integrity", () => {
     const effect = detectableEffect(2, 0.999999, 0.05);
     expect(effect).toBeGreaterThan(5);
     expect(twoSampleTPower(effect, 2, 0.05)).toBeGreaterThanOrEqual(0.999999 - 1e-12);
-  });
-
-  it("computes effective sample size without overflowing huge finite group counts", () => {
-    const huge = Number.MAX_VALUE / 4;
-    const effective = effectiveNPerGroup(huge, huge);
-    expect(Number.isFinite(effective)).toBe(true);
-    expect(effective).toBeCloseTo(huge, 10);
   });
 });

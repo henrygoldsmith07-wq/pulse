@@ -31,13 +31,6 @@ function requireProbability(name: string, value: number): number {
   return value;
 }
 
-/**
- * Converts a probability to a z score but refuses floating-point boundary
- * collapse. Values can be mathematically inside (0, 1) while being so close to
- * an endpoint that a derived probability such as 1-alpha/2 rounds to exactly
- * 1. Treating the resulting Infinity as evidence would silently corrupt power
- * gates and preregistered sample sizes.
- */
 function finiteQuantile(probability: number, context: string): number {
   if (!(probability > 0 && probability < 1)) {
     throw new Error(`${context} is outside the numerically representable open probability interval.`);
@@ -64,6 +57,14 @@ function requireSampleSize(name: string, value: number): number {
   return value;
 }
 
+function requireObservationCount(name: string, value: number): number {
+  requireSampleSize(name, value);
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`${name} must be a non-negative safe integer observation count, got ${value}.`);
+  }
+  return value;
+}
+
 function requireSupportedSample(value: number, context: string): number {
   if (!Number.isFinite(value) || !Number.isSafeInteger(value) || value > MAX_SUPPORTED_SAMPLE) {
     throw new Error(`${context} exceeds the supported sample-size limit of ${MAX_SUPPORTED_SAMPLE}.`);
@@ -71,11 +72,6 @@ function requireSupportedSample(value: number, context: string): number {
   return value;
 }
 
-/**
- * Power of a two-sample t-test, normal approximation with a df adjustment.
- * Accurate to within ~0.02 of the exact non-central t for n >= 10 per group,
- * which is well inside the precision this decision needs.
- */
 export function twoSampleTPower(effectSize: number, nPerGroup: number, alpha = 0.05): number {
   requireFinite("effectSize", effectSize);
   requireSampleSize("nPerGroup", nPerGroup);
@@ -89,28 +85,25 @@ export function twoSampleTPower(effectSize: number, nPerGroup: number, alpha = 0
 
 /**
  * Effective per-group sample size for two unequal independent groups.
- * Uses the reciprocal form to avoid overflowing nA*nB for very large finite inputs.
- * Invalid counts are rejected rather than collapsed to zero: treating corrupt
- * evidence as merely underpowered hides an upstream data-integrity failure.
+ * The source group sizes are literal observation counts, so fractional or
+ * unsafe-integer values are corruption rather than approximate evidence.
+ * The returned harmonic mean may legitimately be fractional.
  */
 export function effectiveNPerGroup(nA: number, nB: number): number {
-  requireSampleSize("nA", nA);
-  requireSampleSize("nB", nB);
+  requireObservationCount("nA", nA);
+  requireObservationCount("nB", nB);
   if (nA === 0 || nB === 0) return 0;
   return 2 / (1 / nA + 1 / nB);
 }
 
-/** Minimum per-group sample for a target power. Returns Infinity for a zero effect. */
 export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05): number {
   const d = Math.abs(requireFinite("effectSize", effectSize));
   const { za, zb } = criticalValues(power, alpha);
   if (d === 0) return Infinity;
-
   const approx = Math.max(2, Math.ceil((2 * (za + zb) ** 2) / (d * d)));
   if (!Number.isFinite(approx) || approx > MAX_SUPPORTED_SAMPLE) {
     throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
   }
-
   let hi = approx;
   while (twoSampleTPower(d, hi, alpha) < power) {
     if (hi >= MAX_SUPPORTED_SAMPLE) {
@@ -118,7 +111,6 @@ export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05)
     }
     hi = Math.min(MAX_SUPPORTED_SAMPLE, Math.max(hi + 1, Math.ceil(hi * 1.5)));
   }
-
   let lo = 2;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
@@ -128,7 +120,6 @@ export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05)
   return lo;
 }
 
-/** Minimum number of pairs for a paired/crossover design. */
 export function minSamplePaired(effectSize: number, power = 0.8, alpha = 0.05): number {
   const d = Math.abs(requireFinite("effectSize", effectSize));
   const { za, zb } = criticalValues(power, alpha);
@@ -137,12 +128,10 @@ export function minSamplePaired(effectSize: number, power = 0.8, alpha = 0.05): 
   return requireSupportedSample(required, "Required paired sample size");
 }
 
-/** Smallest standardised effect this sample could detect at the given power. */
 export function detectableEffect(nPerGroup: number, power = 0.8, alpha = 0.05): number {
   requireSampleSize("nPerGroup", nPerGroup);
   criticalValues(power, alpha);
   if (nPerGroup < 2) return Infinity;
-
   let lo = 0;
   let hi = 1;
   while (twoSampleTPower(hi, nPerGroup, alpha) < power) {
@@ -159,7 +148,6 @@ export function detectableEffect(nPerGroup: number, power = 0.8, alpha = 0.05): 
   return (lo + hi) / 2;
 }
 
-/** Minimum sample per group for a correlation of magnitude `r`. */
 export function minSampleForCorrelation(r: number, power = 0.8, alpha = 0.05): number {
   const rho = Math.abs(requireFinite("r", r));
   const { za, zb } = criticalValues(power, alpha);
