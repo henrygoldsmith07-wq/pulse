@@ -90,9 +90,13 @@ export function twoSampleTPower(effectSize: number, nPerGroup: number, alpha = 0
 /**
  * Effective per-group sample size for two unequal independent groups.
  * Uses the reciprocal form to avoid overflowing nA*nB for very large finite inputs.
+ * Invalid counts are rejected rather than collapsed to zero: treating corrupt
+ * evidence as merely underpowered hides an upstream data-integrity failure.
  */
 export function effectiveNPerGroup(nA: number, nB: number): number {
-  if (!Number.isFinite(nA) || !Number.isFinite(nB) || nA <= 0 || nB <= 0) return 0;
+  requireSampleSize("nA", nA);
+  requireSampleSize("nB", nB);
+  if (nA === 0 || nB === 0) return 0;
   return 2 / (1 / nA + 1 / nB);
 }
 
@@ -161,8 +165,6 @@ export function minSampleForCorrelation(r: number, power = 0.8, alpha = 0.05): n
   const { za, zb } = criticalValues(power, alpha);
   if (rho > 1) throw new Error(`r must lie between -1 and 1, got ${r}.`);
   if (rho === 0) return Infinity;
-  // |r| = 1 is a valid perfect correlation. Fisher's z tends to Infinity,
-  // so the asymptotic formula reaches its minimum usable correlation sample.
   if (rho === 1) return 4;
   const z = 0.5 * Math.log((1 + rho) / (1 - rho));
   const required = Math.ceil(((za + zb) / z) ** 2 + 3);
@@ -178,13 +180,6 @@ export function assess(effectSize: number, nPerGroup: number, alpha = 0.05, targ
   };
 }
 
-/**
- * Whether a comparison is worth reporting at all.
- *
- * A non-significant result from an underpowered comparison is "we don't know",
- * not "no effect" — the distinction matters enough that the discovery layer
- * refuses to publish either verdict when this returns false.
- */
 export function isAdequatelyPowered(nA: number, nB: number, expectedEffect = 0.5, alpha = 0.05): boolean {
   requireFinite("expectedEffect", expectedEffect);
   requireProbability("alpha", alpha);

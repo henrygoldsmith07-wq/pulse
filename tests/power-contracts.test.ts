@@ -42,6 +42,15 @@ describe("power-analysis contract integrity", () => {
     expect(() => detectableEffect(-1)).toThrow(/nPerGroup/);
   });
 
+  it("rejects corrupted effective group counts instead of disguising them as zero evidence", () => {
+    for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => effectiveNPerGroup(invalid, 10)).toThrow(/nA/);
+      expect(() => effectiveNPerGroup(10, invalid)).toThrow(/nB/);
+    }
+    expect(effectiveNPerGroup(0, 10)).toBe(0);
+    expect(effectiveNPerGroup(10, 0)).toBe(0);
+  });
+
   it("rejects impossible correlation coefficients but accepts perfect correlation", () => {
     for (const r of [-1.000001, 1.000001, -2, 2]) {
       expect(() => minSampleForCorrelation(r)).toThrow(/between -1 and 1/i);
