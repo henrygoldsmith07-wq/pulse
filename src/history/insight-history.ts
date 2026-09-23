@@ -255,28 +255,37 @@ export class InsightHistory {
   }
 
   /**
-   * Privacy primitive: drops every snapshot that drew on a deleted source.
-   * Scans left without a single surviving finding are dropped entirely —
-   * keeping them would present totals the findings no longer support.
+   * Privacy primitive: drops every historical scan that drew on a deleted
+   * source. A discovery scan is one statistical family; surgically removing a
+   * finding while retaining the scan-wide rejection trail / family totals
+   * would leave a historical record that no longer describes the analysis
+   * that actually ran.
+   *
+   * Rejections do not carry source ids, so callers also pass metric ids whose
+   * definitions depended on the forgotten source. Any rejection touching one
+   * of those metrics contaminates the whole scan and removes it.
    */
-  pruneBySources(sources: readonly SourceId[]): number {
-    const removed = new Set(sources);
+  pruneBySources(
+    sources: readonly SourceId[],
+    deletedMetricIds: readonly string[] = [],
+  ): number {
+    const removedSources = new Set(sources);
+    const removedMetrics = new Set(deletedMetricIds);
     const before = this.scans.length;
-    const surviving: InsightScanRecord[] = [];
 
-    for (const scan of this.scans) {
-      const findings = scan.findings.filter(
-        (finding) => !finding.sources.some((source) => removed.has(source)),
+    this.scans = this.scans.filter((scan) => {
+      const findingTouchesSource = scan.findings.some((finding) =>
+        finding.sources.some((source) => removedSources.has(source)),
       );
-      if (findings.length === 0) continue;
-      surviving.push({
-        ...scan,
-        findings,
-        totals: { ...scan.totals, findings: findings.length },
-      });
-    }
+      const rejectionTouchesSource = scan.rejected.some(
+        (rejection) =>
+          removedMetrics.has(rejection.outcomeMetricId) ||
+          (rejection.exposureMetricId !== null &&
+            removedMetrics.has(rejection.exposureMetricId)),
+      );
+      return !findingTouchesSource && !rejectionTouchesSource;
+    });
 
-    this.scans = surviving;
     this.seenHashes = null;
     return before - this.scans.length;
   }
