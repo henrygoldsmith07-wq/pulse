@@ -49,6 +49,7 @@ import {
   deviationReport,
   lockDesign,
   type DesignLock,
+  type DesignSnapshot,
   type DeviationEntry,
 } from "./experiments/governance.js";
 import { metaAnalyse, type MetaAnalysis, type MetaRun } from "./experiments/meta.js";
@@ -81,9 +82,18 @@ import { protocolFingerprint, STUDY_PROTOCOL, type ProtocolDoc } from "./study/p
  * Persists the experiment layer across reloads. A pre-registered design that
  * vanishes when the browser closes is not a study — it is a memory.
  */
+export interface ExperimentStoreSnapshot {
+  designs: ExperimentDesign[];
+  results: ExperimentResult[];
+  /** Optional for backward compatibility with pre-governance snapshots. */
+  locks?: { designId: string; lock: DesignLock }[];
+  versions?: { designId: string; history: DesignSnapshot[] }[];
+  deviations?: DeviationEntry[];
+}
+
 export interface ExperimentStoreAdapter {
-  load(): Promise<{ designs: ExperimentDesign[]; results: ExperimentResult[] } | null>;
-  save(snapshot: { designs: ExperimentDesign[]; results: ExperimentResult[] }): Promise<void>;
+  load(): Promise<ExperimentStoreSnapshot | null>;
+  save(snapshot: ExperimentStoreSnapshot): Promise<void>;
 }
 import { narrate, type LanguageModel, type NarrativeRequest, type NarrativeResult } from "./ai/guard.js";
 import { PredictionOutcomeLedger, type PredictionLedgerAdapter } from "./predictions/tracker.js";
@@ -133,10 +143,6 @@ import { buildEvidenceMetrics, type EvidenceMetrics } from "./reports/evidence-m
 import type { OutcomeEvaluationResult } from "./recommendations/evaluate.js";
 import { reconcileEvents } from "./connectors/reconcile.js";
 
-export interface ExperimentStoreAdapter {
-  load(): Promise<{ designs: ExperimentDesign[]; results: ExperimentResult[] } | null>;
-  save(snapshot: { designs: ExperimentDesign[]; results: ExperimentResult[] }): Promise<void>;
-}
 
 export interface PulseOptions {
   timezone?: string;
@@ -231,7 +237,7 @@ export class Pulse {
   /** Versioned protocols: every stored revision of each experiment design. */
   private readonly designVersions = new Map<string, VersionLedger>();
   /** Protocol deviations recorded against live runs. */
-  private readonly deviations = new DeviationLedger();
+  private deviations = new DeviationLedger();
   /** Questions the last scan asked and declined to publish â€” the searchable rejection trail. */
   private lastRejected: RejectedClaim[] = [];
   private historyPersistQueue: Promise<void> = Promise.resolve();
@@ -287,6 +293,28 @@ export class Pulse {
       if (stored) {
         for (const design of stored.designs) this.designs.set(design.id, design);
         for (const result of stored.results) this.experimentResults.set(result.experimentId, result);
+
+        for (const entry of stored.locks ?? []) {
+          this.designLocks.set(entry.designId, entry.lock);
+        }
+        for (const entry of stored.versions ?? []) {
+          this.designVersions.set(entry.designId, new VersionLedger(entry.history));
+        }
+        this.deviations = new DeviationLedger(stored.deviations ?? []);
+
+        // Backward-compatible upgrade for snapshots written before governance
+        // metadata was persisted: the stored design itself becomes the frozen
+        // preregistration baseline on first load.
+        for (const design of stored.designs) {
+          if (!this.designLocks.has(design.id)) {
+            this.designLocks.set(design.id, lockDesign(design, design.createdAt));
+          }
+          if (!this.designVersions.has(design.id)) {
+            const ledger = new VersionLedger();
+            ledger.append(design, { at: design.createdAt, reason: "restored legacy preregistration" });
+            this.designVersions.set(design.id, ledger);
+          }
+        }
       }
     }
   }
@@ -534,6 +562,12 @@ export class Pulse {
           // capturing stale object references.
           designs: [...this.designs.values()],
           results: [...this.experimentResults.values()],
+          locks: [...this.designLocks.entries()].map(([designId, lock]) => ({ designId, lock })),
+          versions: [...this.designVersions.entries()].map(([designId, ledger]) => ({
+            designId,
+            history: ledger.history(),
+          })),
+          deviations: this.deviations.list(),
         }),
       )
       .catch((error: unknown) => {
@@ -876,7 +910,9 @@ export class Pulse {
    * reaches the next verdict's governance note.
    */
   recordDeviation(input: { designId: string; date: string; kind: DeviationEntry["kind"]; detail?: string }): DeviationEntry {
-    return this.deviations.record(input);
+    const entry = this.deviations.record(input);
+    void this.persistExperiments();
+    return entry;
   }
 
   /** One design's (or every design's) protocol deviations, oldest first. */
