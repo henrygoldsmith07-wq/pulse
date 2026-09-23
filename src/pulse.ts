@@ -34,7 +34,7 @@ import {
   type CausalLibraryEntry,
 } from "./hypotheses/library.js";
 import type { Finding } from "./discovery/finding.js";
-import { HypothesisTracker, type Hypothesis } from "./hypotheses/tracker.js";
+import { HypothesisTracker, type Hypothesis, type HypothesisAdapter } from "./hypotheses/tracker.js";
 import {
   designExperiment,
   extendedAssignments,
@@ -145,6 +145,8 @@ export interface PulseOptions {
   historyAdapter?: InsightHistoryAdapter;
   /** Persists user-authored insight collections; without one they live for the process. */
   collectionsAdapter?: InsightCollectionsAdapter;
+  /** Persists preregistered hypotheses, their status history and experiment links. */
+  hypothesisAdapter?: HypothesisAdapter;
   /** Persists the causal hypothesis library; without one it lives for the process. */
   libraryAdapter?: CausalLibraryAdapter;
   /** Persists recommendation snapshots, responses and outcome evidence. */
@@ -234,6 +236,7 @@ export class Pulse {
   private lastRejected: RejectedClaim[] = [];
   private historyPersistQueue: Promise<void> = Promise.resolve();
   private libraryPersistQueue: Promise<void> = Promise.resolve();
+  private experimentPersistQueue: Promise<void> = Promise.resolve();
   private recommendationPersistQueue: Promise<void> = Promise.resolve();
   private recommendationPersistedRevision = 0;
 
@@ -245,7 +248,7 @@ export class Pulse {
     this.registry = options.registry ?? createDefaultRegistry();
   this.negativeControlMetricIds = [...(options.negativeControlMetricIds ?? [])];
     this.feedback = new FeedbackStore(this.now, options.feedbackAdapter ?? undefined);
-    this.hypotheses = new HypothesisTracker(this.now);
+    this.hypotheses = new HypothesisTracker(this.now, options.hypothesisAdapter ?? null);
     this.replication = new ReplicationLedger(this.now);
     this.contradictions = new ContradictionLedger(this.now);
     this.value = new RecommendationValueTracker(this.now, options.recommendationAdapter ?? null);
@@ -267,6 +270,7 @@ export class Pulse {
     // Consent first: everything downstream (sync sweeps, the dashboard, AI
     // eligibility) asks which sources are connected.
     await this.consent.load();
+    await this.hypotheses.load();
     await this.insightHistory.load();
   await this.calibration.load();
   await this.predictions.load();
@@ -519,16 +523,23 @@ export class Pulse {
    * persist and encryption is genuinely async, so without the queue two writes
    * could complete out of order and leave an older snapshot on disk.
    */
-  private async persistExperiments(): Promise<void> {
-    if (!this.experimentsStore) return;
-    try {
-      await this.experimentsStore.save({
-        designs: [...this.designs.values()],
-        results: [...this.experimentResults.values()],
+  private persistExperiments(): Promise<void> {
+    if (!this.experimentsStore) return Promise.resolve();
+    this.experimentPersistQueue = this.experimentPersistQueue
+      .then(() =>
+        this.experimentsStore!.save({
+          // Read the maps when this queued write executes. If more mutations
+          // arrived while an earlier encrypted save was in flight, the older
+          // write therefore also sees at least the latest state rather than
+          // capturing stale object references.
+          designs: [...this.designs.values()],
+          results: [...this.experimentResults.values()],
+        }),
+      )
+      .catch((error: unknown) => {
+        console.error("Pulse: failed to persist experiment layer", error);
       });
-    } catch (error) {
-      console.error("Pulse: failed to persist experiment layer", error);
-    }
+    return this.experimentPersistQueue;
   }
 
   private persistInsightHistory(): void {
@@ -775,6 +786,18 @@ export class Pulse {
       await this.insightHistory.persist();
       await this.calibration.persist();
       await this.insightCollections.persist();
+      await this.hypotheses.flush();
+
+      // Drain queued whole-snapshot writers before forcing one final snapshot.
+      // This prevents an older encryption/write from landing after the state
+      // the caller believed flush() had made durable.
+      await this.libraryPersistQueue;
+      await this.causalLibrary.persist();
+      await this.recommendationPersistQueue;
+      await this.value.persist();
+      await this.feedback.persist();
+      await this.persistExperiments();
+
       // Which sources are connected decides whether anything is collected at
       // all, so it flushes with the rest rather than only on its own queue.
       await this.consent.persist();

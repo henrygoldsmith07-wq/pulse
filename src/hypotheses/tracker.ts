@@ -31,6 +31,16 @@ export interface StatusChange {
   reason: string;
 }
 
+export interface HypothesisSnapshot {
+  version: 1;
+  hypotheses: Hypothesis[];
+}
+
+export interface HypothesisAdapter {
+  load(): Promise<HypothesisSnapshot | null>;
+  save(snapshot: HypothesisSnapshot): Promise<void>;
+}
+
 export interface Hypothesis {
   id: string;
   createdAt: string;
@@ -67,8 +77,55 @@ const ALLOWED: Record<HypothesisStatus, HypothesisStatus[]> = {
 
 export class HypothesisTracker {
   private hypotheses = new Map<string, Hypothesis>();
+  private loaded = false;
+  private persistQueue: Promise<void> = Promise.resolve();
+  private lastPersistError: unknown = null;
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly adapter: HypothesisAdapter | null = null,
+  ) {}
+
+  async load(): Promise<void> {
+    if (this.loaded) return;
+    if (this.adapter) {
+      const snapshot = await this.adapter.load();
+      if (snapshot?.version === 1 && Array.isArray(snapshot.hypotheses)) {
+        this.hypotheses = new Map(
+          snapshot.hypotheses.map((hypothesis) => [hypothesis.id, copyHypothesis(hypothesis)]),
+        );
+      }
+    }
+    this.loaded = true;
+  }
+
+  snapshot(): HypothesisSnapshot {
+    return { version: 1, hypotheses: this.list() };
+  }
+
+  /**
+   * Waits for every queued hypothesis write. Mutations remain synchronous for
+   * the engine, but persistence is serialized so encryption / storage latency
+   * cannot make an older snapshot land after a newer one.
+   */
+  async flush(): Promise<void> {
+    await this.persistQueue;
+    if (this.lastPersistError) throw this.lastPersistError;
+  }
+
+  private queuePersist(): void {
+    if (!this.adapter) return;
+    const snapshot = this.snapshot();
+    this.persistQueue = this.persistQueue
+      .then(async () => {
+        await this.adapter!.save(snapshot);
+        this.lastPersistError = null;
+      })
+      .catch((error: unknown) => {
+        this.lastPersistError = error;
+        console.error("Pulse: failed to persist hypothesis tracker", error);
+      });
+  }
 
   /**
    * Builds a hypothesis from a finding. Only findings that actually justify a
@@ -101,23 +158,32 @@ export class HypothesisTracker {
       knownConfounders: finding.confounders.filter((c) => c.status === "uncontrolled").map((c) => c.name),
     };
 
+    const existing = this.hypotheses.get(id);
+    if (existing) return copyHypothesis(existing);
+
     this.hypotheses.set(id, hypothesis);
-    return hypothesis;
+    this.queuePersist();
+    return copyHypothesis(hypothesis);
   }
 
   add(hypothesis: Hypothesis): Hypothesis {
-    this.hypotheses.set(hypothesis.id, hypothesis);
-    return hypothesis;
+    const stored = copyHypothesis(hypothesis);
+    this.hypotheses.set(stored.id, stored);
+    this.queuePersist();
+    return copyHypothesis(stored);
   }
 
   get(id: string): Hypothesis | undefined {
-    return this.hypotheses.get(id);
+    const hypothesis = this.hypotheses.get(id);
+    return hypothesis ? copyHypothesis(hypothesis) : undefined;
   }
 
   list(status?: HypothesisStatus): Hypothesis[] {
     const all = [...this.hypotheses.values()];
     const filtered = status ? all.filter((h) => h.status === status) : all;
-    return filtered.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    return filtered
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map(copyHypothesis);
   }
 
   transition(id: string, to: HypothesisStatus, reason: string): Hypothesis {
@@ -130,15 +196,19 @@ export class HypothesisTracker {
     hypothesis.history.push({ from: hypothesis.status, to, at, reason });
     hypothesis.status = to;
     hypothesis.updatedAt = at;
-    return hypothesis;
+    this.queuePersist();
+    return copyHypothesis(hypothesis);
   }
 
   linkExperiment(id: string, experimentId: string): Hypothesis {
     const hypothesis = this.hypotheses.get(id);
     if (!hypothesis) throw new Error(`Unknown hypothesis: ${id}`);
-    if (!hypothesis.experimentIds.includes(experimentId)) hypothesis.experimentIds.push(experimentId);
-    hypothesis.updatedAt = new Date(this.now()).toISOString();
-    return hypothesis;
+    if (!hypothesis.experimentIds.includes(experimentId)) {
+      hypothesis.experimentIds.push(experimentId);
+      hypothesis.updatedAt = new Date(this.now()).toISOString();
+      this.queuePersist();
+    }
+    return copyHypothesis(hypothesis);
   }
 
   /** Removes hypotheses whose originating evidence was deleted. */
@@ -147,12 +217,36 @@ export class HypothesisTracker {
     for (const id of ids) {
       if (this.hypotheses.delete(id)) removed += 1;
     }
+    if (removed > 0) this.queuePersist();
     return removed;
   }
 
   size(): number {
     return this.hypotheses.size;
   }
+}
+
+function copyHypothesis(hypothesis: Hypothesis): Hypothesis {
+  return {
+    ...hypothesis,
+    history: hypothesis.history.map((entry) => ({ ...entry })),
+    experimentIds: [...hypothesis.experimentIds],
+    knownConfounders: [...hypothesis.knownConfounders],
+  };
+}
+
+export function createMemoryHypothesisAdapter(): HypothesisAdapter {
+  let snapshot: HypothesisSnapshot | null = null;
+  return {
+    async load() {
+      return snapshot
+        ? { version: 1, hypotheses: snapshot.hypotheses.map(copyHypothesis) }
+        : null;
+    },
+    async save(next) {
+      snapshot = { version: 1, hypotheses: next.hypotheses.map(copyHypothesis) };
+    },
+  };
 }
 
 function describeIntervention(finding: Finding): string {

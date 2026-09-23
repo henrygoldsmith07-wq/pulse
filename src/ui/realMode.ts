@@ -28,6 +28,7 @@ import {
 } from "../events/idb.js";
 import type { InsightHistorySnapshot } from "../history/insight-history.js";
 import type { CausalLibrarySnapshot } from "../hypotheses/library.js";
+import type { HypothesisSnapshot } from "../hypotheses/tracker.js";
 import type { RecommendationValueSnapshot } from "../recommendations/value.js";
 import type { FeedbackSnapshot } from "../recommendations/feedback.js";
 import type { CheckpointSnapshot } from "../study/runner.js";
@@ -82,6 +83,7 @@ export interface VaultAdapters {
   consent: SnapshotAdapterOf<ConsentSnapshot>;
   history: SnapshotAdapterOf<InsightHistorySnapshot>;
   library: SnapshotAdapterOf<CausalLibrarySnapshot>;
+  hypotheses: SnapshotAdapterOf<HypothesisSnapshot>;
   value: SnapshotAdapterOf<RecommendationValueSnapshot>;
   feedback: SnapshotAdapterOf<FeedbackSnapshot>;
   /** Longitudinal study checkpoints — must survive reloads or the study dies. */
@@ -123,6 +125,7 @@ export async function buildVaultAdapters(
     events: createIdbRecordAdapter(kv, { cipher: codec }) as unknown as RecordStoreAdapterLike,
     history: snapshotAdapter<InsightHistorySnapshot>("history"),
     library: snapshotAdapter<CausalLibrarySnapshot>("library"),
+    hypotheses: snapshotAdapter<HypothesisSnapshot>("hypotheses"),
     value: snapshotAdapter<RecommendationValueSnapshot>("value"),
     feedback: snapshotAdapter<FeedbackSnapshot>("feedback"),
     consent: snapshotAdapter<ConsentSnapshot>("consent"),
@@ -207,6 +210,7 @@ export async function createRealPulse(
     adapter: adapters.events,
     historyAdapter: adapters.history,
     libraryAdapter: adapters.library,
+    hypothesisAdapter: adapters.hypotheses,
     recommendationAdapter: adapters.value,
     feedbackAdapter: adapters.feedback,
     consentAdapter: adapters.consent,
