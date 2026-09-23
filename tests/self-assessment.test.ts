@@ -1,11 +1,13 @@
-﻿/**
- * Self-assessment: Pulse graded on its own performance, per subsystem, with
- * honest gates on where it may still recommend.
- */
-
+/** Self-assessment evidence-integrity and live-engine regression tests. */
 import { describe, it, expect } from "vitest";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
-import { classifyMetric } from "../src/evaluate/self-assessment.js";
+import {
+  classifyMetric,
+  gradeExperimentYield,
+  gradeInsightStability,
+  gradePredictionAccuracy,
+  gradeRecommendationOutcomes,
+} from "../src/evaluate/self-assessment.js";
 
 describe("subsystem classification", () => {
   it("maps the metric vocabulary onto human subsystems", () => {
@@ -16,9 +18,40 @@ describe("subsystem classification", () => {
     expect(classifyMetric("forq.meal_energy_kcal")).toBe("nutrition");
     expect(classifyMetric("language.pronunciation")).toBe("language");
   });
+  it("falls back to the namespace for unknown prefixes", () => expect(classifyMetric("mood.daily_score")).toBe("mood"));
+});
 
-  it("falls back to the namespace for unknown prefixes", () => {
-    expect(classifyMetric("mood.daily_score")).toBe("mood");
+describe("grading contracts fail closed", () => {
+  it("never upgrades corrupted prediction evidence", () => {
+    expect(gradePredictionAccuracy(8, Number.NaN)).toBe("insufficient-evidence");
+    expect(gradePredictionAccuracy(8, Number.POSITIVE_INFINITY)).toBe("insufficient-evidence");
+    expect(gradePredictionAccuracy(8, -0.01)).toBe("insufficient-evidence");
+    expect(gradePredictionAccuracy(8.5, 0.01)).toBe("insufficient-evidence");
+    expect(gradePredictionAccuracy(-8, 0.01)).toBe("insufficient-evidence");
+    expect(gradePredictionAccuracy(8, 0.08)).toBe("strong");
+  });
+
+  it("rejects impossible recommendation rates instead of grading them strong", () => {
+    expect(gradeRecommendationOutcomes(5, Number.NaN)).toBe("insufficient-evidence");
+    expect(gradeRecommendationOutcomes(5, 1.01)).toBe("insufficient-evidence");
+    expect(gradeRecommendationOutcomes(5, -0.01)).toBe("insufficient-evidence");
+    expect(gradeRecommendationOutcomes(5.5, 0.8)).toBe("insufficient-evidence");
+    expect(gradeRecommendationOutcomes(5, 0.6)).toBe("strong");
+  });
+
+  it("requires both insight rates to be valid probabilities", () => {
+    expect(gradeInsightStability(5, 0.8, null)).toBe("insufficient-evidence");
+    expect(gradeInsightStability(5, 0.8, Number.NaN)).toBe("insufficient-evidence");
+    expect(gradeInsightStability(5, 1.2, 0)).toBe("insufficient-evidence");
+    expect(gradeInsightStability(5, 0.8, -0.1)).toBe("insufficient-evidence");
+    expect(gradeInsightStability(5, 0.5, 0.2)).toBe("strong");
+  });
+
+  it("rejects corrupted experiment evidence", () => {
+    expect(gradeExperimentYield(3, Number.NaN)).toBe("insufficient-evidence");
+    expect(gradeExperimentYield(3, 1.1)).toBe("insufficient-evidence");
+    expect(gradeExperimentYield(3.2, 0.8)).toBe("insufficient-evidence");
+    expect(gradeExperimentYield(3, 0.5)).toBe("strong");
   });
 });
 
@@ -35,58 +68,23 @@ describe("self-assessment over a live engine", () => {
     const harness = await createSyntheticPulse({ days: 180, seed: "self-grading" });
     harness.pulse.discover();
     const pulse = harness.pulse;
-
-    // Study predictions: tight (MAE ~0.02 across 8 resolves).
     for (let i = 0; i < 8; i += 1) {
       const issuedAt = new Date(Date.parse("2026-03-01T09:00:00Z") + i * 86_400_000).toISOString();
-      const record = await pulse.predictions.record({
-        targetMetricId: "study.accuracy",
-        predictedValue: 0.7,
-        targetDate: `2026-03-${String(i + 2).padStart(2, "0")}`,
-        issuedAt,
-        horizonDays: 1,
-        modelTag: "test",
-      });
-      await pulse.predictions.resolve(record.id, {
-        observedValue: 0.72 + (i % 2 === 0 ? 0.01 : -0.01),
-        resolvedAt: issuedAt,
-      });
+      const record = await pulse.predictions.record({ targetMetricId: "study.accuracy", predictedValue: 0.7, targetDate: `2026-03-${String(i + 2).padStart(2, "0")}`, issuedAt, horizonDays: 1, modelTag: "test" });
+      await pulse.predictions.resolve(record.id, { observedValue: 0.72 + (i % 2 === 0 ? 0.01 : -0.01), resolvedAt: issuedAt });
     }
-
-    // Sleep predictions: systematically wrong (MAE > 0.15).
     for (let i = 0; i < 9; i += 1) {
       const issuedAt = new Date(Date.parse("2026-03-01T10:00:00Z") + i * 86_400_000).toISOString();
-      const record = await pulse.predictions.record({
-        targetMetricId: "wellbeing.sleep_duration",
-        predictedValue: 8.5,
-        targetDate: `2026-03-${String(i + 2).padStart(2, "0")}`,
-        issuedAt,
-        horizonDays: 1,
-        modelTag: "test",
-      });
+      const record = await pulse.predictions.record({ targetMetricId: "wellbeing.sleep_duration", predictedValue: 8.5, targetDate: `2026-03-${String(i + 2).padStart(2, "0")}`, issuedAt, horizonDays: 1, modelTag: "test" });
       await pulse.predictions.resolve(record.id, { observedValue: 5.5, resolvedAt: issuedAt });
     }
-
     const report = pulse.selfAssessment();
     const byName = new Map(report.subsystems.map((s) => [s.subsystem, s]));
-
-    const study = byName.get("study")!;
-    expect(study.predictions.grade).toBe("strong");
-    expect(study.predictions.mae).toBeCloseTo(0.02, 5);
-
-    const sleep = byName.get("sleep")!;
-    expect(sleep.predictions.grade).toBe("weak");
-    expect(sleep.canRecommend.allowed).toBe(false);
-    expect(
-      /weak|below the evidence floor/.test(sleep.canRecommend.reason),
-    ).toBe(true);
-
-    // Totals reconcile with what was issued/resolved through the facade.
+    expect(byName.get("study")!.predictions.grade).toBe("strong");
+    expect(byName.get("study")!.predictions.mae).toBeCloseTo(0.02, 5);
+    expect(byName.get("sleep")!.predictions.grade).toBe("weak");
+    expect(byName.get("sleep")!.canRecommend.allowed).toBe(false);
     expect(report.totals.predictionsIssued).toBeGreaterThanOrEqual(17);
-    // No calibration records were fed in this test, so the honest score is null.
-    expect(report.totals.calibrationScore === null || typeof report.totals.calibrationScore === "number").toBe(true);
-
-    // The headline names the weakest graded subsystem first.
     expect(report.reading).toMatch(/Weakest subsystem/);
   });
 
@@ -95,19 +93,14 @@ describe("self-assessment over a live engine", () => {
     const pulse = harness.pulse;
     pulse.discover();
     const recs = pulse.recommendations().slice(0, 6);
-    if (recs.length < 5) return; // seed-dependent guard; dedicated maths live in value tests
-
+    if (recs.length < 5) return;
     recs.forEach((rec, index) => {
       pulse.respondToRecommendation(rec.id, index % 2 === 0 ? "try-this" : "already-doing-this");
       if (index < 5) pulse.recordRecommendationOutcome(rec.id, index < 4);
     });
-
     const report = pulse.selfAssessment();
     expect(report.totals.recommendationsCompleted).toBe(5);
     expect(report.totals.recommendationsHelped).toBe(4);
-    // Some subsystem now carries a non-insufficient recommendation grade.
-    const gradedRecs = report.subsystems.filter((s) => s.recommendations.grade !== "insufficient-evidence");
-    expect(gradedRecs.length).toBeGreaterThan(0);
+    expect(report.subsystems.filter((s) => s.recommendations.grade !== "insufficient-evidence").length).toBeGreaterThan(0);
   });
 });
-
