@@ -36,6 +36,7 @@ export interface EffectSize {
 
 /** Cohen's conventions for standardised mean differences. */
 export function magnitudeForD(d: number): Magnitude {
+  assertFinite("d", d);
   const a = Math.abs(d);
   if (a < 0.2) return "negligible";
   if (a < 0.5) return "small";
@@ -45,6 +46,8 @@ export function magnitudeForD(d: number): Magnitude {
 
 /** Conventions for correlation-like quantities on [-1, 1]. */
 export function magnitudeForR(r: number): Magnitude {
+  assertFinite("r", r);
+  if (r < -1 || r > 1) throw new Error(`r must lie between -1 and 1, got ${r}.`);
   const a = Math.abs(r);
   if (a < 0.1) return "negligible";
   if (a < 0.3) return "small";
