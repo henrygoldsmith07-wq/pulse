@@ -60,6 +60,20 @@ function insufficientResult(test: TestName, nA: number, nB: number, reason: stri
   };
 }
 
+function requireBinomialCount(name: string, value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${name} must be a non-negative safe integer count, got ${String(value)}.`);
+  }
+  return value;
+}
+
+function requireConfidenceLevel(level: number): number {
+  if (!Number.isFinite(level) || level <= 0 || level >= 1) {
+    throw new Error(`level must lie strictly between 0 and 1, got ${String(level)}.`);
+  }
+  return level;
+}
+
 /**
  * Welch's t-test — the default two-sample comparison.
  *
@@ -87,7 +101,6 @@ export function welchTTest(a: readonly number[], b: readonly number[], level = 0
   }
 
   const t = (mA - mB) / se;
-  // Welch-Satterthwaite degrees of freedom.
   const df = (vA / nA + vB / nB) ** 2 / ((vA / nA) ** 2 / (nA - 1) + (vB / nB) ** 2 / (nB - 1));
   const pValue = tTwoSidedP(t, df);
 
@@ -145,7 +158,6 @@ export function pairedTTest(before: readonly number[], after: readonly number[],
   const t = mDiff / se;
   const df = n - 1;
   const tCrit = tQuantile(1 - (1 - level) / 2, df);
-  // Standardised by the SD of the differences (Cohen's d_z).
   const dz = mDiff / sdDiff;
 
   return {
@@ -168,13 +180,6 @@ export function pairedTTest(before: readonly number[], after: readonly number[],
   };
 }
 
-/**
- * Mann-Whitney U with a tie correction and normal approximation.
- *
- * The fallback when a metric is ordinal (self-rated focus 1-5) or visibly
- * skewed (session duration). Reports rank-biserial correlation as its effect
- * size, which is interpretable as "probability of superiority, rescaled".
- */
 export function mannWhitneyU(a: readonly number[], b: readonly number[]): ComparisonResult {
   assertFinite(a, "group A");
   assertFinite(b, "group B");
@@ -198,7 +203,6 @@ export function mannWhitneyU(a: readonly number[], b: readonly number[]): Compar
     return insufficientResult("mann_whitney_u", nA, nB, "All observations are tied");
   }
 
-  // Continuity correction, applied toward the null.
   const z = (uA - meanU - Math.sign(uA - meanU) * 0.5) / sdU;
   const pValue = Math.min(1, 2 * (1 - normalCdf(Math.abs(z))));
   const rb = rankBiserial(uA, nA, nB);
@@ -221,7 +225,6 @@ export function mannWhitneyU(a: readonly number[], b: readonly number[]): Compar
   };
 }
 
-/** Wilcoxon signed-rank — the paired non-parametric counterpart. */
 export function wilcoxonSignedRank(before: readonly number[], after: readonly number[]): ComparisonResult {
   assertFinite(before, "before");
   assertFinite(after, "after");
@@ -272,6 +275,13 @@ export function twoProportionTest(
   nB: number,
   level = 0.95,
 ): ComparisonResult {
+  requireBinomialCount("successesA", successesA);
+  requireBinomialCount("nA", nA);
+  requireBinomialCount("successesB", successesB);
+  requireBinomialCount("nB", nB);
+  requireConfidenceLevel(level);
+  if (successesA > nA) throw new Error(`successesA cannot exceed nA (${successesA} > ${nA}).`);
+  if (successesB > nB) throw new Error(`successesB cannot exceed nB (${successesB} > ${nB}).`);
   if (nA < 5 || nB < 5) {
     return insufficientResult("two_proportion_z", nA, nB, "Each group needs at least 5 trials");
   }
@@ -285,7 +295,6 @@ export function twoProportionTest(
   const seDiff = Math.sqrt((pA * (1 - pA)) / nA + (pB * (1 - pB)) / nB);
   const zCrit = level === 0.95 ? Z_95 : Math.abs(tQuantile(1 - (1 - level) / 2, 1e8));
   const difference = pA - pB;
-  // Cohen's h — the effect size appropriate to proportions.
   const h = 2 * Math.asin(Math.sqrt(pA)) - 2 * Math.asin(Math.sqrt(pB));
 
   return {
@@ -307,10 +316,6 @@ export function twoProportionTest(
   };
 }
 
-/**
- * Picks the defensible test for the data rather than always reaching for t.
- * Falls back to ranks when a group is small or heavily skewed.
- */
 export function compareGroups(a: readonly number[], b: readonly number[]): ComparisonResult {
   const small = a.length < 15 || b.length < 15;
   const skewed = isHeavilySkewed(a) || isHeavilySkewed(b);
