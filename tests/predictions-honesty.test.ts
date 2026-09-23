@@ -22,7 +22,7 @@ import {
   retireDecision,
   type ScoredPair,
 } from "../src/predictions/evaluation.js";
-import { buildFeatureTable, trainAndValidate, type FeatureRow, type PredictionModel, type ValidationScore } from "../src/predictions/model.js";
+import { buildFeatureTable, predictNext, trainAndValidate, type FeatureRow, type PredictionModel, type ValidationScore } from "../src/predictions/model.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
 
@@ -384,6 +384,7 @@ describe("feature contributions", () => {
   const model = {
     featureNames: ["sleep_hours", "stress_score", "exercise_minutes"],
     coefficients: [0, 3, -0.5, 1],
+    featureScale: "standardized",
     trainMeans: [7, 3, 30],
     trainStds: [1, 2, 5],
   } as unknown as PredictionModel;
@@ -407,11 +408,54 @@ describe("feature contributions", () => {
     expect(report.reading).toContain("↓");
   });
 
+  it("explains legacy raw-coefficient models in raw feature space", () => {
+    const legacy = {
+      ...model,
+      featureScale: undefined,
+    } as unknown as PredictionModel;
+    const row = featureRow([9, 2, 40], [...legacy.featureNames], 42);
+    const report = contributionsFor(legacy, row);
+
+    const sleep = report.contributions.find((entry) => entry.name === "sleep_hours")!;
+    const exercise = report.contributions.find((entry) => entry.name === "exercise_minutes")!;
+    expect(sleep.contribution).toBeCloseTo(6, 9); // 3 × (9 - 7)
+    expect(exercise.contribution).toBeCloseTo(10, 9); // 1 × (40 - 30)
+    expect(report.contributions[0]!.name).toBe("exercise_minutes");
+  });
+
   it("says so honestly when training statistics were not retained", () => {
     const bareModel = { ...model, trainMeans: undefined, trainStds: undefined } as unknown as PredictionModel;
     const report = contributionsFor(bareModel, featureRow([9, 2, 40], [...model.featureNames], 42));
     expect(report.contributions.length).toBe(0);
     expect(report.reading).toMatch(/unavailable/i);
+  });
+});
+
+describe("standardized point prediction", () => {
+  it("standardizes new-model features before applying coefficients", () => {
+    const model = {
+      publishable: true,
+      featureNames: ["driver"],
+      coefficients: [10, 2],
+      featureScale: "standardized",
+      trainMeans: [100],
+      trainStds: [20],
+    } as unknown as PredictionModel;
+
+    expect(predictNext(model, [120])).toBeCloseTo(12, 10);
+    expect(predictNext(model, [80])).toBeCloseTo(8, 10);
+  });
+
+  it("keeps legacy raw-feature prediction semantics for persisted models", () => {
+    const legacy = {
+      publishable: true,
+      featureNames: ["driver"],
+      coefficients: [10, 2],
+      trainMeans: [100],
+      trainStds: [20],
+    } as unknown as PredictionModel;
+
+    expect(predictNext(legacy, [120])).toBeCloseTo(250, 10);
   });
 });
 
@@ -423,7 +467,7 @@ describe("integration: trainAndValidate retains the honesty extras", () => {
     const model = trainAndValidate(pulse.events(), {
       registry,
       targetMetricId: "study.accuracy",
-      driverMetricIds: ["exercise.volume", "wellbeing.sleep"],
+      driverMetricIds: ["exercise.volume", "wellbeing.readiness"],
     });
     expect(model.baselines.seasonalNaive).toBeDefined();
     expect(model.baselines.seasonalNaive!.n).toBeGreaterThan(0);
@@ -436,6 +480,27 @@ describe("integration: trainAndValidate retains the honesty extras", () => {
     }
     expect(model.trainMeans!.length).toBe(model.featureNames.length);
     expect(model.trainStds!.length).toBe(model.featureNames.length);
+    expect(model.featureScale).toBe("standardized");
+    expect(model.featureNames.some((name) => name.endsWith("_today"))).toBe(false);
+    expect(model.featureNames).toContain("exercise.volume_yesterday");
+    expect(model.featureNames).toContain("wellbeing.readiness_yesterday_missing");
+    expect(model.limitations.join(" ")).toMatch(/lagged by at least one local day/i);
+    expect(model.limitations.join(" ")).toMatch(/missingness flag/i);
+  });
+
+  it("never exposes a same-day aggregate driver as a model feature", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 90, seed: "honesty-no-same-day-leak" });
+    const rows = buildFeatureTable(pulse.events(), {
+      registry,
+      targetMetricId: "study.accuracy",
+      driverMetricIds: ["exercise.volume"],
+    });
+
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows.slice(0, 10)) {
+      expect(row.featureNames).toContain("exercise.volume_yesterday");
+      expect(row.featureNames).not.toContain("exercise.volume_today");
+    }
   });
 
   it("explains a real forecast through retained statistics", async () => {

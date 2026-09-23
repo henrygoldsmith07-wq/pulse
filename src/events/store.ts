@@ -7,8 +7,8 @@
  * requirement, not a convenience), and sync cursors.
  */
 
-import type { PulseEvent, SourceId } from "./schema.js";
-import { migrateEvent, needsMigration, type AnyStoredEvent } from "./migrate.js";
+import { assertValidEvent, type PulseEvent, type SourceId } from "./schema.js";
+import { migrateEvent, type AnyStoredEvent } from "./migrate.js";
 import { toInstant } from "./time.js";
 import type { RecordStoreAdapter } from "./idb.js";
 
@@ -88,11 +88,74 @@ export class MemoryEventStore {
       snapshot = await (this.adapter as PersistenceAdapter).load();
     }
     if (snapshot) {
-      for (const stored of snapshot.events) {
-        const event = needsMigration(stored) ? migrateEvent(stored) : (stored as unknown as PulseEvent);
-        this.byDedupeKey.set(event.dedupeKey, event);
+      // Stage the entire snapshot before touching live state. Persisted bytes
+      // are untrusted input: one corrupt row must never leave a half-loaded
+      // store that downstream analytics can mistake for complete history.
+      const stagedEvents = new Map<string, PulseEvent>();
+      const dedupeKeyById = new Map<string, string>();
+      for (let index = 0; index < snapshot.events.length; index += 1) {
+        const stored = snapshot.events[index];
+        let event: PulseEvent;
+        try {
+          if (typeof stored !== "object" || stored === null || Array.isArray(stored)) {
+            throw new Error("expected an event object");
+          }
+          // migrateEvent is deliberately called for every row, including
+          // current-schema rows: it is the boundary that rejects a future
+          // schema version instead of casting it into trusted state.
+          event = assertValidEvent(migrateEvent(stored));
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error(`Pulse event store: corrupt persisted event at index ${index}: ${detail}`);
+        }
+
+        const existing = stagedEvents.get(event.dedupeKey);
+        if (existing) {
+          const identical =
+            existing.id === event.id &&
+            existing.provenance.rawHash === event.provenance.rawHash;
+          if (!identical) {
+            throw new Error(
+              `Pulse event store: conflicting persisted events share dedupeKey "${event.dedupeKey}" (ids "${existing.id}" and "${event.id}")`,
+            );
+          }
+          continue;
+        }
+
+        const priorKey = dedupeKeyById.get(event.id);
+        if (priorKey && priorKey !== event.dedupeKey) {
+          throw new Error(
+            `Pulse event store: persisted event id "${event.id}" appears under multiple dedupe keys ("${priorKey}" and "${event.dedupeKey}")`,
+          );
+        }
+        stagedEvents.set(event.dedupeKey, event);
+        dedupeKeyById.set(event.id, event.dedupeKey);
       }
-      for (const cursor of snapshot.cursors) this.cursors.set(cursor.source, cursor);
+
+      const stagedCursors = new Map<SourceId, SyncCursor>();
+      for (let index = 0; index < snapshot.cursors.length; index += 1) {
+        const cursor = snapshot.cursors[index];
+        if (
+          !cursor ||
+          typeof cursor.source !== "string" ||
+          cursor.source.length === 0 ||
+          (cursor.cursor !== null && typeof cursor.cursor !== "string") ||
+          typeof cursor.lastSyncedAt !== "string" ||
+          !Number.isFinite(Date.parse(cursor.lastSyncedAt)) ||
+          (cursor.lastEventAt !== null &&
+            (typeof cursor.lastEventAt !== "string" || !Number.isFinite(Date.parse(cursor.lastEventAt))))
+        ) {
+          throw new Error(`Pulse event store: corrupt persisted cursor at index ${index}`);
+        }
+        const prior = stagedCursors.get(cursor.source);
+        if (prior && JSON.stringify(prior) !== JSON.stringify(cursor)) {
+          throw new Error(`Pulse event store: conflicting persisted cursors for source "${cursor.source}"`);
+        }
+        stagedCursors.set(cursor.source, { ...cursor });
+      }
+
+      this.byDedupeKey = stagedEvents;
+      this.cursors = stagedCursors;
     }
     if (corrupted.length > 0) {
       // Quarantine is loud, never silent: integrity failures are stated with
@@ -111,25 +174,72 @@ export class MemoryEventStore {
       await (this.adapter as PersistenceAdapter).save({ events: this.all(), cursors: [...this.cursors.values()] });
       return;
     }
-    // Delta path: write exactly what changed since the last successful
-    // flush. Deletes go first so a key that was removed and re-added inside
-    // one window cannot resurrect stale bytes.
+
     const deletes = [...this.deletedEventKeys];
     const cursorDeletes = [...this.deletedCursors];
-    if (deletes.length) await this.recordAdapter.deleteEventKeys(deletes);
-    for (const source of cursorDeletes) await this.recordAdapter.deleteCursor(source);
     const events = [...this.dirtyEvents]
       .map((key) => this.byDedupeKey.get(key))
       .filter((event): event is PulseEvent => Boolean(event));
-    if (events.length) await this.recordAdapter.putEvents(events);
     const cursors = [...this.dirtyCursors]
       .map((source) => this.cursors.get(source))
       .filter((cursor): cursor is SyncCursor => Boolean(cursor));
-    if (cursors.length) await this.recordAdapter.putCursors(cursors);
+
+    if (this.recordAdapter.applyDelta) {
+      await this.recordAdapter.applyDelta({
+        deleteEventKeys: deletes,
+        deleteCursors: cursorDeletes,
+        putEvents: events,
+        putCursors: cursors,
+      });
+    } else {
+      // Compatibility path for third-party record adapters predating the
+      // cross-store transaction hook.
+      if (deletes.length) await this.recordAdapter.deleteEventKeys(deletes);
+      for (const source of cursorDeletes) await this.recordAdapter.deleteCursor(source);
+      if (events.length) await this.recordAdapter.putEvents(events);
+      if (cursors.length) await this.recordAdapter.putCursors(cursors);
+    }
+
     this.dirtyEvents.clear();
     this.deletedEventKeys.clear();
     this.dirtyCursors.clear();
     this.deletedCursors.clear();
+  }
+
+  private captureMutableState(): {
+    events: Map<string, PulseEvent>;
+    cursors: Map<SourceId, SyncCursor>;
+    dirtyEvents: Set<string>;
+    deletedEventKeys: Set<string>;
+    dirtyCursors: Set<SourceId>;
+    deletedCursors: Set<SourceId>;
+  } {
+    return {
+      events: new Map(this.byDedupeKey),
+      cursors: new Map([...this.cursors].map(([source, cursor]) => [source, { ...cursor }])),
+      dirtyEvents: new Set(this.dirtyEvents),
+      deletedEventKeys: new Set(this.deletedEventKeys),
+      dirtyCursors: new Set(this.dirtyCursors),
+      deletedCursors: new Set(this.deletedCursors),
+    };
+  }
+
+  private restoreMutableState(state: ReturnType<MemoryEventStore["captureMutableState"]>): void {
+    this.byDedupeKey = state.events;
+    this.cursors = state.cursors;
+    this.dirtyEvents = state.dirtyEvents;
+    this.deletedEventKeys = state.deletedEventKeys;
+    this.dirtyCursors = state.dirtyCursors;
+    this.deletedCursors = state.deletedCursors;
+  }
+
+  private async persistWithRollback(state: ReturnType<MemoryEventStore["captureMutableState"]>): Promise<void> {
+    try {
+      await this.persist();
+    } catch (error) {
+      this.restoreMutableState(state);
+      throw error;
+    }
   }
 
   /**
@@ -138,6 +248,7 @@ export class MemoryEventStore {
    * the quality scorer uses to flag unstable sources.
    */
   async put(events: readonly PulseEvent[]): Promise<PutResult> {
+    const before = this.captureMutableState();
     const result: PutResult = { inserted: 0, duplicates: 0, updated: 0, ids: [] };
     for (const event of events) {
       const existing = this.byDedupeKey.get(event.dedupeKey);
@@ -163,7 +274,7 @@ export class MemoryEventStore {
         this.deletedEventKeys.delete(event.dedupeKey);
       }
     }
-    await this.persist();
+    await this.persistWithRollback(before);
     return result;
   }
 
@@ -187,6 +298,7 @@ export class MemoryEventStore {
 
   /** Privacy primitive: erase everything a single source ever contributed. */
   async deleteBySource(source: SourceId): Promise<number> {
+    const before = this.captureMutableState();
     let removed = 0;
     for (const [key, event] of this.byDedupeKey) {
       if (event.source === source) {
@@ -199,11 +311,12 @@ export class MemoryEventStore {
     this.cursors.delete(source);
     this.dirtyCursors.delete(source);
     if (this.recordAdapter) this.deletedCursors.add(source);
-    await this.persist();
+    await this.persistWithRollback(before);
     return removed;
   }
 
   async deleteRange(source: SourceId, fromISO: string, toISO: string): Promise<number> {
+    const before = this.captureMutableState();
     const from = toInstant(fromISO);
     const to = toInstant(toISO);
     let removed = 0;
@@ -216,7 +329,7 @@ export class MemoryEventStore {
         removed += 1;
       }
     }
-    await this.persist();
+    await this.persistWithRollback(before);
     return removed;
   }
 
@@ -227,6 +340,7 @@ export class MemoryEventStore {
    * deletes nothing instead of deleting the wrong everything.
    */
   async deleteByIds(dedupeKeys: readonly string[]): Promise<number> {
+    const before = this.captureMutableState();
     let removed = 0;
     for (const key of dedupeKeys) {
       if (this.byDedupeKey.delete(key)) {
@@ -235,19 +349,25 @@ export class MemoryEventStore {
         removed += 1;
       }
     }
-    await this.persist();
+    await this.persistWithRollback(before);
     return removed;
   }
 
   async clear(): Promise<void> {
-    if (this.recordAdapter) await this.recordAdapter.clearAll();
+    // Persist the empty durable state first. Live memory changes only after
+    // that succeeds, so a storage error cannot make the running app look
+    // empty while a reload resurrects the old history.
+    if (this.recordAdapter) {
+      await this.recordAdapter.clearAll();
+    } else if (this.adapter) {
+      await (this.adapter as PersistenceAdapter).save({ events: [], cursors: [] });
+    }
     this.dirtyEvents.clear();
     this.deletedEventKeys.clear();
     this.dirtyCursors.clear();
     this.deletedCursors.clear();
     this.byDedupeKey.clear();
     this.cursors.clear();
-    await this.persist();
   }
 
   getCursor(source: SourceId): SyncCursor | null {
@@ -255,6 +375,7 @@ export class MemoryEventStore {
   }
 
   async setCursor(cursor: SyncCursor): Promise<void> {
+    const before = this.captureMutableState();
     const existing = this.cursors.get(cursor.source);
     if (
       existing &&
@@ -269,7 +390,7 @@ export class MemoryEventStore {
       this.dirtyCursors.add(cursor.source);
       this.deletedCursors.delete(cursor.source);
     }
-    await this.persist();
+    await this.persistWithRollback(before);
   }
 
   listCursors(): SyncCursor[] {

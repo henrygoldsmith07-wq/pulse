@@ -54,13 +54,39 @@ export function createMemoryKvDriver(): KvDriver & { stores: Map<string, Map<str
   };
   return {
     stores,
-    async txn(_stores, _mode, fn) {
-      // Single-threaded memory "transaction": errors leave whatever fn wrote.
+    async txn(names, mode, fn) {
+      if (mode === "readonly") {
+        await fn({
+          get: async (s, k) => store(s).get(k),
+          put: async () => {
+            throw new Error("Cannot write inside a readonly memory transaction");
+          },
+          delete: async () => {
+            throw new Error("Cannot delete inside a readonly memory transaction");
+          },
+        });
+        return;
+      }
+
+      // Stage writes on cloned stores and publish them only if the whole
+      // callback succeeds. This makes the test driver model IndexedDB's
+      // all-or-nothing semantics instead of hiding partial-write bugs.
+      const staged = new Map<string, Map<string, unknown>>();
+      const stagedStore = (name: string): Map<string, unknown> => {
+        const existing = staged.get(name);
+        if (existing) return existing;
+        const copy = new Map(store(name));
+        staged.set(name, copy);
+        return copy;
+      };
+      for (const name of names) stagedStore(name);
+
       await fn({
-        get: async (s, k) => store(s).get(k),
-        put: async (s, k, v) => void store(s).set(k, v),
-        delete: async (s, k) => void store(s).delete(k),
+        get: async (s, k) => stagedStore(s).get(k),
+        put: async (s, k, v) => void stagedStore(s).set(k, v),
+        delete: async (s, k) => void stagedStore(s).delete(k),
       });
+      for (const [name, contents] of staged) stores.set(name, contents);
     },
     async getAll(s) {
       return [...store(s).entries()].map(([key, value]) => ({ key, value }));
@@ -112,24 +138,37 @@ function indexedDbKv(dbName: string): KvDriver {
         cache.set(name, created);
         return created;
       };
-      await fn({
-        get: (s, k) => new Promise((resolve, reject) => {
-          const req = os(s).get(k);
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
-        }),
-        put: (s, k, v) => new Promise((resolve, reject) => {
-          const req = os(s).put(v, k);
-          req.onsuccess = () => resolve();
-          req.onerror = () => reject(req.error);
-        }),
-        delete: (s, k) => new Promise((resolve, reject) => {
-          const req = os(s).delete(k);
-          req.onsuccess = () => resolve();
-          req.onerror = () => reject(req.error);
-        }),
-      });
-      await done;
+      try {
+        await fn({
+          get: (s, k) => new Promise((resolve, reject) => {
+            const req = os(s).get(k);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          }),
+          put: (s, k, v) => new Promise((resolve, reject) => {
+            const req = os(s).put(v, k);
+            req.onsuccess = () => resolve();
+            req.onerror = () => reject(req.error);
+          }),
+          delete: (s, k) => new Promise((resolve, reject) => {
+            const req = os(s).delete(k);
+            req.onsuccess = () => resolve();
+            req.onerror = () => reject(req.error);
+          }),
+        });
+        await done;
+      } catch (error) {
+        // A thrown callback must abort the browser transaction; otherwise
+        // earlier successful requests may auto-commit after this function has
+        // already reported failure.
+        try {
+          raw.abort();
+        } catch {
+          // It may already have aborted because an IDB request failed.
+        }
+        await done.catch(() => undefined);
+        throw error;
+      }
     },
     async getAll(s) {
       const db = await open();
@@ -167,15 +206,72 @@ function indexedDbKv(dbName: string): KvDriver {
 function localStorageKv(namespace: string): KvDriver {
   const full = (store: string, key: string): string => `${namespace}.${store}.${key}`;
   return {
-    async txn(_stores, _mode, fn) {
+    async txn(_stores, mode, fn) {
+      const storage = globalThis.localStorage;
+      if (!storage) {
+        await fn({
+          get: async () => undefined,
+          put: async () => undefined,
+          delete: async () => undefined,
+        });
+        return;
+      }
+      if (mode === "readonly") {
+        await fn({
+          get: async (s, k) => {
+            const raw = storage.getItem(full(s, k));
+            return raw === null ? undefined : JSON.parse(raw);
+          },
+          put: async () => {
+            throw new Error("Cannot write inside a readonly localStorage transaction");
+          },
+          delete: async () => {
+            throw new Error("Cannot delete inside a readonly localStorage transaction");
+          },
+        });
+        return;
+      }
+
+      type Staged = { store: string; key: string; value: string | null };
+      const staged = new Map<string, Staged>();
+      const readRaw = (s: string, k: string): string | null => {
+        const key = full(s, k);
+        const pending = staged.get(key);
+        return pending ? pending.value : storage.getItem(key);
+      };
       await fn({
         get: async (s, k) => {
-          const raw = globalThis.localStorage?.getItem(full(s, k));
-          return raw === null || raw === undefined ? undefined : JSON.parse(raw);
+          const raw = readRaw(s, k);
+          return raw === null ? undefined : JSON.parse(raw);
         },
-        put: async (s, k, v) => void globalThis.localStorage?.setItem(full(s, k), JSON.stringify(v)),
-        delete: async (s, k) => void globalThis.localStorage?.removeItem(full(s, k)),
+        put: async (s, k, v) => {
+          staged.set(full(s, k), { store: s, key: k, value: JSON.stringify(v) });
+        },
+        delete: async (s, k) => {
+          staged.set(full(s, k), { store: s, key: k, value: null });
+        },
       });
+
+      // localStorage has no native transaction. Apply the staged batch only
+      // after callback success and restore prior bytes if quota/security errors
+      // interrupt the commit.
+      const originals = new Map<string, string | null>();
+      const applied: string[] = [];
+      try {
+        for (const [storageKey, change] of staged) {
+          originals.set(storageKey, storage.getItem(storageKey));
+          if (change.value === null) storage.removeItem(storageKey);
+          else storage.setItem(storageKey, change.value);
+          applied.push(storageKey);
+        }
+      } catch (error) {
+        for (const storageKey of applied.reverse()) {
+          const original = originals.get(storageKey) ?? null;
+          if (original === null) storage.removeItem(storageKey);
+          else storage.setItem(storageKey, original);
+        }
+        throw error;
+      }
     },
     async getAll(s) {
       const prefix = `${namespace}.${s}.`;
@@ -285,6 +381,13 @@ interface SealedRecord<T> {
   payload: T;
 }
 
+export interface RecordStoreDelta {
+  putEvents?: readonly PulseEvent[];
+  putCursors?: readonly SyncCursor[];
+  deleteEventKeys?: readonly string[];
+  deleteCursors?: readonly SourceId[];
+}
+
 export interface RecordStoreAdapter {
   loadAll(): Promise<{
     events: AnyStoredEvent[];
@@ -297,6 +400,11 @@ export interface RecordStoreAdapter {
   deleteEventKeys(keys: readonly string[]): Promise<void>;
   deleteCursor(source: SourceId): Promise<void>;
   clearAll(): Promise<void>;
+  /**
+   * Optional atomic cross-store delta. The IndexedDB/local/memory production
+   * adapter implements this so event + cursor changes commit as one unit.
+   */
+  applyDelta?(delta: RecordStoreDelta): Promise<void>;
   verify(): Promise<{ ok: number; bad: { store: string; key: string }[] }>;
 }
 
@@ -323,11 +431,8 @@ export function createIdbRecordAdapter(driver: KvDriver, options: RecordAdapterO
   const EVENTS = "events";
   const CURSORS = "cursors";
 
-  async function writeSealed(store: string, key: string, value: unknown): Promise<void> {
-    let payload: unknown = value;
-    if (options.cipher) payload = await options.cipher.encode(seal(value, hash));
-    else payload = seal(value, hash);
-    await driver.txn([store], "readwrite", (txn) => txn.put(store, key, payload));
+  async function encodedSealed(value: unknown): Promise<unknown> {
+    return options.cipher ? options.cipher.encode(seal(value, hash)) : seal(value, hash);
   }
 
   async function readSealed<T>(raw: unknown): Promise<T | null> {
@@ -340,6 +445,40 @@ export function createIdbRecordAdapter(driver: KvDriver, options: RecordAdapterO
       }
     }
     return unseal<T>(payload, hash);
+  }
+
+  async function applyDelta(delta: RecordStoreDelta): Promise<void> {
+    const preparedEvents = await Promise.all(
+      (delta.putEvents ?? []).map(async (event) => ({
+        key: event.dedupeKey,
+        payload: await encodedSealed(event),
+      })),
+    );
+    const preparedCursors = await Promise.all(
+      (delta.putCursors ?? []).map(async (cursor) => ({
+        key: String(cursor.source),
+        payload: await encodedSealed(cursor),
+      })),
+    );
+    const eventDeletes = [...(delta.deleteEventKeys ?? [])];
+    const cursorDeletes = [...(delta.deleteCursors ?? [])];
+    if (
+      preparedEvents.length === 0 &&
+      preparedCursors.length === 0 &&
+      eventDeletes.length === 0 &&
+      cursorDeletes.length === 0
+    ) {
+      return;
+    }
+
+    await driver.txn([EVENTS, CURSORS], "readwrite", async (txn) => {
+      // Deletes first: if the same key is deleted and re-added in one logical
+      // delta, the upsert below is the final authoritative state.
+      for (const key of eventDeletes) await txn.delete(EVENTS, key);
+      for (const source of cursorDeletes) await txn.delete(CURSORS, String(source));
+      for (const item of preparedEvents) await txn.put(EVENTS, item.key, item.payload);
+      for (const item of preparedCursors) await txn.put(CURSORS, item.key, item.payload);
+    });
   }
 
   return {
@@ -361,28 +500,30 @@ export function createIdbRecordAdapter(driver: KvDriver, options: RecordAdapterO
     },
 
     async putEvents(events) {
-      for (const event of events) await writeSealed(EVENTS, event.dedupeKey, event);
+      await applyDelta({ putEvents: events });
     },
 
     async putCursors(cursors) {
-      for (const cursor of cursors) await writeSealed(CURSORS, cursor.source, cursor);
+      await applyDelta({ putCursors: cursors });
     },
 
     async deleteEventKeys(keys) {
-      for (const key of keys) await driver.txn([EVENTS], "readwrite", (txn) => txn.delete(EVENTS, key));
+      await applyDelta({ deleteEventKeys: keys });
     },
 
     async deleteCursor(source) {
-      await driver.txn([CURSORS], "readwrite", (txn) => txn.delete(CURSORS, source));
+      await applyDelta({ deleteCursors: [source] });
     },
 
+    applyDelta,
+
     async clearAll() {
-      for (const row of await driver.getAll(EVENTS)) {
-        await driver.txn([EVENTS], "readwrite", (txn) => txn.delete(EVENTS, row.key));
-      }
-      for (const row of await driver.getAll(CURSORS)) {
-        await driver.txn([CURSORS], "readwrite", (txn) => txn.delete(CURSORS, row.key));
-      }
+      const eventKeys = (await driver.getAll(EVENTS)).map((row) => row.key);
+      const cursorKeys = (await driver.getAll(CURSORS)).map((row) => row.key);
+      await driver.txn([EVENTS, CURSORS], "readwrite", async (txn) => {
+        for (const key of eventKeys) await txn.delete(EVENTS, key);
+        for (const key of cursorKeys) await txn.delete(CURSORS, key);
+      });
     },
 
     async verify() {

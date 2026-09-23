@@ -44,6 +44,11 @@ export interface PredictionModel {
   targetMetricId: string;
   featureNames: string[];
   coefficients: number[];
+  /**
+   * Coefficient feature space. Absent means legacy raw-feature coefficients;
+   * new models are fitted in standardized feature space.
+   */
+  featureScale?: "raw" | "standardized";
   trainedOn: number;
   validation: ValidationScore;
   baselines: {
@@ -74,7 +79,14 @@ export interface PredictionModel {
 export interface PredictionOptions {
   registry: MetricRegistry;
   targetMetricId: string;
-  /** Driver metrics offered as same-day and previous-day features. */
+  /**
+   * Driver metrics offered as previous-day features.
+   *
+   * Same-day aggregates are deliberately excluded: without event-level
+   * availability guarantees, a value recorded later in the day can leak the
+   * future into an earlier target and make walk-forward validation look better
+   * than a real forecast.
+   */
   driverMetricIds?: string[];
   /** Days of history before the first prediction is attempted. */
   minTrainDays?: number;
@@ -107,8 +119,9 @@ export function buildFeatureTable(events: readonly PulseEvent[], options: Predic
     const date = targetSeries.dates[i]!;
     const value = targetSeries.values[i]!;
 
-    // Features are computed strictly from *earlier* days plus same-day driver
-    // values that are known before the outcome (a workout that morning).
+    // Features are computed strictly from earlier local-calendar days. Daily
+    // aggregates do not prove when during the day they became available, so a
+    // same-day driver is never admitted by default.
     const previous = history.length ? history[history.length - 1]! : null;
     const trailing = history.slice(-14);
 
@@ -120,10 +133,19 @@ export function buildFeatureTable(events: readonly PulseEvent[], options: Predic
     const features = [previous, median(trailing), stdDev(trailing) || 0, dow === 0 || dow === 6 ? 1 : 0];
 
     for (const driver of drivers) {
-      const sameDay = valueAt(driver.series, date);
       const priorDay = valueAt(driver.series, addDays(date, -1));
-      featureNames.push(`${driver.definition.id}_today`, `${driver.definition.id}_yesterday`);
-      features.push(sameDay ?? 0, priorDay ?? 0);
+      featureNames.push(`${driver.definition.id}_yesterday`);
+      features.push(priorDay ?? 0);
+
+      // For continuous/averaged metrics, no observation is not a real zero.
+      // Keep the imputed numeric column but pair it with an explicit flag so
+      // the model can distinguish "missing" from "measured zero".
+      const zeroIsSemantic =
+        driver.definition.aggregation === "sum" || driver.definition.aggregation === "count";
+      if (!zeroIsSemantic) {
+        featureNames.push(`${driver.definition.id}_yesterday_missing`);
+        features.push(priorDay === null ? 1 : 0);
+      }
     }
 
     if (!Number.isFinite(value)) continue;
@@ -145,6 +167,12 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
 
   const featureNames = rows[0]?.featureNames ?? [];
   const limitations: string[] = [];
+  if ((options.driverMetricIds?.length ?? 0) > 0) {
+    limitations.push(
+      "Driver metrics are lagged by at least one local day so validation cannot use same-day values that may have been recorded after the target.",
+      "Missing continuous driver days are imputed as zero only alongside an explicit missingness flag; they are never silently treated as measured zero.",
+    );
+  }
 
   if (rows.length < minTrain + 15) {
     return unpublishable(
@@ -167,12 +195,16 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
     const train = rows.slice(0, split);
     const test = rows[split]!;
 
-    const design = train.map((row) => [1, ...row.features]);
+    const scaling = featureScaling(train, featureNames.length);
+    const design = train.map((row) => [1, ...standardize(row.features, scaling.means, scaling.stds)]);
     const targets = train.map((row) => row.target);
     const coefficients = solveRidge(design, targets, ridge);
+    const testFeatures = standardize(test.features, scaling.means, scaling.stds);
 
     let prediction = coefficients[0] ?? 0;
-    for (let j = 0; j < test.features.length; j += 1) prediction += (coefficients[j + 1] ?? 0) * test.features[j]!;
+    for (let j = 0; j < testFeatures.length; j += 1) {
+      prediction += (coefficients[j + 1] ?? 0) * testFeatures[j]!;
+    }
 
     predictions.push(prediction);
     actuals.push(test.target);
@@ -210,14 +242,17 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
   limitations.push("Predictions describe patterns in your past behaviour and will degrade whenever your routine changes.");
 
   // Final coefficients are fitted on everything, for inspection only —
-  // the reported scores come from the walk-forward run above.
-  const fullDesign = rows.map((row) => [1, ...row.features]);
+  // the reported scores come from the walk-forward run above. Standardising
+  // makes the ridge penalty and explanation coefficients independent of the
+  // original feature unit (minutes vs kilograms vs ratios).
+  const fullScaling = featureScaling(rows, featureNames.length);
+  const fullDesign = rows.map((row) => [
+    1,
+    ...standardize(row.features, fullScaling.means, fullScaling.stds),
+  ]);
   const coefficients = solveRidge(fullDesign, rows.map((row) => row.target), ridge);
-
-  // Feature statistics retained so per-forecast contributions (see
-  // evaluation.ts contributionsFor) can standardise against training scales.
-  const trainMeans = featureNames.map((_, j) => mean(rows.map((row) => row.features[j] ?? NaN)));
-  const trainStds = featureNames.map((_, j) => stdDev(rows.map((row) => row.features[j] ?? NaN)));
+  const trainMeans = fullScaling.means;
+  const trainStds = fullScaling.stds;
 
   // Intervals and coverage come straight from the retained walk-forward
   // residuals — in-sample residuals would flatter every band.
@@ -235,6 +270,7 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
     targetMetricId: options.targetMetricId,
     featureNames,
     coefficients,
+    featureScale: "standardized",
     trainedOn: rows.length,
     validation,
     baselines: { persistence, rollingMedian, seasonalNaive },
@@ -267,6 +303,26 @@ function unpublishable(
     verdict,
     limitations,
   };
+}
+
+function featureScaling(
+  rows: readonly FeatureRow[],
+  width: number,
+): { means: number[]; stds: number[] } {
+  const means = Array.from({ length: width }, (_, index) =>
+    mean(rows.map((row) => row.features[index] ?? 0)),
+  );
+  const stds = Array.from({ length: width }, (_, index) =>
+    stdDev(rows.map((row) => row.features[index] ?? 0)),
+  );
+  return { means, stds };
+}
+
+function standardize(features: readonly number[], means: readonly number[], stds: readonly number[]): number[] {
+  return features.map((value, index) => {
+    const std = stds[index] ?? 0;
+    return std > 1e-12 ? (value - (means[index] ?? 0)) / std : 0;
+  });
 }
 
 function solveRidge(design: readonly (readonly number[])[], targets: readonly number[], ridge: number): number[] {
@@ -312,9 +368,14 @@ export function score(predictions: readonly number[], actuals: readonly number[]
 /** Point prediction for the next day, only when the model earned the right to make one. */
 export function predictNext(model: PredictionModel, latestFeatures: readonly number[]): number | null {
   if (!model.publishable || model.coefficients.length === 0) return null;
+  const features =
+    model.featureScale === "standardized" && model.trainMeans && model.trainStds
+      ? standardize(latestFeatures, model.trainMeans, model.trainStds)
+      : [...latestFeatures];
+
   let prediction = model.coefficients[0] ?? 0;
-  for (let i = 0; i < latestFeatures.length; i += 1) {
-    prediction += (model.coefficients[i + 1] ?? 0) * latestFeatures[i]!;
+  for (let i = 0; i < features.length; i += 1) {
+    prediction += (model.coefficients[i + 1] ?? 0) * features[i]!;
   }
   return prediction;
 }

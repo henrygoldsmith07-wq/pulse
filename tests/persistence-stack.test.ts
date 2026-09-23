@@ -87,6 +87,66 @@ async function migrateWith(kv: ReturnType<typeof createMemoryKvDriver>, list: ty
   return version;
 }
 
+describe("transaction atomicity", () => {
+  it("rolls a memory-driver transaction back when its callback throws", async () => {
+    const kv = createMemoryKvDriver();
+    await expect(
+      kv.txn(["events"], "readwrite", async (txn) => {
+        await txn.put("events", "a", { value: 1 });
+        await txn.put("events", "b", { value: 2 });
+        throw new Error("abort batch");
+      }),
+    ).rejects.toThrow(/abort batch/);
+
+    expect(await kv.getAll("events")).toEqual([]);
+  });
+
+  it("keeps a multi-event record batch all-or-nothing when a put fails", async () => {
+    const base = createMemoryKvDriver();
+    let writes = 0;
+    const driver = {
+      ...base,
+      async txn(stores: readonly string[], mode: "readonly" | "readwrite", fn: Parameters<typeof base.txn>[2]) {
+        return base.txn(stores, mode, async (txn) => {
+          await fn({
+            ...txn,
+            put: async (store, key, value) => {
+              writes += 1;
+              if (writes === 2) throw new Error("second write failed");
+              await txn.put(store, key, value);
+            },
+          });
+        });
+      },
+    };
+    const records = createIdbRecordAdapter(driver);
+    const first = event("2026-08-01", "atomic-a");
+    const second = event("2026-08-02", "atomic-b");
+
+    await expect(records.putEvents([first, second])).rejects.toThrow(/second write failed/);
+    expect(await base.getAll("events")).toEqual([]);
+  });
+
+  it("applies event and cursor changes in one cross-store delta", async () => {
+    const kv = createMemoryKvDriver();
+    const records = createIdbRecordAdapter(kv);
+    const first = event("2026-08-01", "delta-a");
+    await records.applyDelta!({
+      putEvents: [first],
+      putCursors: [{ source: "revise", cursor: "c1", lastSyncedAt: "2026-08-01T12:00:00Z", lastEventAt: first.occurredAt }],
+    });
+    expect(await kv.getAll("events")).toHaveLength(1);
+    expect(await kv.getAll("cursors")).toHaveLength(1);
+
+    await records.applyDelta!({
+      deleteEventKeys: [first.dedupeKey],
+      deleteCursors: ["revise"],
+    });
+    expect(await kv.getAll("events")).toHaveLength(0);
+    expect(await kv.getAll("cursors")).toHaveLength(0);
+  });
+});
+
 describe("blob storage over the stack", () => {
   it("round-trips a snapshot and keeps stores isolated", async () => {
     const kv = createMemoryKvDriver();

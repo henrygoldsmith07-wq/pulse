@@ -7,26 +7,9 @@
  * `PersistenceAdapter` seam (store.ts:44-47), because that contract is load-
  * bearing for every encrypted adapter built on it.
  *
- * Three behaviours are pinned as DEFECT CANDIDATES rather than desired
- * behaviour; they are marked inline and summarised here so nobody mistakes a
- * passing test for an endorsement:
- *
- *   D1  duplicate `dedupeKey`s collapse silently, last-write-wins, with no
- *       conflict report (store.ts:69 — a blind Map.set inside load()).
- *   D2  a `null` where an event object belongs rejects the load with a bare
- *       TypeError ("Cannot read properties of null") that never names the
- *       corruption or the offending record.
- *   D3  a load that throws mid-payload leaves every earlier record already in
- *       memory (partial state) while reporting failure to the caller.
- *   D4  a record missing `dedupeKey` is stored under the key `undefined`,
- *       silently, indistinguishable from real data downstream.
- *   D5  an entry stamped with a FUTURE schema version loads silently and
- *       unmigrated: needsMigration (migrate.ts:92-94) only reports versions
- *       below current, so migrateEvent's "upgrade Pulse" guard
- *       (migrate.ts:70-74) never fires from the store's load path.
- *
- * Per the ops-hardening brief, src/ is NOT modified here: the tests pin the
- * behaviour as shipped so any fix will be a deliberate, visible change.
+ * These tests are adversarial recovery guarantees. Persisted bytes are
+ * untrusted input: malformed rows, future schemas and identity conflicts must
+ * fail loudly without leaving a partially trusted in-memory world.
  */
 
 import { describe, expect, it } from "vitest";
@@ -121,15 +104,7 @@ describe("store recovery from corrupt payloads", () => {
     expect((migrated as unknown as AnyStoredEvent).timestamp).toBeUndefined();
   });
 
-  it("[DEFECT D5] an entry from a NEWER schema version loads SILENTLY, unmigrated", async () => {
-    // Pinned actual behaviour, NOT desired behaviour. needsMigration
-    // (migrate.ts:92-94) only reports versions BELOW current, so a v999
-    // record short-circuits to the raw cast at store.ts:68 and enters
-    // analytics untouched — migrateEvent's loud future-version guard
-    // (migrate.ts:70-74) never runs on this path. The shipped error message
-    // promises "upgrade Pulse"; the loader cannot deliver that promise.
-    // A recovery-grade contract would reject (or quarantine) unknown future
-    // records at the boundary.
+  it("rejects a future schema version before it can enter analytics", async () => {
     const good = makeEvent("good-row");
     const futureId = "future-row";
     const fromTheFuture: AnyStoredEvent = {
@@ -142,99 +117,71 @@ describe("store recovery from corrupt payloads", () => {
     const store = new MemoryEventStore(
       createFakeAdapter({ events: [good as unknown as AnyStoredEvent, fromTheFuture], cursors: [] }),
     );
-    await store.load(); // no rejection — the defect
-    expect(store.size).toBe(2);
-    expect(store.getById(futureId)!.schemaVersion).toBe(CURRENT_SCHEMA_VERSION + 5); // still foreign
+
+    await expect(store.load()).rejects.toThrow(/corrupt persisted event at index 1.*only understands up to/i);
+    expect(store.size).toBe(0);
+    expect(store.getById(good.id)).toBeUndefined();
+    expect(store.getById(futureId)).toBeUndefined();
   });
 
-  it("[DEFECT D3] a failed load leaves earlier records in memory as silent partial state", async () => {
-    // Pinned actual behaviour, NOT desired behaviour: store.ts:67-70 sets
-    // each record into the map as it walks the payload, with no staging
-    // buffer, so when the poisoned row throws, everything before it stays
-    // resident while `loaded` remains false. A caller that catches the
-    // rejection and keeps reading gets a half-loaded store that LOOKS fine.
-    const good = makeEvent("survives-in-memory");
+  it("keeps live memory empty when any snapshot row is corrupt", async () => {
+    const good = makeEvent("would-have-been-partial");
     const store = new MemoryEventStore(
       createFakeAdapter({ events: [good as unknown as AnyStoredEvent, null as unknown as AnyStoredEvent], cursors: [] }),
     );
-    await expect(store.load()).rejects.toThrow(TypeError);
-    // The defect made observable:
-    expect(store.size).toBe(1);
-    expect(store.getById(good.id)).toBeDefined();
-    // Recovery IS possible: loaded stayed false (store.ts:73 runs only after
-    // the loop), so a repaired payload fully reloads on retry.
-    const adapter = createFakeAdapter({ events: [good as unknown as AnyStoredEvent], cursors: [] });
-    const repaired = new MemoryEventStore(adapter);
-    await repaired.load();
-    expect(repaired.size).toBe(1);
+
+    await expect(store.load()).rejects.toThrow(/corrupt persisted event at index 1/i);
+    expect(store.size).toBe(0);
+    expect(store.getById(good.id)).toBeUndefined();
   });
 
-  it("[DEFECT D2] a null entry rejects with a bare TypeError that names no corruption", async () => {
-    // store.ts:68 calls needsMigration(stored) unguarded; needsMigration
-    // (migrate.ts:92-94) reads `.schemaVersion` off whatever arrives, so null
-    // becomes "Cannot read properties of null (reading 'schemaVersion')" —
-    // loud, but useless for locating the bad record. Pinning as shipped;
-    // a recovery-grade error would name the corruption and its index.
+  it("names the corrupt row when a persisted entry is not an event object", async () => {
     const good = makeEvent("null-neighbour");
     const store = new MemoryEventStore(
       createFakeAdapter({ events: [null as unknown as AnyStoredEvent, good as unknown as AnyStoredEvent], cursors: [] }),
     );
-    let caught: unknown;
-    try {
-      await store.load();
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toBeInstanceOf(TypeError);
-    expect(String(caught)).toMatch(/schemaVersion/);
-    expect(String(caught)).not.toMatch(/corrupt|null entry|record/i); // the defect: no diagnosis
+
+    await expect(store.load()).rejects.toThrow(/Pulse event store: corrupt persisted event at index 0: expected an event object/i);
+    expect(store.size).toBe(0);
   });
 
-  it("[DEFECT D1] duplicate dedupeKeys collapse silently — later write wins, no conflict surfaced", async () => {
-    // Two records sharing a dedupe key but carrying different content hash to
-    // two different ids upstream; load() stores whichever came last
-    // (store.ts:69) and reports nothing. put() by contrast distinguishes
-    // inserted/updated/duplicate (store.ts:87-100) — the load path has no
-    // equivalent, so a corrupted double-write is undetectable after boot.
+  it("rejects conflicting events that share a dedupe key", async () => {
     const first = makeEvent("dup-a");
     const second: AnyStoredEvent = {
       ...first,
       id: "different-id-same-key",
       provenance: { ...first.provenance, rawHash: "different-content" },
     } as unknown as AnyStoredEvent;
-    const store = new MemoryEventStore(createFakeAdapter({ events: [first as unknown as AnyStoredEvent, second], cursors: [] }));
-    await store.load();
-    expect(store.size).toBe(1); // collapsed
-    expect(store.all()[0]!.id).toBe("different-id-same-key"); // last wins
+    const store = new MemoryEventStore(
+      createFakeAdapter({ events: [first as unknown as AnyStoredEvent, second], cursors: [] }),
+    );
+
+    await expect(store.load()).rejects.toThrow(/conflicting persisted events share dedupeKey/i);
+    expect(store.size).toBe(0);
   });
 
-  it("[DEFECT D4] a record missing dedupeKey loads silently under the key `undefined`", async () => {
-    // Nothing on the load path requires dedupeKey to exist (store.ts:69 keys
-    // the map directly; validateEvent runs only on the INGEST path,
-    // normalise.ts:120). The record counts toward size and flows into
-    // analytics like any other row. Pinned loudly as shipped behaviour.
+  it("rejects a persisted event that is missing its dedupe key", async () => {
     const headless: AnyStoredEvent = JSON.parse(JSON.stringify(makeEvent("no-key")));
     delete headless.dedupeKey;
     const store = new MemoryEventStore(createFakeAdapter({ events: [headless], cursors: [] }));
-    await store.load(); // no rejection
-    expect(store.size).toBe(1);
+
+    await expect(store.load()).rejects.toThrow(/corrupt persisted event at index 0.*dedupeKey/i);
+    expect(store.size).toBe(0);
   });
 
-  it("duplicate ids across DIFFERENT dedupeKeys do NOT collapse — getById returns the first", async () => {
-    // Identity on read is split-brained by design today: writes/dedup key on
-    // `dedupeKey` (store.ts:69, 89-98) but lookups scan by `id`
-    // (store.ts:122-125). Normal ingest cannot produce this shape (id =
-    // hash128(dedupeKey), normalise.ts:91), but a corrupted or hand-edited
-    // payload can; the loader accepts both rows without complaint and
-    // getById resolves to whichever was inserted first.
+  it("rejects duplicate ids that appear under different dedupe keys", async () => {
     const a = makeEvent("id-collision-a");
     const b = { ...makeEvent("id-collision-b"), id: a.id } as PulseEvent;
-    const store = new MemoryEventStore(createFakeAdapter({ events: [a as unknown as AnyStoredEvent, b as unknown as AnyStoredEvent], cursors: [] }));
-    await store.load();
-    expect(store.size).toBe(2); // both kept
-    expect(store.getById(a.id)).toBe(a); // first insertion wins the lookup
+    const store = new MemoryEventStore(
+      createFakeAdapter({ events: [a as unknown as AnyStoredEvent, b as unknown as AnyStoredEvent], cursors: [] }),
+    );
+
+    await expect(store.load()).rejects.toThrow(/appears under multiple dedupe keys/i);
+    expect(store.size).toBe(0);
   });
 });
+
+describe("adapter failures around load()", () => {});
 
 describe("adapter failures around load()", () => {
   it("surfaces an adapter throwing mid-load unchanged, then recovers on retry", async () => {
@@ -297,6 +244,6 @@ describe("writes after recovery", () => {
     const { Pulse } = await import("../src/pulse.js");
     const adapter = createFakeAdapter({ events: [null as unknown as AnyStoredEvent], cursors: [] });
     const pulse = new Pulse({ timezone: "UTC", now: () => Date.parse("2025-06-02T00:00:00Z"), adapter });
-    await expect(pulse.load()).rejects.toThrow(TypeError);
+    await expect(pulse.load()).rejects.toThrow(/corrupt persisted event at index 0/i);
   });
 });
