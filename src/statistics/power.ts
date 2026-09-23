@@ -15,6 +15,9 @@ export interface PowerResult {
   n: number;
 }
 
+const MAX_SUPPORTED_SAMPLE = 10_000_000;
+const MAX_SUPPORTED_EFFECT = 1_000_000;
+
 function requireFinite(name: string, value: number): number {
   if (!Number.isFinite(value)) throw new Error(`${name} must be a finite number, got ${String(value)}.`);
   return value;
@@ -31,6 +34,13 @@ function requireProbability(name: string, value: number): number {
 function requireSampleSize(name: string, value: number): number {
   requireFinite(name, value);
   if (value < 0) throw new Error(`${name} must be non-negative, got ${value}.`);
+  return value;
+}
+
+function requireSupportedSample(value: number, context: string): number {
+  if (!Number.isFinite(value) || !Number.isSafeInteger(value) || value > MAX_SUPPORTED_SAMPLE) {
+    throw new Error(`${context} exceeds the supported sample-size limit of ${MAX_SUPPORTED_SAMPLE}.`);
+  }
   return value;
 }
 
@@ -52,14 +62,11 @@ export function twoSampleTPower(effectSize: number, nPerGroup: number, alpha = 0
 
 /**
  * Effective per-group sample size for two unequal independent groups.
- *
- * This is the harmonic mean of nA and nB. For equal groups n vs n it is n,
- * not n/2. Passing half the harmonic mean into a function that already expects
- * n-per-group double-penalises sample size and systematically understates power.
+ * Uses the reciprocal form to avoid overflowing nA*nB for very large finite inputs.
  */
 export function effectiveNPerGroup(nA: number, nB: number): number {
   if (!Number.isFinite(nA) || !Number.isFinite(nB) || nA <= 0 || nB <= 0) return 0;
-  return (2 * nA * nB) / (nA + nB);
+  return 2 / (1 / nA + 1 / nB);
 }
 
 /** Minimum per-group sample for a target power. Returns Infinity for a zero effect. */
@@ -72,20 +79,16 @@ export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05)
   const za = normalQuantile(1 - alpha / 2);
   const zb = normalQuantile(power);
   const approx = Math.max(2, Math.ceil((2 * (za + zb) ** 2) / (d * d)));
-  const limit = 10_000_000;
-  if (approx > limit) {
+  if (!Number.isFinite(approx) || approx > MAX_SUPPORTED_SAMPLE) {
     throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
   }
 
-  // The closed form is only a starting point. It can land on either side of
-  // the true threshold because twoSampleTPower includes a small-df correction.
-  // Find a powered upper bound, then binary-search the first powered integer.
   let hi = approx;
   while (twoSampleTPower(d, hi, alpha) < power) {
-    if (hi >= limit) {
+    if (hi >= MAX_SUPPORTED_SAMPLE) {
       throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
     }
-    hi = Math.min(limit, Math.max(hi + 1, Math.ceil(hi * 1.5)));
+    hi = Math.min(MAX_SUPPORTED_SAMPLE, Math.max(hi + 1, Math.ceil(hi * 1.5)));
   }
 
   let lo = 2;
@@ -105,7 +108,8 @@ export function minSamplePaired(effectSize: number, power = 0.8, alpha = 0.05): 
   if (d === 0) return Infinity;
   const za = normalQuantile(1 - alpha / 2);
   const zb = normalQuantile(power);
-  return Math.max(6, Math.ceil((za + zb) ** 2 / (d * d)) + 2);
+  const required = Math.max(6, Math.ceil((za + zb) ** 2 / (d * d)) + 2);
+  return requireSupportedSample(required, "Required paired sample size");
 }
 
 /** Smallest standardised effect this sample could detect at the given power. */
@@ -114,8 +118,15 @@ export function detectableEffect(nPerGroup: number, power = 0.8, alpha = 0.05): 
   requireProbability("power", power);
   requireProbability("alpha", alpha);
   if (nPerGroup < 2) return Infinity;
-  let lo = 0.001;
-  let hi = 5;
+
+  let lo = 0;
+  let hi = 1;
+  while (twoSampleTPower(hi, nPerGroup, alpha) < power) {
+    if (hi >= MAX_SUPPORTED_EFFECT) {
+      throw new Error(`Detectable effect exceeds the supported search limit of ${MAX_SUPPORTED_EFFECT}.`);
+    }
+    hi = Math.min(MAX_SUPPORTED_EFFECT, hi * 2);
+  }
   for (let i = 0; i < 80; i += 1) {
     const mid = (lo + hi) / 2;
     if (twoSampleTPower(mid, nPerGroup, alpha) < power) lo = mid;
@@ -133,7 +144,8 @@ export function minSampleForCorrelation(r: number, power = 0.8, alpha = 0.05): n
   const z = 0.5 * Math.log((1 + rho) / (1 - rho));
   const za = normalQuantile(1 - alpha / 2);
   const zb = normalQuantile(power);
-  return Math.ceil(((za + zb) / z) ** 2 + 3);
+  const required = Math.ceil(((za + zb) / z) ** 2 + 3);
+  return requireSupportedSample(required, "Required correlation sample size");
 }
 
 export function assess(effectSize: number, nPerGroup: number, alpha = 0.05, target = 0.8): PowerResult {
