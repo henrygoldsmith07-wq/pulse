@@ -141,6 +141,15 @@ export class HypothesisTracker {
     return hypothesis;
   }
 
+  /** Removes hypotheses whose originating evidence was deleted. */
+  pruneByIds(ids: ReadonlySet<string>): number {
+    let removed = 0;
+    for (const id of ids) {
+      if (this.hypotheses.delete(id)) removed += 1;
+    }
+    return removed;
+  }
+
   size(): number {
     return this.hypotheses.size;
   }

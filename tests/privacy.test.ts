@@ -29,6 +29,8 @@ import type { Finding } from "../src/discovery/finding.js";
 import type { InsightHistorySnapshot } from "../src/history/insight-history.js";
 import type { CausalLibrarySnapshot } from "../src/hypotheses/library.js";
 import type { FeedbackSnapshot } from "../src/recommendations/feedback.js";
+import { Pulse } from "../src/pulse.js";
+import type { Hypothesis } from "../src/hypotheses/tracker.js";
 
 const clock = (): number => Date.parse("2025-07-01T12:00:00Z");
 
@@ -210,6 +212,80 @@ describe("deletion", () => {
     expect(store.size).toBe(0);
     expect(result.sourcesRevoked.sort()).toEqual(["reflect", "revise"]);
     expect(consent.list().every((grant) => !grant.granted)).toBe(true);
+  });
+
+  it("loads the experiment store once per Pulse boot", async () => {
+    let loads = 0;
+    const pulse = new Pulse({
+      experimentsAdapter: {
+        async load() {
+          loads += 1;
+          return { designs: [], results: [] };
+        },
+        async save() {},
+      },
+    });
+
+    await pulse.load();
+    expect(loads).toBe(1);
+  });
+
+  it("cascades source deletion through hypotheses, experiments and calibration", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "deletion-derived-cascade" });
+    pulse.discover();
+
+    const origin = pulse.findings().find((finding) => finding.sources.length > 0);
+    expect(origin).toBeDefined();
+    const source = origin!.sources[0]!;
+
+    const hypothesis: Hypothesis = {
+      id: "hyp-privacy-cascade",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      statement: "A claim whose origin will be forgotten.",
+      originFindingId: origin!.id,
+      exposureMetricId: origin!.metricIds[1] ?? null,
+      outcomeMetricId: origin!.metricIds[0]!,
+      predictedDirection: "increase",
+      predictedEffect: 0.4,
+      status: "proposed",
+      history: [],
+      experimentIds: [],
+      knownConfounders: [],
+    };
+    pulse.hypotheses.add(hypothesis);
+    const design = pulse.designExperiment(hypothesis.id, {
+      startDate: "2027-01-01",
+      minSamplePerCondition: 2,
+      maxDurationDays: 14,
+    });
+    pulse.recordDeviation({
+      designId: design.id,
+      date: "2027-01-02",
+      kind: "missed-assigned",
+      detail: "privacy cascade test",
+    });
+    pulse.calibration.record({
+      grade: "moderate",
+      claimId: origin!.id,
+      resolvedAs: "held",
+      at: "2026-01-02T00:00:00.000Z",
+    });
+
+    expect(pulse.hypotheses.get(hypothesis.id)).toBeDefined();
+    expect(pulse.getDesign(design.id)).toBeDefined();
+    expect(pulse.calibration.listRecords().some((record) => record.claimId === origin!.id)).toBe(true);
+
+    const report = await pulse.forgetSource(source);
+    expect(report.invalidatedHypotheses).toContain(hypothesis.id);
+    expect(pulse.hypotheses.get(hypothesis.id)).toBeUndefined();
+    expect(pulse.getDesign(design.id)).toBeUndefined();
+    expect(pulse.experimentResultsList().some((result) => result.experimentId === design.id)).toBe(false);
+    expect(pulse.calibration.listRecords().some((record) => record.claimId === origin!.id)).toBe(false);
+
+    const exported = pulse.export({ includeSensitive: true });
+    expect(exported.hypotheses.some((entry) => entry.id === hypothesis.id)).toBe(false);
+    expect(exported.experimentDesigns.some((entry) => entry.id === design.id)).toBe(false);
   });
 
   it("drops the findings that depended on a deleted source, end to end", async () => {

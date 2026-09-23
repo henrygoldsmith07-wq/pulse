@@ -180,6 +180,18 @@ export class CalibrationLedger {
     return this.records.map((record) => ({ ...record }));
   }
 
+  /**
+   * Privacy primitive: remove resolutions for claims whose supporting evidence
+   * was deleted, then rebuild the de-duplication index from what remains.
+   */
+  pruneByClaimIds(claimIds: ReadonlySet<string>): number {
+    const before = this.records.length;
+    this.records = this.records.filter((record) => !claimIds.has(record.claimId));
+    this.resolvedClaimIds.clear();
+    for (const record of this.records) this.resolvedClaimIds.add(record.claimId);
+    return before - this.records.length;
+  }
+
   size(): number {
     return this.records.length;
   }

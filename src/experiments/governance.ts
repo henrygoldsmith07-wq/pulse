@@ -223,6 +223,13 @@ export class DeviationLedger {
       .sort((a, b) => a.date.localeCompare(b.date) || a.seq - b.seq);
   }
 
+  /** Removes protocol-deviation rows for experiments deleted by privacy cascades. */
+  pruneByDesignIds(designIds: ReadonlySet<string>): number {
+    const before = this.entries.length;
+    this.entries = this.entries.filter((entry) => !designIds.has(entry.designId));
+    return before - this.entries.length;
+  }
+
   /** Per-kind counts for one design, all four kinds always present. */
   countByKind(designId: string): Record<DeviationKind, number> {
     const counts = Object.fromEntries(DEVIATION_SEVERITY_ORDER.map((kind) => [kind, 0])) as Record<DeviationKind, number>;
