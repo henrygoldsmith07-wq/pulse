@@ -96,7 +96,15 @@ describe("self-assessment over a live engine", () => {
     if (recs.length < 5) return;
     recs.forEach((rec, index) => {
       pulse.respondToRecommendation(rec.id, index % 2 === 0 ? "try-this" : "already-doing-this");
-      if (index < 5) pulse.recordRecommendationOutcome(rec.id, index < 4);
+      if (index < 5) {
+        // Subjective feedback is intentionally not a measurement. Use the
+        // metric-backed channel so self-assessment only grades real outcomes.
+        pulse.value.recordMeasuredOutcome(rec.id, {
+          baselineValue: 0.5,
+          observedValue: index < 4 ? 0.6 : 0.4,
+          window: { from: "2026-03-01", to: "2026-03-14" },
+        });
+      }
     });
     const report = pulse.selfAssessment();
     expect(report.totals.recommendationsCompleted).toBe(5);
