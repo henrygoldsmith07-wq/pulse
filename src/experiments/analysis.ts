@@ -25,7 +25,7 @@ import { mannWhitneyU, pairedTTest, welchTTest, wilcoxonSignedRank, type Compari
 import { mean, slope } from "../statistics/descriptive.js";
 import { intervalCrossesZero, type Interval } from "../statistics/effects.js";
 import { gradeConfidence, causalityCaveat, type ConfidenceAssessment } from "../statistics/confidence.js";
-import { twoSampleTPower } from "../statistics/power.js";
+import { effectiveNPerGroup, twoSampleTPower } from "../statistics/power.js";
 import { benjaminiHochberg } from "../statistics/multiple.js";
 import { adaptiveEndDate } from "./calendar.js";
 import type { StopDecision } from "./stopping.js";
@@ -269,7 +269,7 @@ export function analyseExperiment(
 
   const observedEffect = comparison.effect.value;
   const differenceCi = comparison.differenceCi ?? null;
-  const harmonicN = (2 * groupA.length * groupB.length) / (groupA.length + groupB.length) / 2;
+  const effectivePerGroupN = effectiveNPerGroup(groupA.length, groupB.length);
 
   // --- outcomes and family correction (P1 #12) ---------------------------
   // The primary is the hypothesis's own outcome and the only one that may
@@ -340,7 +340,7 @@ export function analyseExperiment(
     };
   });
 
-  const achievedPower = twoSampleTPower(primarySpec.predictedEffect, Math.max(2, harmonicN));
+  const achievedPower = twoSampleTPower(primarySpec.predictedEffect, Math.max(2, effectivePerGroupN));
 
   // --- verdict ----------------------------------------------------------
   let verdict: ExperimentVerdict;

@@ -30,7 +30,7 @@ import {
 } from "../src/statistics/comparisons.js";
 import { partialCorrelation, pearson, residualise, spearman } from "../src/statistics/correlation.js";
 import { benjaminiHochberg, bonferroni, holmBonferroni, pairwiseFamilySize } from "../src/statistics/multiple.js";
-import { detectableEffect, minSamplePerGroup, twoSampleTPower } from "../src/statistics/power.js";
+import { detectableEffect, effectiveNPerGroup, isAdequatelyPowered, minSamplePerGroup, twoSampleTPower } from "../src/statistics/power.js";
 import { bootstrapCi, createRng, normalDeviate, permutationTest } from "../src/statistics/random.js";
 import { cohensD, hedgesG, magnitudeForD, rankBiserial } from "../src/statistics/effects.js";
 import { causalityCaveat, gradeConfidence } from "../src/statistics/confidence.js";
@@ -355,6 +355,17 @@ describe("power and sample size", () => {
     // d = 0.8 needs ~26 per group.
     expect(minSamplePerGroup(0.8, 0.8, 0.05)).toBeGreaterThanOrEqual(24);
     expect(minSamplePerGroup(0.8, 0.8, 0.05)).toBeLessThanOrEqual(29);
+  });
+
+  it("treats equal group sizes as n per group, not n/2", () => {
+    expect(effectiveNPerGroup(64, 64)).toBe(64);
+    expect(effectiveNPerGroup(40, 80)).toBeCloseTo(160 / 3, 12);
+    expect(effectiveNPerGroup(0, 40)).toBe(0);
+
+    // d=0.5 with 64 observations in each group is the classic ~80% design.
+    expect(twoSampleTPower(0.5, effectiveNPerGroup(64, 64))).toBeGreaterThan(0.78);
+    expect(isAdequatelyPowered(64, 64, 0.5)).toBe(true);
+    expect(isAdequatelyPowered(8, 8, 0.5)).toBe(false);
   });
 
   it("computes power that rises with sample size and effect", () => {

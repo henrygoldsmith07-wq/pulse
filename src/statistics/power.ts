@@ -28,6 +28,18 @@ export function twoSampleTPower(effectSize: number, nPerGroup: number, alpha = 0
   return normalCdf(ncp - crit) + normalCdf(-ncp - crit);
 }
 
+/**
+ * Effective per-group sample size for two unequal independent groups.
+ *
+ * This is the harmonic mean of nA and nB. For equal groups n vs n it is n,
+ * not n/2. Passing half the harmonic mean into a function that already expects
+ * n-per-group double-penalises sample size and systematically understates power.
+ */
+export function effectiveNPerGroup(nA: number, nB: number): number {
+  if (!Number.isFinite(nA) || !Number.isFinite(nB) || nA <= 0 || nB <= 0) return 0;
+  return (2 * nA * nB) / (nA + nB);
+}
+
 /** Minimum per-group sample for a target power. Returns Infinity for a zero effect. */
 export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05): number {
   const d = Math.abs(effectSize);
@@ -91,6 +103,5 @@ export function assess(effectSize: number, nPerGroup: number, alpha = 0.05, targ
  * refuses to publish either verdict when this returns false.
  */
 export function isAdequatelyPowered(nA: number, nB: number, expectedEffect = 0.5, alpha = 0.05): boolean {
-  const harmonic = (2 * nA * nB) / (nA + nB);
-  return twoSampleTPower(expectedEffect, harmonic / 2, alpha) >= 0.5;
+  return twoSampleTPower(expectedEffect, effectiveNPerGroup(nA, nB), alpha) >= 0.5;
 }

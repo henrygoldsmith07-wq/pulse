@@ -16,6 +16,7 @@ import { normaliseEvent, type NormaliseContext } from "../src/events/normalise.j
 import type { PulseEvent } from "../src/events/schema.js";
 import { addDays } from "../src/events/time.js";
 import { createRng, normalDeviate } from "../src/statistics/random.js";
+import { effectiveNPerGroup, twoSampleTPower } from "../src/statistics/power.js";
 import type { Finding } from "../src/discovery/finding.js";
 
 const registry = createDefaultRegistry();
@@ -282,7 +283,11 @@ describe("experiment analysis", () => {
     expect(result.adherence.conditionASessions).toBeGreaterThan(0);
     expect(result.adherence.conditionBSessions).toBeGreaterThan(0);
     expect(result.blocks.length).toBeGreaterThanOrEqual(4);
-    expect(result.achievedPower).toBeGreaterThan(0);
+    const effectiveN = effectiveNPerGroup(
+      result.adherence.conditionASessions,
+      result.adherence.conditionBSessions,
+    );
+    expect(result.achievedPower).toBeCloseTo(twoSampleTPower(0.45, effectiveN), 12);
     expect(result.secondaryComparison).not.toBeNull();
   });
 
