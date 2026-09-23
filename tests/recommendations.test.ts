@@ -293,8 +293,10 @@ describe("recommendation outcome learning", () => {
     expect(value.recommendation?.confidence.level).toBe("moderate");
     expect(value.recommendation?.causalStatus).toBe("association");
     expect(value.latestResponse).toBe("try-this");
-    // V2: recordOutcome is subjective feedback; only recordMeasuredOutcome advances.
+    // V2: recordOutcome is subjective feedback; only a real metric measurement
+    // may populate the measured outcome channel.
     expect(value.stage).toBe("followed");
+    expect(value.outcome).toBeNull();
     expect(value.followedAt).toBeTruthy();
     expect(value.laterEvidence[0]?.eventCount).toBe(3);
     // Provenance preserves actual metric IDs honestly.
@@ -316,8 +318,115 @@ describe("recommendation outcome learning", () => {
     expect(value.stage).toBe("measured");
     expect(value.outcomeHistory).toHaveLength(1);
     expect(value.outcomeHistory[0]?.delta).toBeCloseTo(0.10, 5);
-    expect(value.outcomeHistory[0]?.meetsThreshold).toBeNull(); // no minimum set
-    expect(value.outcome).toBe("helped"); // derived from positive delta
+    expect(value.outcomeHistory[0]?.meetsThreshold).toBe(true); // no threshold: use target direction
+    expect(value.outcome).toBe("helped");
+  });
+
+  it("increments revision when lifecycle stages change so queued persistence cannot skip them", () => {
+    const [recommendation] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
+    const tracker = new RecommendationValueTracker(clock);
+    tracker.recommended(recommendation!.id, recommendation);
+
+    const beforeAccepted = tracker.revision;
+    tracker.accepted(recommendation!.id);
+    expect(tracker.revision).toBeGreaterThan(beforeAccepted);
+
+    const beforeFollowed = tracker.revision;
+    tracker.followed(recommendation!.id);
+    expect(tracker.revision).toBeGreaterThan(beforeFollowed);
+
+    const value = tracker.valueOf(recommendation!.id)!;
+    expect(value.acceptedAt).toBeTruthy();
+    expect(value.followedAt).toBeTruthy();
+  });
+
+  it("stores aggregate adherence through the tracker instead of bypassing the V2 ledger", () => {
+    const [recommendation] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
+    const tracker = new RecommendationValueTracker(clock);
+    tracker.recommended(recommendation!.id, recommendation);
+
+    const before = tracker.revision;
+    const value = tracker.setAdherenceScore(recommendation!.id, 5 / 7);
+
+    expect(tracker.revision).toBeGreaterThan(before);
+    expect(value.adherenceScore).toBeCloseTo(5 / 7, 10);
+    expect(value.adherence).toBeCloseTo(5 / 7, 10);
+    expect(value.stage).toBe("followed");
+    expect(value.acceptedAt).toBeTruthy();
+    expect(value.followedAt).toBeTruthy();
+    // Aggregate data must not invent seven boolean observations.
+    expect(value.adherenceHistory).toHaveLength(0);
+  });
+
+  it("preserves experiment provenance without counting the source experiment twice", () => {
+    const [base] = rankRecommendations([], [supportedExperiment], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+    });
+    expect(base).toBeTruthy();
+
+    const tracker = new RecommendationValueTracker(clock, undefined, registry);
+    tracker.recommended(base!.id, base!);
+    expect(tracker.valueOf(base!.id)?.provenance.experimentId).toBe("e1");
+
+    // Attaching the exact experiment that already created this recommendation
+    // is provenance, not new evidence. It must not inflate confidence again.
+    tracker.recordExperimentEvidence(base!.id, supportedExperiment);
+    const learning = tracker.learningFor(base!.id, ["study.accuracy"]);
+    expect(learning).toBeNull();
+  });
+
+  it("applies later controlled experiment evidence to action confidence, not observational hypothesis weight", () => {
+    const [base] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+    });
+    const tracker = new RecommendationValueTracker(clock, undefined, registry);
+    tracker.recommended(base!.id, base!);
+
+    tracker.recordExperimentEvidence(base!.id, supportedExperiment);
+    const learning = tracker.learningFor(base!.id, base!.metricIds)!;
+
+    expect(learning.channelsUsed).toContain("experiment");
+    expect(learning.channelsUsed).not.toContain("observational-outcome");
+    expect(learning.actionConfidenceMultiplier).toBeGreaterThan(1);
+    expect(learning.hypothesisEvidenceMultiplier).toBe(1);
+
+    const [adapted] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+      value: tracker,
+    });
+    expect(adapted!.factors.evidenceConfidence).toBeGreaterThan(base!.factors.evidenceConfidence);
+  });
+
+  it("uses adherence history to demote an action that repeatedly proves impractical", () => {
+    const [base] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+    });
+    const tracker = new RecommendationValueTracker(clock, undefined, registry);
+    tracker.recommended(base!.id, base!);
+    tracker.recordAdherence(base!.id, false, "missed");
+    tracker.recordAdherence(base!.id, false, "missed");
+    tracker.recordAdherence(base!.id, false, "missed");
+
+    const learning = tracker.learningFor(base!.id, base!.metricIds)!;
+    expect(learning.channelsUsed).toContain("adherence");
+    expect(learning.feasibilityMultiplier).toBeLessThan(1);
+
+    const [adapted] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+      value: tracker,
+    });
+    expect(adapted!.factors.relevance).toBeLessThan(base!.factors.relevance);
+    expect(adapted!.factors.evidenceConfidence).toBeCloseTo(base!.factors.evidenceConfidence, 10);
   });
 
   it("uses a neutral prior so one feedback only moves ranking modestly", () => {
@@ -329,6 +438,24 @@ describe("recommendation outcome learning", () => {
 
     const [adapted] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01", value: tracker });
     expect(adapted!.score).toBeLessThanOrEqual(base!.score + 0.001);
+  });
+
+  it("never counts subjective 'helped' feedback as a measured outcome", () => {
+    const [recommendation] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
+    const tracker = new RecommendationValueTracker(clock);
+    tracker.recommended(recommendation!.id, recommendation);
+    tracker.respond(recommendation!.id, "try-this");
+    tracker.recordOutcome(recommendation!.id, true, "felt better");
+
+    const value = tracker.valueOf(recommendation!.id)!;
+    const funnel = tracker.funnel();
+
+    expect(value.outcome).toBeNull();
+    expect(value.outcomeHistory).toHaveLength(0);
+    expect(funnel.measured).toBe(0);
+    expect(funnel.helped).toBe(0);
+    expect(funnel.helpRate).toBe(0);
+    expect(funnel.valueScore).toBe(0);
   });
 
   it("user-reported contradictory outcomes do NOT reduce causal evidence confidence", () => {

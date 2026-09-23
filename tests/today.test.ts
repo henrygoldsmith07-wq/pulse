@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { normaliseEvent, type NormaliseContext } from "../src/events/normalise.js";
 import { addDays, eachLocalDate } from "../src/events/time.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
-import { buildTodayBrief } from "../src/reports/today.js";
+import { buildTodayBrief, describeSignalStatus } from "../src/reports/today.js";
 import type { PulseEvent } from "../src/events/schema.js";
 
 const registry = createDefaultRegistry();
@@ -63,6 +63,68 @@ describe("Today decision brief", () => {
     expect(brief.dataState.status).toBe("missing");
     expect(brief.headline).toMatch(/No recent evidence/);
     expect(brief.normal).toHaveLength(0);
+  });
+
+
+
+  it("never invents a reassuring or negative sleep state when the comparison is missing", () => {
+    const events = eachLocalDate("2025-01-01", "2025-01-10").map((date) => attempt(date, 0.7));
+    const brief = buildTodayBrief({
+      registry,
+      today: "2025-02-01",
+      events,
+      timezone: "UTC",
+      now: () => Date.parse("2025-02-01T12:00:00Z"),
+    });
+
+    const summary = describeSignalStatus(brief, "sleep", "Sleep");
+    expect(summary).toMatch(/not enough recent data/i);
+    expect(summary).not.toMatch(/below your current baseline|within their usual range/i);
+  });
+
+  it("describes a real signal anomaly by its measured direction", () => {
+    const brief = buildTodayBrief({
+      registry,
+      today: "2025-03-11",
+      events: eachLocalDate("2025-03-05", "2025-03-11").map((date) => attempt(date, 0.7)),
+      timezone: "UTC",
+      now: () => Date.parse("2025-03-11T12:00:00Z"),
+    });
+    const summary = describeSignalStatus(
+      {
+        ...brief,
+        unusual: [
+          {
+            metricId: "health.sleep_duration",
+            date: "2025-03-11",
+            value: 6.1,
+            expected: 7.5,
+            robustZ: -4.2,
+            direction: "below",
+            severity: "notable",
+            windowSize: 35,
+          },
+        ],
+      },
+      "sleep",
+      "Sleep",
+    );
+
+    expect(summary).toMatch(/unusual recent reading below its personal baseline/i);
+    expect(summary).toMatch(/before acting on it/i);
+  });
+
+  it("does not treat partial overall coverage as proof that a signal is normal", () => {
+    const brief = buildTodayBrief({
+      registry,
+      today: "2025-03-11",
+      events: [attempt("2025-03-10", 0.7), attempt("2025-03-11", 0.72)],
+      qualities: [{ source: "revise", grade: "poor", score: 0.2, issues: [{ severity: "critical", message: "Sync is stale", remedy: "Run a sync" }] } as never],
+      timezone: "UTC",
+      now: () => Date.parse("2025-03-11T12:00:00Z"),
+    });
+
+    expect(describeSignalStatus(brief, "sleep", "Sleep")).toMatch(/cannot confidently call sleep normal or unusual/i);
   });
 
   it("marks degraded sources as a partial-evidence state", () => {

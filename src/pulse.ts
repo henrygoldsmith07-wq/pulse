@@ -938,13 +938,10 @@ export class Pulse {
     this.persistRecommendationValue();
   }
 
-  /** Direct adherence update for a recommendation (e.g., pill taken 5/7 days). */
+  /** Direct aggregate adherence update for a recommendation (for example, 5/7 days). */
   setRecommendationAdherence(id: string, adherence: number): void {
-    const v = this.value.valueOf(id);
-    if (!v) return;
-    // Reuse internal ensure via valueOf clone is not mutable, so fetch live and update
-    const live = (this.value as unknown as { values: Map<string, unknown> }).values.get(id) as { adherence: number | null } | undefined;
-    if (live) live.adherence = Math.max(0, Math.min(1, adherence));
+    if (!this.value.valueOf(id)) return;
+    this.value.setAdherenceScore(id, adherence);
     this.persistRecommendationValue();
   }
 
@@ -1185,8 +1182,9 @@ export class Pulse {
    * using the frozen ExpectedOutcomeTarget and the event store. Does NOT
    * trust caller-supplied baseline/observed values — reads the store directly.
    *
-   * Returns null when no accepted recommendation with an evaluable target
-   * exists, or when there is insufficient data in either window.
+   * Returns null when there is no accepted evaluable target. When the target
+   * exists but the windows are still too thin, returns an unevaluable result
+   * without advancing the recommendation to "measured".
    */
   async evaluateRecommendationOutcome(recommendationId: string): Promise<OutcomeEvaluationResult | null> {
     const value = this.value.valueOf(recommendationId);
@@ -1201,15 +1199,17 @@ export class Pulse {
       acceptedAt: value.acceptedAt,
       evaluationWindowDays: target.evaluationWindowDays,
       baselineWindowDays: target.baselineWindowDays,
+      timezone: this.timezone,
+      now: this.now,
     });
 
-    // Record the result on the value ledger (channel 3 only).
-    this.value.recordMeasuredOutcome(recommendationId, {
-      observedValue: evaluation.record.observedValue,
-      baselineValue: evaluation.record.baselineValue,
-      window: evaluation.record.window,
-      note: evaluation.reason,
-    });
+    // "Insufficient data" is a diagnostic state, not a measurement. Filing it
+    // as channel 3 would inflate the funnel and teach the ranking from nulls.
+    if (!evaluation.evaluable) return evaluation;
+
+    // Preserve the deterministic evaluator's provenance verbatim: sample
+    // counts, metric-definition version, quality score and evaluator version.
+    this.value.recordMeasuredOutcomeRecord(recommendationId, evaluation.record);
     this.persistRecommendationValue();
     return evaluation;
   }
@@ -1219,6 +1219,7 @@ export class Pulse {
     const result = this.experimentResults.get(designId);
     if (!result) return;
     this.value.recordExperimentEvidence(recommendationId, result);
+    this.persistRecommendationValue();
   }
 
   evidenceMetrics(): EvidenceMetrics {

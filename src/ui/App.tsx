@@ -19,7 +19,7 @@ import type { RejectedClaim } from "../search/evidence-search.js";
 import type { RecommendationResponse } from "../recommendations/value.js";
 import type { Recommendation } from "../recommendations/rank.js";
 import type { DiscoveryReport } from "../discovery/engine.js";
-import type { TodayBrief } from "../reports/today.js";
+import { describeSignalStatus, type TodayBrief } from "../reports/today.js";
 import { relationshipSubject } from "../discovery/relationship.js";
 import { derivePeriods } from "../experiments/design.js";
 import { FindingCard, REPLICATION_LABEL } from "./FindingCard.js";
@@ -422,7 +422,6 @@ export function App({ pulse }: AppProps): React.JSX.Element {
         {tab === "today" ? (
           <TodayPanel
             discovery={discovery}
-            quality={quality}
             recommendations={recommendations}
             todayBrief={todayBrief}
             brief={brief}
@@ -642,7 +641,6 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
 function TodayPanel({
   discovery,
-  quality,
   recommendations,
   todayBrief,
   brief,
@@ -652,7 +650,6 @@ function TodayPanel({
   onOpenAsk,
 }: {
   discovery: DiscoveryReport;
-  quality: ReturnType<Pulse["quality"]>;
   recommendations: Recommendation[];
   todayBrief: TodayBrief;
   brief: ReturnType<Pulse["weeklyBrief"]>;
@@ -674,15 +671,7 @@ function TodayPanel({
   } else {
     threeThings.push("No new association has cleared the evidence bar this week.");
   }
-  const sleepUnusual = todayBrief.unusual.some((anomaly) => anomaly.metricId?.toLowerCase().includes("sleep"));
-  const sleepQualityPoor = quality.some((source) => String(source.source).toLowerCase().includes("sleep") && source.grade !== "good");
-  if (sleepUnusual || sleepQualityPoor) {
-    threeThings.push("Sleep is below your current baseline.");
-  } else if (todayBrief.normal.length > 0) {
-    threeThings.push(todayBrief.normal[0]!.statement);
-  } else {
-    threeThings.push("Sleep and other core signals are within their usual range.");
-  }
+  threeThings.push(describeSignalStatus(todayBrief, "sleep", "Sleep"));
   if (!hasRevisionFinding) {
     threeThings.push("No evidence justifies changing your revision method this week.");
   } else {
