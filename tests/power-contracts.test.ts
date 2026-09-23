@@ -33,6 +33,15 @@ describe("power-analysis contract integrity", () => {
     expect(() => detectableEffect(-1)).toThrow(/nPerGroup/);
   });
 
+  it("rejects impossible correlation coefficients but accepts perfect correlation", () => {
+    for (const r of [-1.000001, 1.000001, -2, 2]) {
+      expect(() => minSampleForCorrelation(r)).toThrow(/between -1 and 1/i);
+    }
+    expect(minSampleForCorrelation(1)).toBe(4);
+    expect(minSampleForCorrelation(-1)).toBe(4);
+    expect(minSampleForCorrelation(0)).toBe(Infinity);
+  });
+
   it("never returns a sample size that fails its own requested power", () => {
     for (const effect of [0.2, 0.35, 0.5, 0.8]) {
       for (const target of [0.6, 0.8, 0.95]) {
