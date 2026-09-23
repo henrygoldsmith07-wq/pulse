@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   assess,
   detectableEffect,
+  effectiveNPerGroup,
   minSampleForCorrelation,
   minSamplePaired,
   minSamplePerGroup,
@@ -38,14 +39,27 @@ describe("power-analysis contract integrity", () => {
         const n = minSamplePerGroup(effect, target, 0.05);
         expect(Number.isInteger(n)).toBe(true);
         expect(twoSampleTPower(effect, n, 0.05)).toBeGreaterThanOrEqual(target);
-        if (n > 2) {
-          expect(twoSampleTPower(effect, n - 1, 0.05)).toBeLessThan(target);
-        }
+        if (n > 2) expect(twoSampleTPower(effect, n - 1, 0.05)).toBeLessThan(target);
       }
     }
   });
 
-  it("fails loudly when the requested design is beyond the supported search range", () => {
+  it("fails loudly when any requested design exceeds the supported sample range", () => {
     expect(() => minSamplePerGroup(0.00001, 0.99, 0.05)).toThrow(/search limit/i);
+    expect(() => minSamplePaired(1e-12, 0.99, 0.05)).toThrow(/sample-size limit/i);
+    expect(() => minSampleForCorrelation(1e-12, 0.99, 0.05)).toThrow(/sample-size limit/i);
+  });
+
+  it("expands detectable-effect search instead of silently returning the old hard cap", () => {
+    const effect = detectableEffect(2, 0.999999, 0.05);
+    expect(effect).toBeGreaterThan(5);
+    expect(twoSampleTPower(effect, 2, 0.05)).toBeGreaterThanOrEqual(0.999999 - 1e-12);
+  });
+
+  it("computes effective sample size without overflowing huge finite group counts", () => {
+    const huge = Number.MAX_VALUE / 4;
+    const effective = effectiveNPerGroup(huge, huge);
+    expect(Number.isFinite(effective)).toBe(true);
+    expect(effective).toBeCloseTo(huge, 10);
   });
 });
