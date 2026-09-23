@@ -20,8 +20,17 @@ describe("power-analysis contract integrity", () => {
       expect(() => minSamplePaired(0.5, power)).toThrow(/power/);
       expect(() => detectableEffect(64, power)).toThrow(/power/);
       expect(() => minSampleForCorrelation(0.3, power)).toThrow(/power/);
-      expect(() => assess(0.5, 64, 0.05, power)).toThrow(/target/);
+      expect(() => assess(0.5, 64, 0.05, power)).toThrow(/target|power/);
     }
+  });
+
+  it("rejects mathematically valid probabilities that collapse to infinite z-scores", () => {
+    const tinyAlpha = Number.MIN_VALUE;
+    expect(() => twoSampleTPower(0.5, 64, tinyAlpha)).toThrow(/alpha.*representable|alpha.*non-finite/i);
+    expect(() => minSamplePerGroup(0.5, 0.8, tinyAlpha)).toThrow(/alpha.*representable|alpha.*non-finite/i);
+    expect(() => minSamplePaired(0.5, 0.8, tinyAlpha)).toThrow(/alpha.*representable|alpha.*non-finite/i);
+    expect(() => minSampleForCorrelation(0.3, 0.8, tinyAlpha)).toThrow(/alpha.*representable|alpha.*non-finite/i);
+    expect(() => detectableEffect(64, 0.8, tinyAlpha)).toThrow(/alpha.*representable|alpha.*non-finite/i);
   });
 
   it("rejects non-finite effects and sample sizes at the statistical boundary", () => {

@@ -31,6 +31,33 @@ function requireProbability(name: string, value: number): number {
   return value;
 }
 
+/**
+ * Converts a probability to a z score but refuses floating-point boundary
+ * collapse. Values can be mathematically inside (0, 1) while being so close to
+ * an endpoint that a derived probability such as 1-alpha/2 rounds to exactly
+ * 1. Treating the resulting Infinity as evidence would silently corrupt power
+ * gates and preregistered sample sizes.
+ */
+function finiteQuantile(probability: number, context: string): number {
+  if (!(probability > 0 && probability < 1)) {
+    throw new Error(`${context} is outside the numerically representable open probability interval.`);
+  }
+  const z = normalQuantile(probability);
+  if (!Number.isFinite(z)) {
+    throw new Error(`${context} produces a non-finite normal quantile.`);
+  }
+  return z;
+}
+
+function criticalValues(power: number, alpha: number): { za: number; zb: number } {
+  requireProbability("power", power);
+  requireProbability("alpha", alpha);
+  return {
+    za: finiteQuantile(1 - alpha / 2, "alpha"),
+    zb: finiteQuantile(power, "power"),
+  };
+}
+
 function requireSampleSize(name: string, value: number): number {
   requireFinite(name, value);
   if (value < 0) throw new Error(`${name} must be non-negative, got ${value}.`);
@@ -56,7 +83,7 @@ export function twoSampleTPower(effectSize: number, nPerGroup: number, alpha = 0
   if (nPerGroup < 2) return 0;
   const ncp = Math.abs(effectSize) * Math.sqrt(nPerGroup / 2);
   const df = 2 * nPerGroup - 2;
-  const crit = normalQuantile(1 - alpha / 2) * (1 + 1 / (4 * df));
+  const crit = finiteQuantile(1 - alpha / 2, "alpha") * (1 + 1 / (4 * df));
   return normalCdf(ncp - crit) + normalCdf(-ncp - crit);
 }
 
@@ -72,12 +99,9 @@ export function effectiveNPerGroup(nA: number, nB: number): number {
 /** Minimum per-group sample for a target power. Returns Infinity for a zero effect. */
 export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05): number {
   const d = Math.abs(requireFinite("effectSize", effectSize));
-  requireProbability("power", power);
-  requireProbability("alpha", alpha);
+  const { za, zb } = criticalValues(power, alpha);
   if (d === 0) return Infinity;
 
-  const za = normalQuantile(1 - alpha / 2);
-  const zb = normalQuantile(power);
   const approx = Math.max(2, Math.ceil((2 * (za + zb) ** 2) / (d * d)));
   if (!Number.isFinite(approx) || approx > MAX_SUPPORTED_SAMPLE) {
     throw new Error(`Required sample size exceeds the supported search limit for effectSize=${d}, power=${power}, alpha=${alpha}.`);
@@ -103,11 +127,8 @@ export function minSamplePerGroup(effectSize: number, power = 0.8, alpha = 0.05)
 /** Minimum number of pairs for a paired/crossover design. */
 export function minSamplePaired(effectSize: number, power = 0.8, alpha = 0.05): number {
   const d = Math.abs(requireFinite("effectSize", effectSize));
-  requireProbability("power", power);
-  requireProbability("alpha", alpha);
+  const { za, zb } = criticalValues(power, alpha);
   if (d === 0) return Infinity;
-  const za = normalQuantile(1 - alpha / 2);
-  const zb = normalQuantile(power);
   const required = Math.max(6, Math.ceil((za + zb) ** 2 / (d * d)) + 2);
   return requireSupportedSample(required, "Required paired sample size");
 }
@@ -115,8 +136,7 @@ export function minSamplePaired(effectSize: number, power = 0.8, alpha = 0.05): 
 /** Smallest standardised effect this sample could detect at the given power. */
 export function detectableEffect(nPerGroup: number, power = 0.8, alpha = 0.05): number {
   requireSampleSize("nPerGroup", nPerGroup);
-  requireProbability("power", power);
-  requireProbability("alpha", alpha);
+  criticalValues(power, alpha);
   if (nPerGroup < 2) return Infinity;
 
   let lo = 0;
@@ -138,22 +158,19 @@ export function detectableEffect(nPerGroup: number, power = 0.8, alpha = 0.05): 
 /** Minimum sample per group for a correlation of magnitude `r`. */
 export function minSampleForCorrelation(r: number, power = 0.8, alpha = 0.05): number {
   const rho = Math.abs(requireFinite("r", r));
-  requireProbability("power", power);
-  requireProbability("alpha", alpha);
+  const { za, zb } = criticalValues(power, alpha);
   if (rho > 1) throw new Error(`r must lie between -1 and 1, got ${r}.`);
   if (rho === 0) return Infinity;
   // |r| = 1 is a valid perfect correlation. Fisher's z tends to Infinity,
   // so the asymptotic formula reaches its minimum usable correlation sample.
   if (rho === 1) return 4;
   const z = 0.5 * Math.log((1 + rho) / (1 - rho));
-  const za = normalQuantile(1 - alpha / 2);
-  const zb = normalQuantile(power);
   const required = Math.ceil(((za + zb) / z) ** 2 + 3);
   return requireSupportedSample(required, "Required correlation sample size");
 }
 
 export function assess(effectSize: number, nPerGroup: number, alpha = 0.05, target = 0.8): PowerResult {
-  requireProbability("target", target);
+  criticalValues(target, alpha);
   return {
     power: twoSampleTPower(effectSize, nPerGroup, alpha),
     detectableEffect: detectableEffect(nPerGroup, target, alpha),
