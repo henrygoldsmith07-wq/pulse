@@ -52,15 +52,44 @@ export function magnitudeForR(r: number): Magnitude {
   return "large";
 }
 
+function assertFinite(name: string, value: number): void {
+  if (!Number.isFinite(value)) throw new Error(`${name} must be finite, got ${String(value)}.`);
+}
+
+function assertNonNegativeSd(name: string, value: number): void {
+  assertFinite(name, value);
+  if (value < 0) throw new Error(`${name} must be non-negative, got ${value}.`);
+}
+
+function assertSampleCount(name: string, value: number): void {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${name} must be a positive safe integer count, got ${String(value)}.`);
+  }
+}
+
 export function pooledSd(sdA: number, nA: number, sdB: number, nB: number): number {
-  if (nA + nB - 2 <= 0) return NaN;
-  return Math.sqrt(((nA - 1) * sdA * sdA + (nB - 1) * sdB * sdB) / (nA + nB - 2));
+  assertNonNegativeSd("sdA", sdA);
+  assertNonNegativeSd("sdB", sdB);
+  assertSampleCount("nA", nA);
+  assertSampleCount("nB", nB);
+  const df = nA + nB - 2;
+  if (df <= 0) throw new Error("Pooled standard deviation requires at least one residual degree of freedom.");
+  const variance = ((nA - 1) * sdA * sdA + (nB - 1) * sdB * sdB) / df;
+  if (!Number.isFinite(variance)) throw new Error("Pooled variance is outside the supported finite range.");
+  return Math.sqrt(variance);
 }
 
 export function cohensD(meanA: number, sdA: number, nA: number, meanB: number, sdB: number, nB: number): number {
+  assertFinite("meanA", meanA);
+  assertFinite("meanB", meanB);
   const sp = pooledSd(sdA, nA, sdB, nB);
-  if (!Number.isFinite(sp) || sp === 0) return 0;
-  return (meanA - meanB) / sp;
+  if (sp === 0) {
+    if (meanA === meanB) return 0;
+    throw new Error("Cohen's d is undefined when pooled standard deviation is zero and group means differ.");
+  }
+  const d = (meanA - meanB) / sp;
+  if (!Number.isFinite(d)) throw new Error("Cohen's d is outside the supported finite range.");
+  return d;
 }
 
 /**
@@ -69,17 +98,28 @@ export function cohensD(meanA: number, sdA: number, nA: number, meanB: number, s
  * optional here.
  */
 export function hedgesG(d: number, nA: number, nB: number): number {
+  assertFinite("d", d);
+  assertSampleCount("nA", nA);
+  assertSampleCount("nB", nB);
   const df = nA + nB - 2;
-  if (df <= 0) return d;
+  if (df <= 0) throw new Error("Hedges' g requires at least one residual degree of freedom.");
   const j = 1 - 3 / (4 * df - 1);
-  return d * j;
+  const g = d * j;
+  if (!Number.isFinite(g)) throw new Error("Hedges' g is outside the supported finite range.");
+  return g;
 }
 
 /** Approximate CI for a standardised mean difference (Hedges 1981). */
 export function standardisedDifferenceCi(g: number, nA: number, nB: number, z = 1.959963985): Interval {
+  assertFinite("g", g);
+  assertFinite("z", z);
+  if (z <= 0) throw new Error(`z must be positive, got ${z}.`);
+  assertSampleCount("nA", nA);
+  assertSampleCount("nB", nB);
   const df = nA + nB - 2;
-  if (df <= 0) return { low: NaN, high: NaN, level: 0.95 };
+  if (df <= 0) throw new Error("Standardised-difference CI requires at least one residual degree of freedom.");
   const se = Math.sqrt((nA + nB) / (nA * nB) + (g * g) / (2 * df));
+  if (!Number.isFinite(se)) throw new Error("Standardised-difference standard error is outside the supported finite range.");
   return { low: g - z * se, high: g + z * se, level: 0.95 };
 }
 
