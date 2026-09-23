@@ -140,7 +140,11 @@ export function minSampleForCorrelation(r: number, power = 0.8, alpha = 0.05): n
   const rho = Math.abs(requireFinite("r", r));
   requireProbability("power", power);
   requireProbability("alpha", alpha);
-  if (rho === 0 || rho >= 1) return Infinity;
+  if (rho > 1) throw new Error(`r must lie between -1 and 1, got ${r}.`);
+  if (rho === 0) return Infinity;
+  // |r| = 1 is a valid perfect correlation. Fisher's z tends to Infinity,
+  // so the asymptotic formula reaches its minimum usable correlation sample.
+  if (rho === 1) return 4;
   const z = 0.5 * Math.log((1 + rho) / (1 - rho));
   const za = normalQuantile(1 - alpha / 2);
   const zb = normalQuantile(power);
