@@ -408,9 +408,13 @@ export function analyseExperiment(
     evidenceClass: "experiment",
     sampleSize: groupA.length + groupB.length,
     effectMagnitude: Math.abs(observedEffect),
-    adjustedP: comparison.pValue,
+    // Confidence must use the same multiplicity-corrected primary evidence as
+    // the verdict. Passing the raw p-value here would let an experiment become
+    // "inconclusive after correction" while still receiving a confidence boost
+    // for supposedly surviving that correction.
+    adjustedP: primaryAdjustedP ?? comparison.pValue,
     dataQuality: options.dataQuality ?? 0.8,
-    familySize: 1,
+    familySize: outcomeSpecs.length,
     // Before/after cannot rule out drift or anything else that changed with it.
     uncontrolledConfounders: design.type === "before-after" ? 2 : 0,
   });
