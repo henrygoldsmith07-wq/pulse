@@ -25,7 +25,7 @@ import {
 } from "../src/ask/classifier.js";
 import { parseQuestion } from "../src/ask/intents.js";
 import { REGEX_CONFIDENCE_THRESHOLD } from "../src/ask/intents.js";
-import { UNUSUAL_PARAPHRASES, DETERMINISTIC_HITS, type ParaphraseCase } from "../src/ask/corpus.js";
+import { UNUSUAL_PARAPHRASES, DETERMINISTIC_HITS, type ParaphraseCase } from "./fixtures/classifier-corpus.js";
 
 const registry = createDefaultRegistry();
 

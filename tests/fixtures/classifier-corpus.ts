@@ -10,7 +10,7 @@
  * values, notes, or health information are included.
  */
 
-import type { Intent } from "./intents.js";
+import type { Intent } from "../../src/ask/intents.js";
 
 export interface ParaphraseCase {
   question: string;
