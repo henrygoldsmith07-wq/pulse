@@ -1,5 +1,5 @@
-﻿/**
- * The Pulse UI.
+/**
+ * The Pulse UI shell.
  *
  * Deliberately thin. Every number rendered here was computed by the engine;
  * this layer chooses what to show and in what order, and nothing else. That
@@ -7,10 +7,14 @@
  *
  * The evidence view leads, not a dashboard: the first thing on screen is what
  * Pulse believes and why, with the caveats attached rather than buried.
+ *
+ * What lives here is the shell itself: the tab model, the primary/secondary
+ * navigation, the state App owns across views, and the panels that are specific
+ * to it. Tab bodies that stand on their own have been moved to `./panels/` so
+ * this file stays the shell rather than becoming the application.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Connector, SourceConsentStatus } from "../connectors/types.js";
 import type { Pulse } from "../pulse.js";
 import type { Finding } from "../discovery/finding.js";
 import type { InsightChange, InsightScanRecord } from "../history/insight-history.js";
@@ -29,6 +33,9 @@ import { ProductTrustPanel, type FeedbackAction } from "./ProductTrustPanel.js";
 import { StatisticalInspector } from "./StatisticalInspector.js";
 import { AiSettingsSection } from "./AiSettings.js";
 import { AccountSettingsSection } from "./AccountSettings.js";
+import { TimelinePanel } from "./panels/TimelinePanel.js";
+import { AskPanel } from "./panels/AskPanel.js";
+import { SourcesPanel } from "./panels/SourcesPanel.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
 
 // "evidence" is the evidence graph; the searchable trail of findings and
@@ -914,42 +921,6 @@ function HistoryPanel({
   );
 }
 
-function TimelinePanel({ pulse }: { pulse: Pulse }): React.JSX.Element {
-  const timeline = useMemo(() => pulse.timeline(), [pulse]);
-  const recent = timeline.days.slice(-14).reverse();
-
-  return (
-    <section role="tabpanel" id="panel-timeline" aria-labelledby="tab-timeline" tabIndex={-1}>
-      <h2>Cross-app timeline</h2>
-      <p className="muted">
-        {timeline.totalEvents} events from {timeline.sources.length} sources. Showing the last {recent.length} days with
-        data.
-      </p>
-      <table>
-        <caption className="visually-hidden">Recent daily activity across all connected sources</caption>
-        <thead>
-          <tr>
-            <th scope="col">Date</th>
-            <th scope="col">Events</th>
-            <th scope="col">Sources</th>
-            <th scope="col">Active minutes</th>
-          </tr>
-        </thead>
-        <tbody>
-          {recent.map((day) => (
-            <tr key={day.date}>
-              <th scope="row">{day.date}</th>
-              <td>{day.totalEvents}</td>
-              <td>{day.sources.join(", ") || "â€”"}</td>
-              <td>{Math.round(day.activeMinutes)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
-  );
-}
-
 function ExperimentsPanel({
   pulse,
   revision,
@@ -1207,85 +1178,6 @@ function ExperimentsPanel({
           );
         })
       )}
-    </section>
-  );
-}
-
-const SUGGESTED_QUESTIONS = [
-  "When do I revise most effectively?",
-  "Does exercise affect study accuracy?",
-  "Which method produces the best retention?",
-  "What changed this week?",
-  "What should I test next?",
-];
-
-function AskPanel({ pulse, initialQuestion = "" }: { pulse: Pulse; initialQuestion?: string }): React.JSX.Element {
-  const [question, setQuestion] = useState(initialQuestion);
-  const [answer, setAnswer] = useState<ReturnType<Pulse["ask"]> | null>(null);
-
-  const submit = (value: string): void => {
-    setQuestion(value);
-    setAnswer(pulse.ask(value));
-  };
-
-  return (
-    <section role="tabpanel" id="panel-ask" aria-labelledby="tab-ask" tabIndex={-1}>
-      <h2>Ask Pulse</h2>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit(question);
-        }}
-      >
-        <label htmlFor="ask-input">Ask a question about your own data</label>
-        <input
-          id="ask-input"
-          type="text"
-          value={question}
-          onChange={(event) => setQuestion(event.target.value)}
-          placeholder="When do I revise most effectively?"
-        />
-        <button type="submit">Ask</button>
-      </form>
-
-      <ul className="suggestions">
-        {SUGGESTED_QUESTIONS.map((suggestion) => (
-          <li key={suggestion}>
-            <button type="button" onClick={() => submit(suggestion)}>
-              {suggestion}
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      {answer ? (
-        <div className="card" aria-live="polite">
-          <h3>{answer.question}</h3>
-          <p>{answer.statement}</p>
-          {answer.evidence.length > 0 ? (
-            <>
-              <h4>Based on</h4>
-              <ul>
-                {answer.evidence.map((evidence) => (
-                  <li key={evidence.description}>{evidence.description}</li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-          {answer.caveats.length > 0 ? (
-            <>
-              <h4>Caveats</h4>
-              <ul>
-                {answer.caveats.map((caveat) => (
-                  <li key={caveat} className="warn">
-                    {caveat}
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-        </div>
-      ) : null}
     </section>
   );
 }
@@ -1666,182 +1558,6 @@ function ScanDetail({
         </ul>
       )}
     </article>
-  );
-}
-
-function downloadResearchExport(pulse: Pulse): void {
-  const payload = JSON.stringify(pulse.researchExport(), null, 2);
-  const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `pulse-research-export-${new Date().toISOString().slice(0, 10)}.json`;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
-
-/**
- * The source app's own Pulse gate, read live from its storage. A revoked flag
- * is shown as "paused at source" so a source the user switched off in its own
- * app is visibly stopped here, not silently quiet. Sources without an app-side
- * gate (Forq, French Practice) say so rather than pretending to be consented.
- */
-function AppSideConsent({ connector }: { connector: Connector }): React.JSX.Element {
-  const status: SourceConsentStatus | null | undefined = connector.consentStatus?.();
-  if (!status) {
-    return (
-      <p className="muted">
-        App-side opt-in: <strong>none</strong> â€” this source shares whenever it has data.
-      </p>
-    );
-  }
-  if (status.kind === "server") {
-    return (
-      <p className="muted">
-        App-side opt-in: <strong>gated server-side</strong> â€” {status.message}
-      </p>
-    );
-  }
-  if (status.granted) {
-    return (
-      <p className="muted">
-        App-side opt-in: <strong>granted</strong> â€” {status.message}
-      </p>
-    );
-  }
-  return (
-    <p className="warn">
-      App-side opt-in: <strong>paused at source</strong> â€” {status.message}
-    </p>
-  );
-}
-
-function SourcesPanel({
-  pulse,
-  quality,
-  onChange,
-}: {
-  pulse: Pulse;
-  quality: ReturnType<Pulse["quality"]>;
-  onChange: () => void;
-}): React.JSX.Element {
-  const connectors = pulse.listConnectors();
-  const qualityBySource = new Map(quality.map((entry) => [String(entry.source), entry]));
-  const dashboard = pulse.connectorDashboard({ windowDays: 30 });
-
-  return (
-    <section role="tabpanel" id="panel-sources" aria-labelledby="tab-sources" tabIndex={-1}>
-      <section className="connector-dashboard" aria-labelledby="connector-dashboard-title">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">Connector health dashboard</p>
-            <h2 id="connector-dashboard-title">Are the inputs still telling the truth?</h2>
-          </div>
-          <span className="status status--controlled">{dashboard.summary.healthy}/{dashboard.summary.connected} healthy</span>
-        </div>
-        <div className="connector-health-grid">
-          {/* Health is about the inputs actually feeding the analysis. Every
-              known source is registered, connected or not; the list of ones
-              you could add is the "Connected sources" section below. */}
-          {dashboard.cards.filter((card) => card.connected).map((card) => (
-            <article className="connector-health-card" key={String(card.source)}>
-              <div className="section-heading"><strong>{card.name}</strong><span className={`status status--${card.freshness === "fresh" ? "controlled" : card.freshness === "unknown" ? "checked-balanced" : "uncontrolled"}`}>{card.freshness}</span></div>
-              <p className="muted">{card.eventCount} events · {card.daysWithData}/{card.coverageDays} days covered</p>
-              {card.attention.length ? <details><summary>Recovery guidance ({card.attention.length})</summary><ul>{card.attention.map((item) => <li key={item.message} className={item.severity === "critical" ? "warn" : "muted"}>{item.message}{item.remedy ? ` â€” ${item.remedy}` : ""}</li>)}</ul></details> : <p className="muted">No recovery action needed.</p>}
-            </article>
-          ))}
-        </div>
-        {dashboard.blackoutDays.length ? <p className="muted">Shared quiet days are treated as a possible blackout, not five separate connector faults: {dashboard.blackoutDays.length} day(s) in the window.</p> : null}
-      </section>
-
-      <section className="card" aria-labelledby="research-export-title">
-        <h2 id="research-export-title">Research export</h2>
-        <p className="muted">
-          A de-identified, statistics-first snapshot for sharing with a researcher or a study: findings with effect
-          sizes, confidence intervals and corrected p-values, experiment verdicts, and data coverage. No raw events, no
-          free text, no authored beliefs, and no sensitive sources.
-        </p>
-        <div className="actions">
-          <button type="button" onClick={() => downloadResearchExport(pulse)}>
-            Download research export
-          </button>
-        </div>
-      </section>
-
-      <h2>Connected sources</h2>
-      <p className="muted">
-        Pulse processes everything on this device. Each source is connected separately, can be revoked at any time, and
-        its data can be deleted on its own.
-      </p>
-
-      {connectors.map((connector) => {
-        const grant = pulse.consent.get(connector.id);
-        const health = qualityBySource.get(String(connector.id));
-        return (
-          <article key={String(connector.id)} className="card">
-            <h3>{connector.name}</h3>
-            <p>{connector.description}</p>
-            {connector.requiresExplicitPermission ? (
-              <p className="warn">This source holds sensitive personal data and must be granted on its own.</p>
-            ) : null}
-
-            <h4>What Pulse would read</h4>
-            <ul>
-              {connector.scopes.map((scope) => (
-                <li key={scope.id}>
-                  {scope.description}
-                  {scope.readsContent ? <span className="warn"> (derived from what you wrote)</span> : null}
-                </li>
-              ))}
-            </ul>
-
-            <p>
-              Status: <strong>{grant?.granted ? "connected" : "not connected"}</strong>
-              {health ? (
-                <>
-                  {" "}
-                  â€” data quality <strong>{health.grade}</strong> ({health.eventCount} events)
-                </>
-              ) : null}
-            </p>
-            <AppSideConsent connector={connector} />
-
-            {health && health.issues.length > 0 ? (
-              <ul>
-                {health.issues.map((issue) => (
-                  <li key={issue.message} className={issue.severity === "info" ? "muted" : "warn"}>
-                    {issue.message}
-                    {issue.remedy ? <span className="muted"> â€” {issue.remedy}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-
-            <div className="actions">
-              {grant?.granted ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void pulse.forgetSource(connector.id).then(onChange);
-                  }}
-                >
-                  Revoke and delete all {connector.name} data
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    pulse.connect(connector.id);
-                    onChange();
-                  }}
-                >
-                  Connect {connector.name}
-                </button>
-              )}
-            </div>
-          </article>
-        );
-      })}
-    </section>
   );
 }
 

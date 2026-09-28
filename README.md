@@ -66,7 +66,7 @@ Analytics is completely independent of the UI. Everything under `src/` except
 | `ai/` | The narrow AI boundary and its numeric guard |
 | `ask/` | Natural-language question parsing and deterministic answering |
 | `synthetic/` | Benchmark users with known ground truth |
-| `ui/` | A thin React layer that renders what the engine computed |
+| `ui/` | A thin React layer that renders what the engine computed; `ui/panels/` holds the tab bodies that stand on their own |
 
 ## How Pulse avoids fooling you
 
