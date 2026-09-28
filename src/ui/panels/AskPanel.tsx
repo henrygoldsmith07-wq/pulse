@@ -6,7 +6,7 @@
  * numeric guard in `src/ai/guard.ts`.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Pulse } from "../../pulse.js";
 
 export const SUGGESTED_QUESTIONS = [
@@ -27,6 +27,17 @@ export function AskPanel({ pulse, initialQuestion = "" }: { pulse: Pulse; initia
   // synchronous and behaves exactly as before.
   const [pending, setPending] = useState(false);
 
+  // The classify call is a network round trip the user can abandon by changing
+  // tab. Without this guard the promise still resolves after unmount and React
+  // warns about setting state on a component that is gone.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const submit = (value: string): void => {
     setQuestion(value);
     if (!pulse.classifier) {
@@ -36,8 +47,12 @@ export function AskPanel({ pulse, initialQuestion = "" }: { pulse: Pulse; initia
     setPending(true);
     void pulse
       .askWithClassifier(value)
-      .then(setAnswer)
-      .finally(() => setPending(false));
+      .then((resolved) => {
+        if (mounted.current) setAnswer(resolved);
+      })
+      .finally(() => {
+        if (mounted.current) setPending(false);
+      });
   };
 
   return (

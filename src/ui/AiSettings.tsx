@@ -38,7 +38,13 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
   const [loadedKey, setLoadedKey] = useState("");
   const [classifierEnabled, setClassifierEnabled] = useState(false);
   const [classifierUrl, setClassifierUrl] = useState("");
+  // Two separate states, mirroring `loadedKey`/`apiKey` above. Using one state
+  // for both meant the "•••••••• (stored)" placeholder was itself truthy in
+  // submit(), so saving an untouched token form wrote that placeholder string
+  // into the encrypted record and destroyed the real token. The display value
+  // never belongs in the value that gets saved.
   const [classifierToken, setClassifierToken] = useState("");
+  const [loadedClassifierToken, setLoadedClassifierToken] = useState("");
 
   useEffect(() => {
     void loadAiSettings().then((saved: AiSettings) => {
@@ -49,7 +55,7 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
       if (saved.apiKey) setLoadedKey("•••••••• (stored)");
       if (saved.classifierFallback?.enabled) setClassifierEnabled(true);
       if (saved.classifierFallback?.url) setClassifierUrl(saved.classifierFallback.url);
-      if (saved.classifierFallback?.token) setClassifierToken("•••••••• (stored)");
+      if (saved.classifierFallback?.token) setLoadedClassifierToken("•••••••• (stored)");
     });
   }, []);
 
@@ -74,12 +80,13 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
       const previous = await loadAiSettings();
       if (previous.classifierFallback) settings.classifierFallback = previous.classifierFallback;
       if (classifierEnabled) {
+        // An empty input means "keep whatever is already stored", exactly as
+        // the BYOK key does above. The placeholder is NOT a value.
+        const token = classifierToken.trim() || previous.classifierFallback?.token;
         settings.classifierFallback = {
           enabled: true,
-          url: classifierUrl || previous.classifierFallback?.url,
-          ...(classifierToken || previous.classifierFallback?.token
-            ? { token: classifierToken || previous.classifierFallback?.token }
-            : {}),
+          url: classifierUrl.trim() || previous.classifierFallback?.url,
+          ...(token ? { token } : {}),
         };
       } else {
         delete settings.classifierFallback;
@@ -214,13 +221,13 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
               value={classifierUrl}
               onChange={(event) => setClassifierUrl(event.target.value)}
             />
-            <label htmlFor="classifier-token">{classifierToken ? "Replace stored token" : "Token (optional)"}</label>
+            <label htmlFor="classifier-token">{loadedClassifierToken ? "Replace stored token" : "Token (optional)"}</label>
             <input
               id="classifier-token"
               type="password"
               autoComplete="off"
-              placeholder={classifierToken || "Only if your endpoint needs one"}
-              value={classifierToken === "•••••••• (stored)" ? "" : classifierToken}
+              placeholder={loadedClassifierToken || "Only if your endpoint needs one"}
+              value={classifierToken}
               onChange={(event) => setClassifierToken(event.target.value)}
             />
           </div>

@@ -28,7 +28,12 @@ import {
   type ClassifierTelemetry,
 } from "../src/ask/classifier.js";
 import { parseQuestion, resolveIntent } from "../src/ask/intents.js";
-import { resolveClassifierClient } from "../src/ai/settings.js";
+import {
+  loadAiSettings,
+  resolveClassifierClient,
+  saveAiSettings,
+  type SimpleStorage,
+} from "../src/ai/settings.js";
 
 const registry = createDefaultRegistry();
 
@@ -427,5 +432,53 @@ describe("classifier consent gate", () => {
         classifierFallback: { enabled: true, url: "https://x.test/v1" },
       }),
     ).not.toBeNull();
+  });
+});
+
+/**
+ * Round-trips the consent through the encrypted settings store, which is where
+ * a real regression bit: the token field's "•••••••• (stored)" placeholder was
+ * held in the same state as the input value, so re-saving without retyping
+ * persisted the placeholder string and destroyed the stored token.
+ */
+describe("classifier consent persistence", () => {
+  function memStore(): SimpleStorage {
+    const map = new Map<string, string>();
+    return {
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, value) => void map.set(key, value),
+    };
+  }
+
+  it("round-trips a consent through save and load", async () => {
+    const store = memStore();
+    await saveAiSettings(
+      { mode: "offline", classifierFallback: { enabled: true, url: "https://x.test/v1", token: "secret" } },
+      store,
+    );
+    const loaded = await loadAiSettings(store);
+    expect(loaded.classifierFallback?.enabled).toBe(true);
+    expect(loaded.classifierFallback?.url).toBe("https://x.test/v1");
+    expect(loaded.classifierFallback?.token).toBe("secret");
+  });
+
+  it("is absent by default, so a fresh install sends nothing", async () => {
+    const loaded = await loadAiSettings(memStore());
+    expect(loaded.classifierFallback).toBeUndefined();
+  });
+
+  it("degrades to a null client when the token cannot be decrypted", async () => {
+    const store = memStore();
+    await saveAiSettings(
+      { mode: "offline", classifierFallback: { enabled: true, url: "https://x.test/v1" } },
+      store,
+    );
+    // A different device key (storage moved between profiles) fails
+    // authentication; it must fall back to offline, not to a live egress.
+    const elsewhere = memStore();
+    await saveAiSettings({ mode: "byok", provider: "nvidia", apiKey: "k" }, elsewhere);
+    const loaded = await loadAiSettings(elsewhere);
+    expect(loaded.classifierFallback).toBeUndefined();
+    expect(resolveClassifierClient(loaded)).toBeNull();
   });
 });
