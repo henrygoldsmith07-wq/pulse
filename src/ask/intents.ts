@@ -17,7 +17,7 @@
 
 import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
 import type { ClassifierClient, ClassifierResult } from "./classifier.js";
-import { CLASSIFIER_TAXONOMY_VERSION } from "./classifier.js";
+import { CLASSIFIER_TAXONOMY_VERSION, ClassifierCache } from "./classifier.js";
 
 export type Intent =
   | "best-time"
@@ -109,12 +109,22 @@ const RULES: IntentRule[] = [
 ];
 
 /**
- * Module-level classifier cache. classifier.dev is only hit on the slow path, and
- * identical re-asks (e.g. "when do I revise best?") should not repeat the call
- * within a session. TTL keeps entries warm but not stale.
+ * Shared session cache for classifier results.
+ *
+ * This delegates to the single `ClassifierCache` implementation in
+ * classifier.ts rather than keeping a second copy of the TTL constant and the
+ * eviction logic here — the earlier version had both, and the tested one was
+ * dead code while the live one was untested.
+ *
+ * Created lazily: `new ClassifierCache()` at module scope runs while
+ * classifier.ts may still be initialising, which makes the class reference
+ * undefined (`not a constructor`). A getter defers construction to first use.
  */
-const CLASSIFIER_CACHE_TTL_MS = 1000 * 60 * 5;
-const classifierCache = new Map<string, { result: ClassifierResult; expiresAt: number }>();
+let cacheInstance: ClassifierCache | undefined;
+function sharedClassifierCache(): ClassifierCache {
+  cacheInstance ??= new ClassifierCache();
+  return cacheInstance;
+}
 
 /**
  * Minimum regex weight required to trust the deterministic parse without
@@ -124,75 +134,80 @@ const classifierCache = new Map<string, { result: ClassifierResult; expiresAt: n
 export const REGEX_CONFIDENCE_THRESHOLD = 0.7 as const;
 
 /**
- * Parses a question, consulting classifier.dev only when the deterministic
- * regex rules did not produce a confident result.
+ * Resolves a question to an intent, consulting classifier.dev only when the
+ * deterministic regex rules did not produce a confident result.
+ *
+ * ASYNC BY DESIGN. The previous implementation fired the classify call and
+ * returned the deterministic parse immediately, so a classifier result could
+ * only ever affect a *second*, byte-identical ask — a semantic fallback that
+ * never fires on the question the user actually typed. This awaits the call so
+ * the first ask gets the benefit.
  *
  * - The classifier is never consulted when the regex already matched an intent
- *   with weight ≥ REGEX_CONFIDENCE_THRESHOLD.
- * - classifier.dev returns only an intent label and confidence; Pulse then
- *   runs its normal deterministic answer pipeline for that intent.
+ *   with weight >= REGEX_CONFIDENCE_THRESHOLD. That fast path is awaited-free
+ *   and still resolves without a microtask hop in practice.
+ * - classifier.dev returns only an intent label and confidence; Pulse then runs
+ *   its normal deterministic answer pipeline for that intent.
  * - Privacy: only the bare question text is sent — no event history, connector
  *   payloads, metric values, or private notes.
  *
- * `classifier` is optional. When absent (the default / offline mode) behaviour
- * is identical to the original deterministic-only parser.
+ * Failure is fail-closed: a network error, timeout, malformed response or
+ * low-confidence label all leave the deterministic parse in place. `classifier`
+ * is optional; without it this is exactly the original deterministic parser.
  */
-export function parseQuestion(
+export async function resolveIntent(
   raw: string,
   registry: MetricRegistry,
   classifier?: ClassifierClient,
-): ParsedQuestion {
-  const deterministic = parseQuestionDeterministic(raw, registry);
+  cache: ClassifierCache = sharedClassifierCache(),
+): Promise<ParsedQuestion> {
+  const deterministic = parseQuestion(raw, registry);
 
   // Fast path: deterministic parse is confident enough — no network.
   if (deterministic.parseConfidence >= REGEX_CONFIDENCE_THRESHOLD) {
     return deterministic;
   }
 
-  // Slow path: unresolved question. Consult the classifier cache first so a
-  // second identical question never blocks on the network.
-  if (classifier) {
-    const cached = classifierCache.get(raw);
-    if (cached && Date.now() <= cached.expiresAt && cached.result.intent !== "unknown" && cached.result.intent !== deterministic.intent) {
-      return {
-        ...deterministic,
-        intent: cached.result.intent,
-        parseConfidence: 0.5,
-        classifierFallback: true,
-      };
-    }
+  if (!classifier) return deterministic;
+
+  // A prior identical question may already be answered. Reuse it rather than
+  // paying for a second call.
+  const cached = cache.get(raw);
+  if (cached && cached.intent !== "unknown" && cached.intent !== deterministic.intent) {
+    return { ...deterministic, intent: cached.intent, parseConfidence: cached.confidence, classifierFallback: true };
   }
 
-  // No classifier configured: stay deterministic, return the regex result.
-  if (!classifier) {
+  const result = await classifier
+    .classify({ taxonomy: CLASSIFIER_TAXONOMY_VERSION, question: raw })
+    .catch((): ClassifierResult => ({
+      intent: "unknown",
+      confidence: 0,
+      taxonomyVersion: CLASSIFIER_TAXONOMY_VERSION,
+      outcome: "error",
+    }));
+
+  // Cache the outcome either way, so a failing endpoint is not retried on every
+  // re-ask of the same question.
+  cache.set(raw, result);
+
+  // A low-confidence or unknown label leaves the deterministic parse alone.
+  if (result.intent === "unknown" || result.intent === deterministic.intent) {
     return deterministic;
   }
 
-  // Fire-and-forget the classify call. parseQuestion stays synchronous: if
-  // the classifier responds in time, the cache will be warm for the next
-  // identical question; if it hangs or fails, the deterministic result is
-  // used and the user is never blocked.
-  void classifier
-    .classify({ taxonomy: CLASSIFIER_TAXONOMY_VERSION, question: raw })
-    .then((result) => {
-      classifierCache.set(raw, { result, expiresAt: Date.now() + CLASSIFIER_CACHE_TTL_MS });
-    })
-    .catch(() => {
-      /* network failure: stay deterministic, cache a no-op entry to avoid
-         retrying the same question repeatedly */
-      classifierCache.set(raw, {
-        result: { intent: "unknown", confidence: 0, taxonomyVersion: CLASSIFIER_TAXONOMY_VERSION, outcome: "error" },
-        expiresAt: Date.now() + CLASSIFIER_CACHE_TTL_MS,
-      });
-    });
-
-  return deterministic;
+  return { ...deterministic, intent: result.intent, parseConfidence: result.confidence, classifierFallback: true };
 }
 
 /**
- * The core regex-based parser, unchanged. Extracted so the classifier wrapper
- * can delegate to it cleanly.
+ * The deterministic regex parser. This is the ONLY parser that can produce a
+ * confidence from the rules themselves; the classifier can only ever replace an
+ * `unknown` with a real intent, never re-weight a rule that already matched.
  */
+export function parseQuestion(raw: string, registry: MetricRegistry): ParsedQuestion {
+  return parseQuestionDeterministic(raw, registry);
+}
+
+/** The rule-walking implementation behind `parseQuestion`. */
 function parseQuestionDeterministic(raw: string, registry: MetricRegistry): ParsedQuestion {
   const text = raw.trim();
   const matchedTerms: string[] = [];

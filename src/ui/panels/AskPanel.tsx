@@ -21,9 +21,23 @@ export function AskPanel({ pulse, initialQuestion = "" }: { pulse: Pulse; initia
   const [question, setQuestion] = useState(initialQuestion);
   const [answer, setAnswer] = useState<ReturnType<Pulse["ask"]> | null>(null);
 
+  // The classifier path is async, so the answer arrives a tick later. The
+  // `pending` flag keeps the button honest instead of leaving the user
+  // wondering whether the click registered. Without a consent, `ask` is
+  // synchronous and behaves exactly as before.
+  const [pending, setPending] = useState(false);
+
   const submit = (value: string): void => {
     setQuestion(value);
-    setAnswer(pulse.ask(value));
+    if (!pulse.classifier) {
+      setAnswer(pulse.ask(value));
+      return;
+    }
+    setPending(true);
+    void pulse
+      .askWithClassifier(value)
+      .then(setAnswer)
+      .finally(() => setPending(false));
   };
 
   return (
@@ -43,7 +57,9 @@ export function AskPanel({ pulse, initialQuestion = "" }: { pulse: Pulse; initia
           onChange={(event) => setQuestion(event.target.value)}
           placeholder="When do I revise most effectively?"
         />
-        <button type="submit">Ask</button>
+        <button type="submit" disabled={pending}>
+          {pending ? "Asking…" : "Ask"}
+        </button>
       </form>
 
       <ul className="suggestions">

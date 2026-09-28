@@ -15,6 +15,7 @@ import type { Pulse } from "../pulse.js";
 import {
   loadAiSettings,
   resolveAiModel,
+  resolveClassifierClient,
   saveAiSettings,
   type AiMode,
   type AiSettings,
@@ -35,6 +36,9 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadedKey, setLoadedKey] = useState("");
+  const [classifierEnabled, setClassifierEnabled] = useState(false);
+  const [classifierUrl, setClassifierUrl] = useState("");
+  const [classifierToken, setClassifierToken] = useState("");
 
   useEffect(() => {
     void loadAiSettings().then((saved: AiSettings) => {
@@ -43,6 +47,9 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
       if (saved.model) setModel(saved.model);
       if (saved.baseUrl) setBaseUrl(saved.baseUrl);
       if (saved.apiKey) setLoadedKey("•••••••• (stored)");
+      if (saved.classifierFallback?.enabled) setClassifierEnabled(true);
+      if (saved.classifierFallback?.url) setClassifierUrl(saved.classifierFallback.url);
+      if (saved.classifierFallback?.token) setClassifierToken("•••••••• (stored)");
     });
   }, []);
 
@@ -61,8 +68,29 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
         settings.apiKey = existing.apiKey;
         if (!settings.model && existing.model) settings.model = existing.model;
       }
+      // Carried across deliberately: `settings` above is rebuilt from the mode
+      // fields only, so without this every save would silently revoke a
+      // classifier consent the user had already given.
+      const previous = await loadAiSettings();
+      if (previous.classifierFallback) settings.classifierFallback = previous.classifierFallback;
+      if (classifierEnabled) {
+        settings.classifierFallback = {
+          enabled: true,
+          url: classifierUrl || previous.classifierFallback?.url,
+          ...(classifierToken || previous.classifierFallback?.token
+            ? { token: classifierToken || previous.classifierFallback?.token }
+            : {}),
+        };
+      } else {
+        delete settings.classifierFallback;
+      }
+      if (settings.classifierFallback?.enabled && !settings.classifierFallback.url) {
+        throw new Error("The question classifier needs an endpoint before it can be enabled.");
+      }
       await saveAiSettings(settings);
       pulse.setAiModel(resolveAiModel(settings));
+      // Saving re-installs (or removes) the Ask classifier from the same record.
+      pulse.setClassifier(resolveClassifierClient(settings));
       setStatus(statusLine(settings.mode));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -153,6 +181,51 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
           />
         </div>
       ) : null}
+
+      {/*
+        A SEPARATE switch from the mode radios above, and deliberately so.
+        Those govern narration; this governs question ROUTING. It is the only
+        part of Pulse that sends something you typed to a third party, so it
+        gets its own explicit consent, its own endpoint, and its own off state
+        that is independent of whether narration is offline, local or BYOK.
+      */}
+      <fieldset className="ai-settings__classifier">
+        <legend>Question routing (sends text off this device)</legend>
+        <label className="ai-settings__mode">
+          <input
+            type="checkbox"
+            checked={classifierEnabled}
+            onChange={(event) => setClassifierEnabled(event.target.checked)}
+          />
+          <span>
+            <strong>Semantic question fallback</strong> — when Pulse cannot parse a question with its own rules, it
+            sends the question text (truncated, and nothing else — no events, no metrics, no notes) to the endpoint
+            below to pick one of the question types Pulse already knows how to answer. Off by default. The answer
+            itself is still computed on this device from your own data.
+          </span>
+        </label>
+        {classifierEnabled ? (
+          <div className="ai-settings__byok">
+            <label htmlFor="classifier-url">Classifier endpoint</label>
+            <input
+              id="classifier-url"
+              type="url"
+              placeholder="https://your-classifier.example/v1/intents"
+              value={classifierUrl}
+              onChange={(event) => setClassifierUrl(event.target.value)}
+            />
+            <label htmlFor="classifier-token">{classifierToken ? "Replace stored token" : "Token (optional)"}</label>
+            <input
+              id="classifier-token"
+              type="password"
+              autoComplete="off"
+              placeholder={classifierToken || "Only if your endpoint needs one"}
+              value={classifierToken === "•••••••• (stored)" ? "" : classifierToken}
+              onChange={(event) => setClassifierToken(event.target.value)}
+            />
+          </div>
+        ) : null}
+      </fieldset>
 
       {error ? (
         <p className="gate__error" role="alert">

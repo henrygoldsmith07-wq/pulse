@@ -30,7 +30,8 @@ limitation is stated next to it.
 4. **Local persistence** → localStorage/IndexedDB via `BlobStorage` (`encryption.ts`: `createLocalStorageBlobStorage`), encrypted adapters (`createEncryptedAdapter`), plain memory adapter (`store.ts:216`).
 5. **Share / research exports** → `export.ts`, `research-export.ts` (+ `assertNoRawContent` gate in `redaction.ts`), signed with `signExport` (`lifecycle.ts`).
 6. **AI provider calls** → prompt assembly strips free text per-source (`prepareForAi` in `redaction.ts`); answers are computed locally from statistics (`ask/answer.ts` — "under the numeric guard … it never produces [numbers] itself").
-7. **Telemetry** → `summariseForTelemetry` (`redaction.ts`, min cohort 5) — off-device summaries must pass small-cell suppression.
+7. **Classifier question routing (opt-in)** → `ask/classifier.ts`. When — and only when — the user turns on *Settings → AI → Question routing*, a question that Pulse's own regex rules cannot parse is sent to the endpoint the user configured, truncated to 500 characters, to be mapped onto one of the 9 intents Pulse already knows how to answer. Nothing else is sent: no events, no metrics, no notes, no answers. Off by default and independent of the narration mode, so an `offline` user can leave it off. See §4.6.
+8. **Telemetry** → `summariseForTelemetry` (`redaction.ts`, min cohort 5) — off-device summaries must pass small-cell suppression.
 
 ## 3. Adversaries
 
@@ -88,6 +89,17 @@ Legend: ✅ shipped mitigation · ⚠️ residual (see §5).
 | Information disclosure — private prose leaves the device in prompts | Per-source allowlist + `notes` stripped (`prepareForAi`, `redaction.ts`); sensitive sources default OFF for AI (`consent.ts`: `allowAiProcessing ?? !requiresExplicitPermission…`) | ✅ |
 | Hallucinated numbers presented as the user's data | Answers are composed locally from computed statistics; the model sits "under the numeric guard" and cannot originate figures (`ask/answer.ts` header) | ✅ |
 | Network observer reads payloads in transit | Transport security is delegated to the provider endpoint (HTTPS) | ⚠️ nothing above TLS is asserted in-repo; a malicious local proxy sees whatever the app sends (already text-free by the guards above) |
+
+### 4.6 Classifier question routing (entry point 7)
+
+| Threat | Mitigation | Reference |
+|---|---|---|
+| The user's typed questions leave the device without them knowing | Off by default; a dedicated consent switch separate from the narration mode, with its own endpoint field. `resolveClassifierClient` returns `null` unless `enabled` **and** a URL are both present, so a half-finished setting degrades to the deterministic parser rather than calling out | `ai/settings.ts` |
+| More than the question leaves the device | The request body is `{ taxonomy, question }` and nothing else. Truncated to 500 characters. No event data, metric values, connector payloads or free-text notes are in scope — the classifier infers *intent*, not answers | `ask/classifier.ts` (`MAX_QUESTION_LENGTH`, `classify`) |
+| A classifier response routes a question into an analysis it cannot support | Versioned taxonomy with mismatch rejection; only the 9 declared intents map, everything else degrades to `unknown`; confidence floor of 0.7; a 5s ceiling; malformed, non-2xx and network failures all fail closed to the deterministic parse | `ask/classifier.ts`, `ask/intents.ts` (`resolveIntent`) |
+| The classifier's answer is trusted as if it were the engine's | It never is. It returns an intent label only. Every number in the answer is then computed on-device by the existing `ask/answer.ts` pipeline, under the same numeric guard as the narration providers | `ask/answer.ts` (`answerFromParse`) |
+| Consent silently persists or silently disappears | Stored encrypted in the same record as the rest of the AI settings, and re-read on every boot, so clearing it revokes on next load. Saving the narration settings explicitly carries the consent across rather than dropping it | `ai/settings.ts`, `ui/AiSettings.tsx` |
+| A project-wide endpoint or token baked into the bundle | Nothing reads an env var for this path; the endpoint and optional token are entered at runtime and stored encrypted at rest, exactly like the BYOK keys | `ai/settings.ts` (`resolveClassifierClient`) |
 
 ## 5. Residual risks, stated plainly
 

@@ -19,7 +19,7 @@ import { compareGroups } from "../statistics/comparisons.js";
 import type { Finding } from "../discovery/finding.js";
 import type { Recommendation } from "../recommendations/rank.js";
 import type { Hypothesis } from "../hypotheses/tracker.js";
-import { parseQuestion, type Intent, type ParsedQuestion } from "./intents.js";
+import { parseQuestion, resolveIntent, type Intent, type ParsedQuestion } from "./intents.js";
 import type { ClassifierClient } from "./classifier.js";
 
 export interface AnswerEvidence {
@@ -60,8 +60,29 @@ const DECLINE_CAVEAT = "Pulse only answers questions it can support with your ow
 /** Matches the discovery engine's independence floor — see discovery/candidates. */
 const MIN_DISTINCT_DAYS = 14;
 
+/**
+ * The deterministic entry point. Never touches the network, so it stays
+ * synchronous and is what every offline caller uses.
+ */
 export function ask(question: string, context: AskContext): Answer {
-  const parse = parseQuestion(question, context.registry, context.classifier);
+  return answerFromParse(question, context, parseQuestion(question, context.registry));
+}
+
+/**
+ * The classifier-aware entry point. Awaits `resolveIntent` so a question the
+ * regex rules cannot parse is answered on the FIRST ask rather than the second.
+ *
+ * With no `classifier` configured this is identical to `ask` and makes no
+ * network call — it is safe to call unconditionally, but it is async because
+ * the classifier path may need one.
+ */
+export async function askWithClassifier(question: string, context: AskContext): Promise<Answer> {
+  const parse = await resolveIntent(question, context.registry, context.classifier);
+  return answerFromParse(question, context, parse);
+}
+
+/** Everything after intent resolution: the switch, and nothing classifier-aware. */
+function answerFromParse(question: string, context: AskContext, parse: ParsedQuestion): Answer {
   const base = { question, intent: parse.intent, findings: [], evidence: [], caveats: [], declined: false, parse };
 
   switch (parse.intent) {

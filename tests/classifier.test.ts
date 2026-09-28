@@ -27,8 +27,8 @@ import {
   type ClassifierResult,
   type ClassifierTelemetry,
 } from "../src/ask/classifier.js";
-import { parseQuestion } from "../src/ask/intents.js";
-import { REGEX_CONFIDENCE_THRESHOLD } from "../src/ask/intents.js";
+import { parseQuestion, resolveIntent } from "../src/ask/intents.js";
+import { resolveClassifierClient } from "../src/ai/settings.js";
 
 const registry = createDefaultRegistry();
 
@@ -317,17 +317,115 @@ describe("classifier cache", () => {
   });
 });
 
-describe("parseQuestion with classifier — deterministic fast path preserved", () => {
-  it("does not call the classifier when regex is confident", () => {
+describe("resolveIntent with a classifier - deterministic fast path preserved", () => {
+  const cache = new ClassifierCache();
+
+  it("does not call the classifier when the regex is already confident", async () => {
     const { client, fetchFn } = makeClient([]);
-    const parsed = parseQuestion("When do I revise most effectively?", registry, client);
+    const parsed = await resolveIntent("When do I revise most effectively?", registry, client, cache);
     expect(parsed.intent).toBe("best-time");
-    expect(parsed.parseConfidence).toBeGreaterThanOrEqual(REGEX_CONFIDENCE_THRESHOLD);
+    expect(parsed.classifierFallback).toBeFalsy();
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
-  it("returns deterministic result when no classifier is provided", () => {
-    const parsed = parseQuestion("What is the airspeed velocity of an unladen swallow?", registry);
+  /**
+   * The test that was missing, and the one that mattered. The two tests this
+   * block used to hold both asserted that the classifier was NOT used, so a
+   * regression where the classify call was fire-and-forget - and could then
+   * only ever affect a second, byte-identical ask - passed the suite. This pins
+   * the FIRST ask, which is the entire point of the feature.
+   */
+  it("answers a hard paraphrase on the FIRST ask, not a repeat", async () => {
+    // The regex rules cannot parse this one; only the classifier can.
+    const question = "whats the smartest moment to cram, roughly";
+    expect(parseQuestion(question, registry).intent).toBe("unknown");
+
+    const { client, fetchFn } = makeClient([{ status: 200, body: VALID_RESPONSE("best-time", 0.95) }]);
+    const parsed = await resolveIntent(question, registry, client, cache);
+
+    expect(parsed.intent).toBe("best-time");
+    expect(parsed.classifierFallback).toBe(true);
+    expect(parsed.parseConfidence).toBe(0.95);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("serves a repeat ask from cache without a second network call", async () => {
+    // Its own cache and its own question: the previous case already cached this
+    // exact string, so sharing them would make the first call a cache hit and
+    // the call count meaningless.
+    const repeatCache = new ClassifierCache();
+    const question = "whats the smartest moment to cram, roughly, again";
+    const { client, fetchFn } = makeClient([{ status: 200, body: VALID_RESPONSE("best-time", 0.95) }]);
+
+    await resolveIntent(question, registry, client, repeatCache);
+    const second = await resolveIntent(question, registry, client, repeatCache);
+
+    expect(second.intent).toBe("best-time");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the question unknown when the classifier is below threshold", async () => {
+    const question = "unresolvable low " + Date.now();
+    const { client } = makeClient([{ status: 200, body: VALID_RESPONSE("best-time", 0.2) }]);
+    const parsed = await resolveIntent(question, registry, client, cache);
     expect(parsed.intent).toBe("unknown");
+    expect(parsed.classifierFallback).toBeFalsy();
+  });
+
+  it("never routes an invented label into a real intent", async () => {
+    const question = "unresolvable invented " + Date.now();
+    const { client } = makeClient([{ status: 200, body: VALID_RESPONSE("launch-rocket", 0.99) }]);
+    const parsed = await resolveIntent(question, registry, client, cache);
+    expect(parsed.intent).toBe("unknown");
+  });
+
+  it("returns deterministic result when no classifier is provided", async () => {
+    const parsed = await resolveIntent("What is the airspeed velocity of an unladen swallow?", registry, undefined, cache);
+    expect(parsed.intent).toBe("unknown");
+    expect(parsed.classifierFallback).toBeFalsy();
+  });
+});
+
+/**
+ * The consent gate. resolveClassifierClient must return null for anything short
+ * of an explicit, complete opt-in, or the "off by default" claim in the README
+ * and the threat model would be a claim rather than a control.
+ */
+describe("classifier consent gate", () => {
+  it("is null with default settings, so nothing leaves the device", () => {
+    expect(resolveClassifierClient({ mode: "offline" })).toBeNull();
+  });
+
+  it("is null when the switch is off even if an endpoint is present", () => {
+    expect(
+      resolveClassifierClient({ mode: "offline", classifierFallback: { enabled: false, url: "https://x.test/v1" } }),
+    ).toBeNull();
+  });
+
+  it("is null when enabled without an endpoint, rather than calling out", () => {
+    expect(resolveClassifierClient({ mode: "offline", classifierFallback: { enabled: true } })).toBeNull();
+  });
+
+  it("is null for a blank endpoint", () => {
+    expect(resolveClassifierClient({ mode: "offline", classifierFallback: { enabled: true, url: "   " } })).toBeNull();
+  });
+
+  it("is a client only once both the switch and an endpoint are present", () => {
+    const client = resolveClassifierClient(
+      { mode: "offline", classifierFallback: { enabled: true, url: "https://x.test/v1" } },
+      { fetchImpl: (async () => new Response("{}", { status: 200 })) as unknown as typeof fetch },
+    );
+    expect(client).not.toBeNull();
+  });
+
+  it("is independent of the narration mode", () => {
+    // A BYOK user can still keep the classifier off, and vice versa.
+    expect(resolveClassifierClient({ mode: "byok", provider: "nvidia", apiKey: "k" })).toBeNull();
+    expect(
+      resolveClassifierClient({
+        mode: "offline",
+        classifierFallback: { enabled: true, url: "https://x.test/v1" },
+      }),
+    ).not.toBeNull();
   });
 });

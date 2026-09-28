@@ -115,11 +115,26 @@ export interface ClassifierClient {
 export const noopTelemetry = (_event: ClassifierTelemetry): void => {};
 
 /** Internal sentinel thrown when the timeout race wins over fetch. */
-class DOMImmediateAbort extends Error {
+class ClassifierTimeoutError extends Error {
   constructor() {
     super("classifier request timed out");
-    this.name = "DOMImmediateAbort";
+    this.name = "ClassifierTimeoutError";
   }
+}
+
+/**
+ * True when an error is a timeout, whether it came from our own race sentinel
+ * or from the fetch implementation honouring the AbortSignal.
+ *
+ * `DOMException` is looked up defensively: referencing a missing global inside
+ * a catch block would throw a ReferenceError and escape `classify()` instead of
+ * degrading to `unknown`, which is the exact opposite of the fail-closed
+ * intent. Not every runtime (or test environment) defines it.
+ */
+function isTimeoutError(error: unknown): boolean {
+  if (error instanceof ClassifierTimeoutError) return true;
+  const domException = (globalThis as { DOMException?: new (...args: never[]) => Error }).DOMException;
+  return typeof domException === "function" && error instanceof domException && error.name === "AbortError";
 }
 
 interface ClassifierResponse {
@@ -162,9 +177,13 @@ export function createClassifierClient(options: {
       const trimmed = truncate(question);
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const abortTimer = setTimeout(() => controller.abort(), timeoutMs);
       let latencyMs: number | undefined;
       let outcome: ClassifierResult["outcome"] = "error";
+      // The race below arms a second timer. It is cleared in `finally` too: a
+      // fast response would otherwise leave a live 5s handle per call, which
+      // keeps Node's event loop alive and wastes a timer in the browser.
+      let raceTimer: ReturnType<typeof setTimeout> | undefined;
 
       try {
         const fetchRace = fetchImpl(options.url, {
@@ -178,7 +197,7 @@ export function createClassifierClient(options: {
         // honours the abort signal. This guarantees classify() always settles
         // within timeoutMs on the caller's machine.
         const timeoutPromise = new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new DOMImmediateAbort()), timeoutMs);
+          raceTimer = setTimeout(() => reject(new ClassifierTimeoutError()), timeoutMs);
         });
         const response = (await Promise.race([fetchRace, timeoutPromise])) as Response;
 
@@ -218,8 +237,9 @@ export function createClassifierClient(options: {
         const mapped = CLASSIFIER_TO_PULSE_INTENT[payload.intent];
         if (!mapped) {
           // classifier.dev invented a label — never route into an
-          // unsupported analysis.
-          outcome = "unknown" === payload.intent ? "miss" : "malformed";
+          // unsupported analysis. An explicit "unknown" is a legitimate miss;
+          // anything else is a malformed response from a taxonomy we do not speak.
+          outcome = payload.intent === "unknown" ? "miss" : "malformed";
           latencyMs = Date.now() - start;
           telemetry({ matched: null, latencyMs, outcome });
           return result("unknown", 0, taxonomy, outcome);
@@ -240,16 +260,17 @@ export function createClassifierClient(options: {
           outcome,
         );
       } catch (error: unknown) {
-        // Distinguish our own timeout sentinel, abort errors, from other
-        // network/parse failures.
-        if (error instanceof DOMImmediateAbort || (error instanceof DOMException && error.name === "AbortError")) {
+        // Distinguish a timeout (ours or the fetch's) from other network/parse
+        // failures. Both degrade to `unknown`; only the telemetry differs.
+        if (isTimeoutError(error)) {
           outcome = "timeout";
         }
         latencyMs = Date.now() - start;
         telemetry({ matched: null, latencyMs, outcome });
         return result("unknown", 0, taxonomy, outcome);
       } finally {
-        clearTimeout(timer);
+        clearTimeout(abortTimer);
+        if (raceTimer !== undefined) clearTimeout(raceTimer);
       }
     },
   };

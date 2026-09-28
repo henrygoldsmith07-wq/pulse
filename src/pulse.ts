@@ -122,7 +122,8 @@ import { buildTodayBrief, type TodayBrief } from "./reports/today.js";
 import { buildKnowledgeGraph, type KnowledgeGraph } from "./knowledge/graph.js";
 import { buildClaimNode, buildEvidenceGraph, type AuthoredClaimInput, type EvidenceGraph } from "./evidence-graph/graph.js";
 import type { ClaimNode } from "./evidence-graph/types.js";
-import { ask, type Answer, type AskContext } from "./ask/answer.js";
+import { ask, askWithClassifier, type Answer, type AskContext } from "./ask/answer.js";
+import type { ClassifierClient } from "./ask/classifier.js";
 import { createPersonalEvidenceApi, type PersonalEvidenceApi } from "./evidence-api/index.js";
 import { buildExport, deleteSource, type DeletionReport, type PulseExport } from "./privacy/export.js";
 import { buildResearchExport, type ResearchExport } from "./privacy/research-export.js";
@@ -175,6 +176,15 @@ export interface PulseOptions {
    */
   aiModel?: LanguageModel | null;
   /**
+   * The classifier.dev semantic fallback for Ask routing, or null.
+   *
+   * null (default) means questions are parsed by the deterministic rules alone
+   * and NOTHING leaves the device. A client is installed only by an explicit
+   * user consent recorded in Settings; see `setClassifier` and
+   * `resolveClassifierClient`.
+   */
+  classifier?: ClassifierClient | null;
+  /**
    * Negative-control outcome metrics: outcomes no exposure should move.
    * When set, every discovery whose exposure also tracks a control carries
    * an explicit suspicion limitation in its confidence grade.
@@ -209,6 +219,12 @@ export class Pulse {
   private readonly experimentsStore: ExperimentStoreAdapter | null;
   /** The configured language model; null means narrate() stays deterministic. */
   aiModel: LanguageModel | null;
+  /**
+   * The Ask classifier, or null when the user has not consented. Null is the
+   * default and means nothing about the user's questions leaves the device.
+   * Installed only via `setClassifier`, driven from the Settings consent.
+   */
+  classifier: ClassifierClient | null;
   readonly insightCollections: InsightCollectionStore;
   readonly causalLibrary: CausalHypothesisLibrary;
   readonly timezone: string;
@@ -256,6 +272,7 @@ export class Pulse {
   this.study = new StudyRunner(options.studyAdapter);
   this.experimentsStore = options.experimentsAdapter ?? null;
   this.aiModel = options.aiModel !== undefined ? options.aiModel : null;
+  this.classifier = options.classifier !== undefined ? options.classifier : null;
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
     this.syncEngine = new SyncEngine(this.store, this.consent);
@@ -1035,7 +1052,23 @@ export class Pulse {
   }
 
   ask(question: string): Answer {
-    const context: AskContext = {
+    return ask(question, this.askContext());
+  }
+
+  /**
+   * Ask with the optional classifier.dev semantic fallback.
+   *
+   * Only meaningful once `setClassifier` has installed a client, which happens
+   * solely from an explicit user consent in Settings. With no client this is
+   * byte-for-byte the same answer as `ask` and makes no network call.
+   */
+  async askWithClassifier(question: string): Promise<Answer> {
+    return askWithClassifier(question, this.askContext());
+  }
+
+  /** The single place an AskContext is built, so both ask paths stay in step. */
+  private askContext(): AskContext {
+    return {
       events: this.events(),
       registry: this.registry,
       findings: this.cachedFindings,
@@ -1043,8 +1076,8 @@ export class Pulse {
       hypotheses: this.hypotheses.list(),
       today: localDate(this.now(), this.timezone),
       weeklyBriefHeadline: this.weeklyBrief().headline,
+      classifier: this.classifier ?? undefined,
     };
-    return ask(question, context);
   }
 
   // --- ORGANISE ---------------------------------------------------------
@@ -1118,6 +1151,14 @@ export class Pulse {
    */
   setAiModel(model: LanguageModel | null): void {
     this.aiModel = model;
+  }
+
+  /**
+   * Installs (or removes, with null) the Ask classifier. Driven by the
+   * Settings consent; passing null is how the user revokes it.
+   */
+  setClassifier(client: ClassifierClient | null): void {
+    this.classifier = client;
   }
 
   /**

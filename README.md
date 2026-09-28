@@ -283,6 +283,36 @@ the deterministic text is used instead. Causal language in an explanation is
 rejected the same way. Pulse is fully functional with no AI provider
 configured.
 
+### Question routing (a separate, opt-in egress)
+
+Ask Pulse parses questions with its own deterministic rules. When a question is
+too unusual for those rules — a paraphrase rather than a known phrasing — it can
+fall back to a **classifier** that maps it onto one of the nine question types
+Pulse already knows how to answer.
+
+This is the one feature that sends something you typed to a third party, so it
+is deliberately fenced off:
+
+- **Off by default**, behind its own switch in *Settings → AI → Question
+  routing*, separate from the OFFLINE / BYOK / LOCAL narration mode. You can be
+  fully offline and still leave this off.
+- **No bundled endpoint or key.** The URL and optional token are entered at
+  runtime and stored encrypted at rest, like a BYOK key. There is no env var
+  for it, precisely so it cannot become ambient.
+- **Only the question leaves** — truncated to 500 characters. No events, no
+  metric values, no connector payloads, no free-text notes. The classifier
+  infers *intent*, never an answer.
+- **It cannot influence a number.** The classifier returns an intent label; the
+  answer, and every figure in it, is then computed on this device by the normal
+  pipeline under the numeric guard above.
+- **It fails closed.** A version mismatch, an unrecognised label, confidence
+  below 0.7, a 5-second timeout, a non-2xx or malformed response, or a network
+  error all leave the deterministic answer in place.
+
+Turning the switch off and saving removes the stored endpoint and token; the
+next boot installs no classifier. See
+[`docs/threat-model.md` §4.6](docs/threat-model.md) for the full analysis.
+
 ## Privacy
 
 - Everything is processed locally; there is no server.

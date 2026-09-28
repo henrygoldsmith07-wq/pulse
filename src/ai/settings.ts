@@ -19,6 +19,7 @@
  */
 
 import type { LanguageModel } from "./guard.js";
+import { createClassifierClient, type ClassifierClient, type ClassifierTelemetry } from "../ask/classifier.js";
 import { encryptJson, decryptJson } from "../privacy/encryption.js";
 import { createNVIDIAModel } from "./nvidia.js";
 import { createOpenRouterModel } from "./openrouter.js";
@@ -40,6 +41,23 @@ export interface AiSettings {
   apiKey?: string;
   /** LOCAL only: Ollama base URL, defaults to localhost:11434. */
   baseUrl?: string;
+  /**
+   * classifier.dev semantic fallback for Ask Pulse question routing. OFF by
+   * default and separate from `mode` on purpose.
+   *
+   * Turning this on is the only thing that sends a question to a third party.
+   * `mode` governs narration; this governs ROUTING, so a user can be in
+   * `offline` mode and still have this off, or have narration BYOK while this
+   * stays off. It needs its own switch because it is the one egress that is not
+   * an AI narration provider.
+   */
+  classifierFallback?: {
+    enabled: boolean;
+    /** Endpoint the user consents to. No key is ever bundled. */
+    url?: string;
+    /** Optional bearer token for the endpoint, stored encrypted like `apiKey`. */
+    token?: string;
+  };
 }
 
 const DEFAULT_SETTINGS: AiSettings = { mode: "offline" };
@@ -144,6 +162,33 @@ export function resolveAiModel(
 }
 
 /**
+ * Turns the classifier consent into a live client, or null.
+ *
+ * Null is returned unless the user has explicitly enabled it AND supplied an
+ * endpoint, so a missing or half-finished setting degrades to the deterministic
+ * parser rather than attempting a call. Nothing here reads an env var: a
+ * project-wide endpoint must never be baked into a browser bundle.
+ */
+export function resolveClassifierClient(
+  settings: AiSettings,
+  deps: { fetchImpl?: typeof fetch; onTelemetry?: (event: ClassifierTelemetry) => void } = {},
+): ClassifierClient | null {
+  const consent = settings.classifierFallback;
+  if (!consent?.enabled || !consent.url?.trim()) return null;
+  return createClassifierClient({
+    url: consent.url,
+    fetchImpl: deps.fetchImpl,
+    onTelemetry: deps.onTelemetry,
+  });
+}
+
+/** Structural slice of Pulse the AI layer needs — keeps this module decoupled. */
+export interface PulseLike {
+  setAiModel(model: LanguageModel | null): void;
+  setClassifier(client: ClassifierClient | null): void;
+}
+
+/**
  * Boot-time helper: applies whatever the user configured onto a fresh Pulse.
  * With no saved settings (or mode=offline) this is a no-op that leaves the
  * engine fully deterministic.
@@ -151,9 +196,7 @@ export function resolveAiModel(
 export async function applySavedAi(pulse: PulseLike, store?: SimpleStorage): Promise<void> {
   const settings = await loadAiSettings(store);
   pulse.setAiModel(resolveAiModel(settings));
-}
-
-/** Structural slice of Pulse the AI layer needs — keeps this module decoupled. */
-export interface PulseLike {
-  setAiModel(model: LanguageModel | null): void;
+  // Consent is re-read on every boot, and defaults to off, so revoking it by
+  // clearing the setting takes effect on the next load with no further wiring.
+  pulse.setClassifier(resolveClassifierClient(settings));
 }
