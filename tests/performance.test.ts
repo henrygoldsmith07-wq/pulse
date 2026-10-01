@@ -138,7 +138,24 @@ describe.sequential("large-history budgets (~20k events)", () => {
   let events: PulseEvent[] = [];
   let pulse: Pulse;
 
-  beforeAll(() => {
+  //
+  // Deliberately async, and deliberately yielding.
+  //
+  // This loop builds 20,440 events and runs each through the real normaliser.
+  // Done synchronously it blocks the worker thread for minutes, and vitest's
+  // worker transport has a 60s ceiling on how long the worker may go without
+  // answering. Exceeding it fails the whole file with
+  // `[vitest-worker]: Timeout calling "onTaskUpdate"` and reports every test in
+  // it as skipped rather than failed — a transport failure wearing a
+  // test-failure costume, and one that gets worse the slower the machine is.
+  // That is the worst shape for a merge gate: it flakes on a loaded CI runner
+  // and on a laptop with a build running elsewhere.
+  //
+  // Yielding between batches lets the worker answer while the dataset is still
+  // being built. Nothing about the work changes — the same fixed seeds produce
+  // the same events in the same order through the same normaliser, and the same
+  // budgets still apply to the same measurements.
+  beforeAll(async () => {
     const ctx = {
       connectorId: "perf-harness",
       connectorVersion: "1.0.0",
@@ -148,8 +165,12 @@ describe.sequential("large-history budgets (~20k events)", () => {
       now,
     };
     events = [];
+    const batch = 30;
     for (let day = 0; day < DAYS; day += 1) {
       for (const raw of dayOfRawRecords(day)) events.push(normaliseEvent(raw, ctx));
+      // Hand the event loop back often enough to stay well inside the
+      // transport's budget even on a slow machine.
+      if (day % batch === batch - 1) await new Promise<void>((resolve) => setImmediate(resolve));
     }
     pulse = new Pulse({ timezone: TZ, now });
   });
