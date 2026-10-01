@@ -39,9 +39,20 @@ export default defineConfig({
   // means a flaky run is visible as a flake rather than only as a red X.
   outputDir: "test-results",
   webServer: {
-    // CI builds in its own step so the build is not inside this timeout; the
-    // local run still builds here so `npx playwright test` works standalone.
-    command: process.env.CI ? "npm run preview" : "npm run build && npm run preview",
+    // Always builds, in CI as well as locally.
+    //
+    // An earlier version skipped the build when CI was set, on the assumption
+    // the workflow had a separate `npm run build` step. That coupling was
+    // invisible in the config and fatal in practice: anyone running the e2e
+    // suite by any route other than that one workflow — a fork, a re-run, a
+    // local `CI=1` — got a webServer timeout with no bundle to serve and no
+    // hint that the bundle was the problem.
+    //
+    // The build is ~20s against a 180s timeout, so paying for it unconditionally
+    // is cheap next to the failure it removes. The workflow still builds first
+    // as its own step, purely so a slow cold build reports as a build failure
+    // rather than as a webServer timeout.
+    command: "npm run build && npm run preview",
     url: "http://127.0.0.1:4173",
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
