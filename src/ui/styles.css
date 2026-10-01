@@ -20,6 +20,13 @@
   --warn: #8a3b06;
   --danger: #b3261e;
   --ok: #13543a;
+  /* Brand accent used by the gate, settings and Today affordances. It was
+     previously hardcoded as #7f56d9 in a dozen rules, which is why the dark
+     scheme passed axe in isolation and failed with the real palette applied:
+     a literal hex cannot respond to the colour-scheme swap. */
+  --brand: #4c2f92;
+  --brand-contrast: #ffffff;
+  --subtle-line: #eaecf0;
   --radius: 8px;
 }
 
@@ -34,6 +41,9 @@
     --warn: #f0a86a;
     --danger: #ff8a80;
     --ok: #77d3ac;
+    --brand: #c9b6ff;
+    --brand-contrast: #14161a;
+    --subtle-line: #333941;
   }
 }
 
@@ -144,6 +154,31 @@ body {
 :focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
+}
+
+/*
+ * Skip link.
+ *
+ * Off-screen until focused, then pinned to the top-left in the same accent the
+ * global focus ring already uses, so it reads as part of the app rather than
+ * as a browser affordance, and stays legible in both colour schemes without
+ * introducing a second colour to keep in sync.
+ */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 0.6rem 1rem;
+  background: var(--accent);
+  color: var(--bg);
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 0 0 6px 0;
+}
+
+.skip-link:focus {
+  left: 0;
 }
 
 h2 {
@@ -867,48 +902,48 @@ select {
 /* --- Vault gate (real-user mode) ------------------------------------------ */
 .gate { max-width: 34rem; margin: 4rem auto; padding: 0 1.25rem; }
 .gate__title { font-size: 1.6rem; margin-bottom: 0.25rem; }
-.gate__lede { color: #667085; margin-top: 0; }
+.gate__lede { color: var(--muted); margin-top: 0; }
 .gate__cards { display: grid; gap: 0.75rem; margin-top: 1.5rem; }
 .gate__card { display: flex; flex-direction: column; gap: 0.35rem; text-align: left; padding: 1rem 1.1rem;
-  border: 1px solid #d0d5dd; border-radius: 12px; background: #fff; cursor: pointer; }
-.gate__card--primary { border-color: #7f56d9; box-shadow: 0 1px 2px rgba(16,24,40,.06); }
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card); cursor: pointer; }
+.gate__card--primary { border-color: var(--brand); box-shadow: 0 1px 2px rgba(16,24,40,.06); }
 .gate__card-title { font-weight: 600; }
-.gate__card-sub { color: #667085; font-size: 0.92rem; }
+.gate__card-sub { color: var(--muted); font-size: 0.92rem; }
 .gate__form { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 1.25rem; max-width: 22rem; }
-.gate__input, .gate__days input { padding: 0.55rem 0.7rem; border: 1px solid #d0d5dd; border-radius: 8px; font-size: 1rem; }
-.gate__error { color: #b42318; margin: 0.25rem 0 0; }
+.gate__input, .gate__days input { padding: 0.55rem 0.7rem; border: 1px solid var(--line); border-radius: 8px; font-size: 1rem; }
+.gate__error { color: var(--danger); margin: 0.25rem 0 0; }
 .gate__submit { align-self: flex-start; margin-top: 0.4rem; padding: 0.55rem 1.1rem; border-radius: 8px;
-  border: none; background: #7f56d9; color: #fff; font-weight: 600; cursor: pointer; }
+  border: none; background: var(--brand); color: var(--brand-contrast); font-weight: 600; cursor: pointer; }
 .gate__submit:disabled { opacity: 0.5; cursor: default; }
-.gate__link { background: none; border: none; color: #7f56d9; margin-top: 1rem; cursor: pointer; padding: 0; }
+.gate__link { background: none; border: none; color: var(--brand); margin-top: 1rem; cursor: pointer; padding: 0; }
 .gate__sources { list-style: none; padding: 0; display: grid; gap: 0.5rem; margin: 1.25rem 0; }
 .gate__source { display: grid; grid-template-columns: auto auto 1fr; gap: 0.5rem 0.6rem; align-items: center;
-  padding: 0.6rem 0.75rem; border: 1px solid #eaecf0; border-radius: 10px; }
+  padding: 0.6rem 0.75rem; border: 1px solid var(--subtle-line); border-radius: 10px; }
 .gate__source-label { font-weight: 600; }
-.gate__source-desc { grid-column: 2 / 4; color: #667085; font-size: 0.9rem; }
+.gate__source-desc { grid-column: 2 / 4; color: var(--muted); font-size: 0.9rem; }
 .gate__badge { justify-self: end; font-size: 0.75rem; padding: 0.1rem 0.45rem; border-radius: 999px;
-  background: #fef0c7; color: #93370d; }
-.gate__days { display: inline-flex; gap: 0.5rem; align-items: center; color: #475467; }
-.gate__progress { list-style: none; padding: 0; font-size: 0.9rem; color: #475467; }
-.gate__progress-row--failed { color: #b42318; }
-.gate__progress-row--done { color: #067647; }
-.gate__note { color: #98a2b3; font-size: 0.85rem; }
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg)); color: var(--warn); }
+.gate__days { display: inline-flex; gap: 0.5rem; align-items: center; color: var(--muted); }
+.gate__progress { list-style: none; padding: 0; font-size: 0.9rem; color: var(--muted); }
+.gate__progress-row--failed { color: var(--danger); }
+.gate__progress-row--done { color: var(--ok); }
+.gate__note { color: var(--muted); font-size: 0.85rem; }
 
 /* --- Primary navigation (Today / Discover / Test / Settings) --------------- */
 .primary-tabs { display: flex; gap: 0.6rem; list-style: none; padding: 0; margin: 0.75rem 0; flex-wrap: wrap; }
 .primary-tabs .tab--primary { display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem;
-  padding: 0.55rem 0.9rem; border-radius: 10px; border: 1px solid #d0d5dd; background: #fff; cursor: pointer; }
+  padding: 0.55rem 0.9rem; border-radius: 10px; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
 .primary-tabs .tab__label { font-weight: 700; }
-.primary-tabs .tab__question { font-size: 0.78rem; color: #667085; }
-.primary-tabs .tab--active { border-color: #7f56d9; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
+.primary-tabs .tab__question { font-size: 0.78rem; color: var(--muted); }
+.primary-tabs .tab--active { border-color: var(--brand); box-shadow: 0 1px 2px rgba(16,24,40,.08); }
 .tabs--secondary { margin-top: -0.35rem; }
 .today { max-width: 46rem; }
 .today__header h2 { margin-bottom: 0.15rem; }
 .today__section { margin: 1.4rem 0; }
 .today__list { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
-.today__item { padding: 0.65rem 0.85rem; border: 1px solid #eaecf0; border-radius: 10px; background: #fff; }
-.today__item--highlight { border-left: 4px solid #7f56d9; font-weight: 500; }
-.today__discover { margin-top: 1rem; background: none; border: none; color: #7f56d9; font-size: 0.95rem;
+.today__item { padding: 0.65rem 0.85rem; border: 1px solid var(--subtle-line); border-radius: 10px; background: var(--card); }
+.today__item--highlight { border-left: 4px solid var(--brand); font-weight: 500; }
+.today__discover { margin-top: 1rem; background: none; border: none; color: var(--brand); font-size: 0.95rem;
   cursor: pointer; padding: 0; }
 .settings__section { margin: 1.6rem 0; }
 .settings__section > h2 { margin-bottom: 0.25rem; }
@@ -916,13 +951,13 @@ select {
 /* --- AI settings ------------------------------------------------------------ */
 .ai-settings__modes { display: grid; gap: 0.5rem; margin: 0.75rem 0; border: none; padding: 0; }
 .ai-settings__mode { display: flex; gap: 0.55rem; align-items: flex-start; }
-.ai-settings__mode span { color: #475467; }
+.ai-settings__mode span { color: var(--muted); }
 .ai-settings__byok, .ai-settings__local { display: grid; gap: 0.5rem; max-width: 24rem; margin: 0.75rem 0; }
 .ai-settings__byok select, .ai-settings__byok input, .ai-settings__local input {
-  padding: 0.5rem 0.65rem; border: 1px solid #d0d5dd; border-radius: 8px; font-size: 0.95rem; }
-.ai-settings__save { padding: 0.5rem 1rem; border-radius: 8px; border: none; background: #7f56d9;
-  color: #fff; font-weight: 600; cursor: pointer; }
-.ai-settings__status { color: #067647; }
+  padding: 0.5rem 0.65rem; border: 1px solid var(--line); border-radius: 8px; font-size: 0.95rem; }
+.ai-settings__save { padding: 0.5rem 1rem; border-radius: 8px; border: none; background: var(--brand);
+  color: var(--brand-contrast); font-weight: 600; cursor: pointer; }
+.ai-settings__status { color: var(--ok); }
 
 /* --- Personal causal map -------------------------------------------------- */
 .causal-map {
@@ -1078,7 +1113,7 @@ select {
 
 .causal-status--observed { color: var(--accent); }
 .causal-status--repeated { color: var(--ok); }
-.causal-status--experiment-supported { color: #6b46c1; }
+.causal-status--experiment-supported { color: var(--brand); }
 .causal-status--contradicted { color: var(--danger); }
 .causal-status--unknown { color: var(--warn); }
 
@@ -1199,7 +1234,7 @@ select {
 .causal-edge .causal-status { font-size: 0.76rem; }
 .causal-edge--observed { color: var(--accent); }
 .causal-edge--repeated { color: var(--ok); }
-.causal-edge--experiment-supported { color: #6b46c1; }
+.causal-edge--experiment-supported { color: var(--brand); }
 .causal-edge--contradicted { color: var(--danger); }
 .causal-edge--unknown { color: var(--warn); }
 

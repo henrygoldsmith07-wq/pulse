@@ -43,12 +43,8 @@ import {
   type ExperimentDesign,
 } from "./experiments/design.js";
 import {
-  DeviationLedger,
-  VersionLedger,
   assertUnchanged,
   deviationReport,
-  lockDesign,
-  type DesignLock,
   type DeviationEntry,
 } from "./experiments/governance.js";
 import { metaAnalyse, type MetaAnalysis, type MetaRun } from "./experiments/meta.js";
@@ -59,6 +55,7 @@ import {
   type ExperimentTemplateOptions,
 } from "./experiments/templates.js";
 import { analyseExperiment, type ExperimentResult } from "./experiments/analysis.js";
+import { ExperimentLayer, type ExperimentStoreAdapter } from "./experiments/layer.js";
 import {
   buildCalendar,
   ExperimentConflictError,
@@ -77,14 +74,6 @@ import { evaluateOutcomeFromStore } from "./recommendations/evaluate.js";
 import { StudyRunner, chainAnalysis, type StudyAdapter, type StudyStatus } from "./study/runner.js";
 import { protocolFingerprint, STUDY_PROTOCOL, type ProtocolDoc } from "./study/protocol.js";
 
-/**
- * Persists the experiment layer across reloads. A pre-registered design that
- * vanishes when the browser closes is not a study — it is a memory.
- */
-export interface ExperimentStoreAdapter {
-  load(): Promise<{ designs: ExperimentDesign[]; results: ExperimentResult[] } | null>;
-  save(snapshot: { designs: ExperimentDesign[]; results: ExperimentResult[] }): Promise<void>;
-}
 import { narrate, type LanguageModel, type NarrativeRequest, type NarrativeResult } from "./ai/guard.js";
 import { PredictionOutcomeLedger, type PredictionLedgerAdapter } from "./predictions/tracker.js";
 import { selectEvents, summariseSelection, type SelectionFilter, type SelectionSummary } from "./events/select.js";
@@ -134,10 +123,13 @@ import { buildEvidenceMetrics, type EvidenceMetrics } from "./reports/evidence-m
 import type { OutcomeEvaluationResult } from "./recommendations/evaluate.js";
 import { reconcileEvents } from "./connectors/reconcile.js";
 
-export interface ExperimentStoreAdapter {
-  load(): Promise<{ designs: ExperimentDesign[]; results: ExperimentResult[] } | null>;
-  save(snapshot: { designs: ExperimentDesign[]; results: ExperimentResult[] }): Promise<void>;
-}
+/**
+ * The experiment layer's persistence contract.
+ *
+ * Re-exported from the service that owns it (src/experiments/layer.ts) so
+ * existing importers of `ExperimentStoreAdapter` from the facade keep working.
+ */
+export type { ExperimentSnapshot, ExperimentStoreAdapter } from "./experiments/layer.js";
 
 export interface PulseOptions {
   timezone?: string;
@@ -216,7 +208,11 @@ export class Pulse {
   readonly forqOutcomes: ForqOutcomeLedger;
   /** The pre-registered longitudinal study over this device's real history. */
   readonly study: StudyRunner;
-  private readonly experimentsStore: ExperimentStoreAdapter | null;
+  /**
+   * Designs, verdicts, pre-registration locks and protocol deviations, plus the
+   * one write path that keeps them in the vault.
+   */
+  private readonly experimentLayer: ExperimentLayer;
   /** The configured language model; null means narrate() stays deterministic. */
   aiModel: LanguageModel | null;
   /**
@@ -232,20 +228,12 @@ export class Pulse {
   private readonly connectors = new Map<SourceId, Connector>();
   private readonly syncEngine: SyncEngine;
   private readonly syncReports = new Map<SourceId, SyncReport>();
-  private readonly designs = new Map<string, ExperimentDesign>();
-  private readonly experimentResults = new Map<string, ExperimentResult>();
   private readonly now: () => number;
   private readonly expectedCadence: Record<string, number>;
   private readonly authoredClaims = new Map<string, ClaimNode>();
   private cachedFindings: Finding[] = [];
   /** The last full discovery report, kept so monitoring reads never re-scan. */
   private lastDiscoveryReport: DiscoveryReport | null = null;
-  /** Pre-registration locks: the fingerprint frozen when each design was registered. */
-  private readonly designLocks = new Map<string, DesignLock>();
-  /** Versioned protocols: every stored revision of each experiment design. */
-  private readonly designVersions = new Map<string, VersionLedger>();
-  /** Protocol deviations recorded against live runs. */
-  private readonly deviations = new DeviationLedger();
   /** Questions the last scan asked and declined to publish â€” the searchable rejection trail. */
   private lastRejected: RejectedClaim[] = [];
   private historyPersistQueue: Promise<void> = Promise.resolve();
@@ -259,56 +247,67 @@ export class Pulse {
     this.store = new MemoryEventStore(options.adapter);
     this.consent = new ConsentRegistry(this.now, options.consentAdapter ?? null);
     this.registry = options.registry ?? createDefaultRegistry();
-  this.negativeControlMetricIds = [...(options.negativeControlMetricIds ?? [])];
+    this.negativeControlMetricIds = [...(options.negativeControlMetricIds ?? [])];
     this.feedback = new FeedbackStore(this.now, options.feedbackAdapter ?? undefined);
     this.hypotheses = new HypothesisTracker(this.now);
     this.replication = new ReplicationLedger(this.now);
     this.contradictions = new ContradictionLedger(this.now);
     this.value = new RecommendationValueTracker(this.now, options.recommendationAdapter ?? null);
     this.insightHistory = new InsightHistory(options.historyAdapter);
-  this.calibration = new CalibrationLedger(options.calibrationAdapter);
-  this.predictions = new PredictionOutcomeLedger(options.predictionAdapter);
-  this.forqOutcomes = new ForqOutcomeLedger(options.forqAdapter);
-  this.study = new StudyRunner(options.studyAdapter);
-  this.experimentsStore = options.experimentsAdapter ?? null;
-  this.aiModel = options.aiModel !== undefined ? options.aiModel : null;
-  this.classifier = options.classifier !== undefined ? options.classifier : null;
+    this.calibration = new CalibrationLedger(options.calibrationAdapter);
+    this.predictions = new PredictionOutcomeLedger(options.predictionAdapter);
+    this.forqOutcomes = new ForqOutcomeLedger(options.forqAdapter);
+    this.study = new StudyRunner(options.studyAdapter);
+    this.experimentLayer = new ExperimentLayer(options.experimentsAdapter ?? null);
+    this.aiModel = options.aiModel !== undefined ? options.aiModel : null;
+    this.classifier = options.classifier !== undefined ? options.classifier : null;
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
     this.syncEngine = new SyncEngine(this.store, this.consent);
     this.expectedCadence = options.expectedCadence ?? {};
   }
 
+  /**
+   * Restores every persisted ledger, in dependency order.
+   *
+   * Two rules this method exists to enforce:
+   *
+   *  1. `store` and `consent` come first. Events decide what the engine can
+   *     analyse; consent decides which sources may be read at all. Every
+   *     downstream read (sync sweeps, the dashboard, AI eligibility) assumes
+   *     both are already in memory.
+   *  2. Each ledger is restored exactly once, in one place. This method used to
+   *     restore the experiment layer twice — a copy/paste that survived only
+   *     because re-applying the same keys to the same maps happened to be a
+   *     no-op. The restore now lives behind `ExperimentLayer.restore()`, which
+   *     is idempotent by construction, so a future duplicate cannot silently
+   *     double-apply.
+   *
+   * Calling `load()` twice is safe: every restore is keyed by a stable
+   * identifier, so reloading converges on the same state rather than
+   * duplicating it.
+   */
   async load(): Promise<void> {
     await this.store.load();
-    // Consent first: everything downstream (sync sweeps, the dashboard, AI
-    // eligibility) asks which sources are connected.
+    // Consent immediately after events: everything downstream (sync sweeps,
+    // the dashboard, AI eligibility) asks which sources are connected.
     await this.consent.load();
+
+    // Experiment layer: pre-registered designs and their verdicts survive
+    // reloads, so a crossover started last week is still a crossover today.
+    // Restored before the ledgers that reason over them.
+    await this.experimentLayer.restore();
+
+    // The evidence ledgers, in the order the UI depends on.
     await this.insightHistory.load();
-  await this.calibration.load();
-  await this.predictions.load();
-  await this.forqOutcomes.load();
-  await this.study.load();
-  if (this.experimentsStore) {
-    const stored = await this.experimentsStore.load();
-    if (stored) {
-      for (const design of stored.designs) this.designs.set(design.id, design);
-      for (const result of stored.results) this.experimentResults.set(result.experimentId, result);
-    }
-  }
     await this.insightCollections.load();
     await this.causalLibrary.load();
     await this.value.load();
     await this.feedback.load();
-    // Experiment layer: pre-registered designs and their verdicts survive
-    // reloads, so a crossover started last week is still a crossover today.
-    if (this.experimentsStore) {
-      const stored = await this.experimentsStore.load();
-      if (stored) {
-        for (const design of stored.designs) this.designs.set(design.id, design);
-        for (const result of stored.results) this.experimentResults.set(result.experimentId, result);
-      }
-    }
+    await this.calibration.load();
+    await this.predictions.load();
+    await this.forqOutcomes.load();
+    await this.study.load();
   }
 
   // --- COLLECT ----------------------------------------------------------
@@ -543,18 +542,6 @@ export class Pulse {
    * persist and encryption is genuinely async, so without the queue two writes
    * could complete out of order and leave an older snapshot on disk.
    */
-  private async persistExperiments(): Promise<void> {
-    if (!this.experimentsStore) return;
-    try {
-      await this.experimentsStore.save({
-        designs: [...this.designs.values()],
-        results: [...this.experimentResults.values()],
-      });
-    } catch (error) {
-      console.error("Pulse: failed to persist experiment layer", error);
-    }
-  }
-
   private persistInsightHistory(): void {
     this.historyPersistQueue = this.historyPersistQueue
       .then(() => this.insightHistory.persist())
@@ -714,9 +701,9 @@ export class Pulse {
     designId: string,
     options: { startDate?: string; seed?: string } = {},
   ): ExperimentDesign {
-    const original = this.designs.get(designId);
+    const original = this.experimentLayer.getDesign(designId);
     if (!original) throw new Error(`Unknown experiment: ${designId}`);
-    const result = this.experimentResults.get(designId);
+    const result = this.experimentLayer.getResult(designId);
     if (!result) {
       throw new Error(`Experiment ${designId} must be analysed before it can be replicated`);
     }
@@ -763,17 +750,10 @@ export class Pulse {
     if (exclusive.length > 0) {
       throw new MutuallyExclusiveConflictError(design, exclusive);
     }
-    this.designs.set(design.id, design);
-    void this.persistExperiments();
-    // A stored design is a pre-registration: its analysis-relevant fields are
-    // fingerprinted now, the snapshot opens the version ledger, and any later
-    // mutation of the stored record is a protocol violation caught at
-    // analysis time â€” never a silent amendment of a running experiment.
-    const at = localDate(this.now(), this.timezone);
-    this.designLocks.set(design.id, lockDesign(design, at));
-    const ledger = this.designVersions.get(design.id) ?? new VersionLedger();
-    ledger.append(design, { at, reason: "designed" });
-    this.designVersions.set(design.id, ledger);
+    // Registration is the layer's job: it stores the design, freezes its
+    // pre-registration fingerprint, opens the version ledger and queues the
+    // vault write, so a design can never exist in memory only.
+    this.experimentLayer.registerDesign(design, localDate(this.now(), this.timezone));
     this.hypotheses.linkExperiment(hypothesis.id, design.id);
     if (hypothesis.status === "proposed") {
       this.hypotheses.transition(hypothesis.id, "testing", `Experiment ${design.id} designed`);
@@ -782,11 +762,11 @@ export class Pulse {
   }
 
   getDesign(id: string): ExperimentDesign | undefined {
-    return this.designs.get(id);
+    return this.experimentLayer.getDesign(id);
   }
 
   listDesigns(): ExperimentDesign[] {
-    return [...this.designs.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return this.experimentLayer.listDesigns();
   }
 
   /**
@@ -809,12 +789,12 @@ export class Pulse {
 
   /** MEASURE: analyses a run and moves its hypothesis to a terminal state. */
   analyseExperiment(designId: string): ExperimentResult {
-    const design = this.designs.get(designId);
+    const design = this.experimentLayer.getDesign(designId);
     if (!design) throw new Error(`Unknown experiment: ${designId}`);
     // Pre-registration check: the stored design must still match the
     // fingerprint frozen when it was registered. An edited protocol is a
     // protocol violation, never a silent amendment of a running experiment.
-    const lock = this.designLocks.get(designId);
+    const lock = this.experimentLayer.lockFor(designId);
     if (lock) assertUnchanged(design, lock);
     const hypothesis = this.hypotheses.get(design.hypothesisId);
 
@@ -828,12 +808,11 @@ export class Pulse {
     // The deviation reading travels with the result so the UI can show the
     // run's discipline next to its effect â€” a verdict is not just the number.
     result.governance = deviationReport(
-      this.deviations,
+      this.experimentLayer.deviations,
       design,
       extendedAssignments(design, result.effectiveEndDate ?? design.endDate),
     );
-    this.experimentResults.set(designId, result);
-    void this.persistExperiments();
+    this.experimentLayer.putResult(result);
 
     // A contradicted hypothesis is still allowed to run its experiment: a
     // controlled test is exactly what settles a conflicted observational claim.
@@ -868,7 +847,7 @@ export class Pulse {
   }
 
   experimentResultsList(): ExperimentResult[] {
-    return [...this.experimentResults.values()].sort((a, b) => a.analysedAt.localeCompare(b.analysedAt));
+    return this.experimentLayer.listResults();
   }
 
   /**
@@ -877,17 +856,17 @@ export class Pulse {
    * reaches the next verdict's governance note.
    */
   recordDeviation(input: { designId: string; date: string; kind: DeviationEntry["kind"]; detail?: string }): DeviationEntry {
-    return this.deviations.record(input);
+    return this.experimentLayer.recordDeviation(input);
   }
 
   /** One design's (or every design's) protocol deviations, oldest first. */
   listDeviations(designId?: string): DeviationEntry[] {
-    return this.deviations.list(designId);
+    return this.experimentLayer.listDeviations(designId);
   }
 
   /** Every stored revision of one experiment design, oldest first. */
   experimentVersionHistory(designId: string) {
-    return this.designVersions.get(designId)?.history() ?? [];
+    return this.experimentLayer.versionHistory(designId);
   }
 
   /**
@@ -1257,7 +1236,7 @@ export class Pulse {
 
   /** Attaches an actual ExperimentResult snapshot to a recommendation. */
   attachExperimentEvidence(recommendationId: string, designId: string): void {
-    const result = this.experimentResults.get(designId);
+    const result = this.experimentLayer.getResult(designId);
     if (!result) return;
     this.value.recordExperimentEvidence(recommendationId, result);
     this.persistRecommendationValue();

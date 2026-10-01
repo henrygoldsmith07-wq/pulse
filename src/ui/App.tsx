@@ -284,6 +284,19 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
   return (
     <div className="app">
+      {/*
+        Skip link. Content panels hold an unbounded number of focusable
+        controls — every finding card, hypothesis and recommendation — so a
+        keyboard user tabbing forward from inside a panel has to traverse the
+        whole panel before wrapping back to the navigation. On a real dataset
+        that is thousands of stops. This puts the navigation one keypress away
+        from the top of the document, which is what the WAI-ARIA authoring
+        practice calls for when a page's focusable count is data-driven.
+      */}
+      <a className="skip-link" href="#primary-sections">
+        Skip to navigation
+      </a>
+
       <header className="app__header">
         <div className="app__brand">
           <img src="/logo.svg" alt="" width={28} height={28} className="app__logo" aria-hidden="true" />
@@ -304,7 +317,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
         </form>
       </header>
 
-      <nav aria-label="Primary sections">
+      <nav id="primary-sections" aria-label="Primary sections">
         <ul className="primary-tabs" role="tablist">
           {PRIMARY_TABS.map((entry) => {
             const isActive = primaryForTab(tab) === entry.id;
