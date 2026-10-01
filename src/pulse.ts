@@ -779,6 +779,10 @@ export class Pulse {
       await this.insightHistory.persist();
       await this.calibration.persist();
       await this.insightCollections.persist();
+      // The experiment layer has its own serial queue for designs and verdicts.
+      // Flushing it here keeps a just-registered design from being lost when
+      // the user navigates away before the queue has drained.
+      await this.experimentLayer.flush();
       // Which sources are connected decides whether anything is collected at
       // all, so it flushes with the rest rather than only on its own queue.
       await this.consent.persist();

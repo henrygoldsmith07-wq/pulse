@@ -126,6 +126,13 @@ export class ExperimentLayer {
     return this.results.get(experimentId);
   }
 
+  /**
+   * Verdicts in the order they were produced, oldest first.
+   *
+   * Ascending like `listDesigns`, and for the same reason: both read as a
+   * chronology. The UI indexes these by experiment id rather than consuming the
+   * order directly, so this is a contract for callers, not a rendering rule.
+   */
   listResults(): ExperimentResult[] {
     return [...this.results.values()].sort((a, b) => a.analysedAt.localeCompare(b.analysedAt));
   }
