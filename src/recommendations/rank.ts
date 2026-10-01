@@ -18,8 +18,9 @@ import { clamp } from "../statistics/descriptive.js";
 import { confidenceWeight } from "../statistics/confidence.js";
 import type { ConfidenceLevel, EvidenceClass } from "../statistics/confidence.js";
 import type { MetricRegistry } from "../metrics/registry.js";
-import type { EvidenceRef, Finding } from "../discovery/finding.js";
+import type { EvidenceRef, Finding, NextActionKind } from "../discovery/finding.js";
 import type { ExperimentResult } from "../experiments/analysis.js";
+import { actionIsPermitted, downgradeAction, evidenceRung, type EvidenceRung } from "./ladder.js";
 import type { FeedbackStore } from "./feedback.js";
 import type { RecommendationValueTracker } from "./value.js";
 import { daysBetween } from "../events/time.js";
@@ -64,6 +65,15 @@ export interface Recommendation {
   evidenceClass: EvidenceClass;
   confidence: RecommendationConfidence;
   causalStatus: RecommendationCausalStatus;
+  /**
+   * Where this sits on the evidence ladder; see ./ladder.ts.
+   *
+   * Optional because it is derived from fields that were already present, and
+   * making it required would have invalidated every hand-built Recommendation
+   * in the suite for no gain. Consumers that need it should call
+   * `evidenceRung()` rather than assume it is present.
+   */
+  rung?: EvidenceRung;
 }
 
 export interface RankOptions {
@@ -121,8 +131,8 @@ function fromFinding(
   // it would be acting on conflicted evidence.
   if (finding.replicationStatus === "contradicted") return null;
 
-  const action = finding.nextAction;
-  if (!action || action.kind === "observe") return null;
+  const proposed = finding.nextAction;
+  if (!proposed || proposed.kind === "observe") return null;
 
   const outcome = options.registry.get(finding.metricIds[0] ?? "");
   if (!outcome) return null;
@@ -130,10 +140,36 @@ function fromFinding(
   // Direction gate. A neutral metric has no "better", so it cannot ground a
   // recommendation to change behaviour — only to investigate.
   const effectSign = Math.sign(finding.effect.value);
-  if (outcome.direction === "neutral" && action.kind === "adjust-behaviour") return null;
+  if (outcome.direction === "neutral" && proposed.kind === "adjust-behaviour") return null;
   const improves =
     outcome.direction === "higher-better" ? effectSign > 0 : outcome.direction === "lower-better" ? effectSign < 0 : true;
-  if (!improves && action.kind !== "collect-more-data") return null;
+  if (!improves && proposed.kind !== "collect-more-data") return null;
+
+  // Every safety gate above has now run against the action the producer
+  // proposed. Only what survives that is eligible for demotion.
+  //
+  // The order matters, and was briefly wrong. The direction gate is a safety
+  // check: this effect moves the metric the wrong way, so anything built on
+  // it would be harmful. Demoting first turned a rejected "adjust-behaviour"
+  // into "collect-more-data", which that gate explicitly lets through, and a
+  // recommendation that should never have existed quietly came back.
+  //
+  // A finding carries whatever nextAction its producer chose, and that choice
+  // was made without reference to how the evidence was produced. A
+  // correlation can arrive carrying an imperative to change behaviour, which
+  // is exactly the escalation this product exists to refuse: the ranker scores
+  // it highly and Today presents it as the one action to take. So the action
+  // is checked against the evidence class and replication status backing it,
+  // and demoted to the strongest thing that IS supported rather than dropped.
+  // The finding is still worth reporting; it just cannot ask for more than it
+  // has earned.
+  const permitted = actionIsPermitted(finding.evidenceClass, finding.replicationStatus, proposed.kind);
+  const action = permitted
+    ? proposed
+    : { ...proposed, kind: downgradeAction(finding.evidenceClass, finding.replicationStatus) };
+  // Demoting to "observe" leaves nothing worth recommending. That is an honest
+  // outcome rather than a lost one: the finding stays in the evidence views.
+  if (action.kind === "observe") return null;
 
   const expectedBenefit = clamp(Math.abs(finding.effect.value) / 0.8, 0, 1);
   const evidenceConfidence = confidenceWeight(finding.confidence.level);
@@ -168,10 +204,13 @@ function fromFinding(
     score: scoreOf(factors),
     evidence: finding.evidence,
     caveats,
-    nextStep: nextStepFor(finding),
+    nextStep: nextStepFor(finding, action.kind),
     evidenceClass: finding.evidenceClass,
     confidence: { level: finding.confidence.level, score: finding.confidence.score },
     causalStatus: causalStatusFor(finding.evidenceClass),
+    // Which rung of the evidence ladder this sits on. Carried so the UI can
+    // explain why an action was demoted without re-deriving it from the finding.
+    rung: evidenceRung(finding.evidenceClass, finding.replicationStatus),
   };
 }
 
@@ -317,16 +356,24 @@ function relevanceOf(finding: Finding, options: RankOptions, today: string): num
   return clamp(recency * feedback.relevanceMultiplier(finding.metricIds), 0, 1);
 }
 
-function nextStepFor(finding: Finding): string {
-  const action = finding.nextAction;
-  if (!action) return "No action recommended yet.";
-  switch (action.kind) {
+/**
+ * The instruction the user actually reads.
+ *
+ * Takes the *permitted* action kind rather than the finding's own, because the
+ * two can differ: a finding whose proposed next step outran its evidence has
+ * already been demoted by the time it gets here, and its instruction has to
+ * match what it was actually allowed to ask for. Falling back to the summary
+ * would reintroduce exactly the imperative the ladder removed.
+ */
+function nextStepFor(finding: Finding, permittedKind: NextActionKind): string {
+  const summary = finding.nextAction?.summary;
+  switch (permittedKind) {
     case "run-experiment":
       return "Open the experiment designer — Pulse will propose conditions, a target sample and an end date.";
     case "collect-more-data":
       return "Keep logging as normal; Pulse will re-check once there are enough sessions.";
     case "adjust-behaviour":
-      return action.summary;
+      return summary ?? "No action recommended yet.";
     default:
       return "No action needed.";
   }

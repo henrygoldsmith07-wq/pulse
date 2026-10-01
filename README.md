@@ -27,6 +27,34 @@ validator, not a convention. A finding that uses causal language without
 experimental evidence, or that is graded high confidence off a correlation, is
 rejected before it reaches the UI.
 
+### What each kind of evidence is allowed to ask of you
+
+Naming the evidence class is not enough on its own. A well-measured
+correlation scores near the top of a good day, and when ranking decided what
+Today presented as *the action*, a high score became a causal instruction.
+Ranking answers "how useful is this?", not "how strong is the claim?" — and
+the second question is the one the promise above is about.
+
+So `src/recommendations/ladder.ts` states the answer once, and every surface
+that turns a finding into an instruction consults it:
+
+| Evidence | What it may ask you to do |
+|---|---|
+| Observation | Look at it, and collect more data |
+| Association | Investigate, or design an experiment |
+| Association that replicated in fresh data | Design an experiment, more insistently |
+| Controlled experiment that held up | Change the behaviour |
+
+Only the last rung issues an instruction. A claim that failed to replicate
+does not drop back to its original rung — it falls to the bottom, because
+evidence that has been contradicted is evidence against, not weak evidence.
+
+The ladder narrows instructions, not opportunity. An observational finding can
+still produce an excellent recommendation to go and collect data, and a
+replicated association can still produce a strong recommendation to run an
+test. "Go and find out whether this is real" is the honest next step when it
+is not known yet, and it is a real recommendation, not a consolation prize.
+
 ## Running it
 
 ```bash
@@ -364,17 +392,48 @@ it, skipping the rebuild.
 
 ## Where the data comes from
 
+Two different questions get conflated here, so they are answered separately:
+what the **engine** can read, and what you can actually turn on **in the app
+today**. Only the second is a product capability.
+
+### Available in the app today
+
+These are the sources the Sources view offers. All are same-origin sibling apps
+or the first-party cloud API, so they need no third-party OAuth and no device
+permissions.
+
 | Source | Module | What it contributes |
+|---|---|---|
+| Revise | `connectors/revise.ts` | Study history from `/api/pulse/history`, which the app refuses server-side unless its `pulseEnabled` flag is on |
+| Arise | `connectors/arise.ts` | Training sessions and readiness |
+| Forq | `connectors/forq.ts` | Meals and day plans |
+| Le Studio French | `connectors/french.ts` | Speaking practice and reviews |
+| Habit | `connectors/habit.ts` | Daily check-ins, from the app's local mirror, gated by Habit's own opt-in flag |
+| Rapport | `connectors/rapport.ts` | Drills and challenges, from the app's local mirror, gated by Rapport's own opt-in flag |
+| Reflect | `connectors/reflect.ts` | Journal entries — mood, energy, stress. Free text never leaves this device. Marked sensitive |
+
+### Implemented in the engine, not yet reachable from the app
+
+These adapters are written, tested and contract-complete, and they will work
+against a source that is present. **You cannot turn them on in the web product
+today**, and this table did not previously say so. Wiring them needs UI that
+does not exist yet: a device-permission flow for the health platforms, an
+OAuth consent screen for the vendors, a file picker and column-mapping step
+for imports, and a calendar permission prompt.
+
+| Source | Module | What it would contribute |
 |---|---|---|
 | Apple Health, Health Connect | `connectors/health.ts` | Sleep, daily vitals, movement, body composition, workouts |
 | Garmin, Fitbit, WHOOP, Oura | `connectors/wearables.ts` | The same physiology read first-hand, plus each vendor's own scores |
 | Google Calendar, Outlook | `connectors/calendar.ts` | Commitment times and day shape — no titles, no attendees, no locations |
 | Any CSV or JSON file | `connectors/tabular.ts` | Whatever the user maps, previewed before a single row is stored |
-| The first-party apps | `revise`, `arise`, `forq`, `habit`, `chrono`, `le-studio-french`, `reflect`, `rapport` | As before |
 | Habit (Supabase) | `connectors/habit.ts` | Habit check-ins — one event per habit per day, done or missed |
-| Habit (same origin) | `connectors/habit.ts` | The same check-ins read from the app's local mirror, gated by Habit's own opt-in flag |
-| Rapport (same origin) | `connectors/rapport.ts` | Drill and challenge history read from the app's local mirror, gated by Rapport's own opt-in flag |
-| Revise (cloud) | `connectors/revise.ts` | Study history from `/api/pulse/history`, which the app refuses server-side unless its `pulseEnabled` flag is on |
+| Chrono | `connectors/chrono.ts` | Time and attention patterns |
+
+The distinction is kept honest by `availableSources()` in
+`src/ui/realMode.ts`, which is the single list the Sources view renders.
+Adding an adapter under `connectors/` therefore does not silently make it
+appear in the product.
 
 Three decisions in that layer are worth knowing about.
 

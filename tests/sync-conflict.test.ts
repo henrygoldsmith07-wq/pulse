@@ -16,6 +16,7 @@ import {
   compareAndSwapState,
   normaliseExpectedVersion,
   readCurrentVersion,
+  type SwapOutcome,
 } from "../api/_lib/sync-state.js";
 
 const PAYLOAD = {
@@ -62,7 +63,10 @@ function fakeDb() {
     return [];
   }
 
-  const query = async (statement: string, params: unknown[]) => {
+  const query = async (
+    statement: string,
+    params: unknown[],
+  ): Promise<{ updated_at: string }[]> => {
     if (statement === CAS_STATEMENT) {
       const p = params as [string, string, number, string | null];
       return applyAtomic(p[0], JSON.parse(p[1]), p[2], p[3]);
@@ -76,6 +80,24 @@ function fakeDb() {
 
   return { query, rows };
 }
+/**
+ * Narrows a swap outcome, failing the test with the real reason if the write
+ * was refused. Written as an assertion helper rather than `expect(...)`
+ * because expect() does not narrow the union, and every one of these tests
+ * depends on knowing whether the write actually landed.
+ */
+function written(outcome: SwapOutcome): boolean {
+  return outcome.status === "written";
+}
+
+/** The new version of a swap that definitely succeeded. */
+function writtenVersion(outcome: SwapOutcome): string {
+  if (outcome.status !== "written") {
+    throw new Error(`expected the swap to be written, got ${outcome.status}`);
+  }
+  return outcome.updatedAt;
+}
+
 describe("cross-device sync is compare-and-swap, not last-writer-wins", () => {
   it("creates the first snapshot when the client believes the remote is empty", async () => {
     const db = fakeDb();
@@ -101,11 +123,12 @@ describe("cross-device sync is compare-and-swap, not last-writer-wins", () => {
       version: 2,
       expected: first.updatedAt,
     });
-    expect(second.status).toBe("written");
+    expect(written(first)).toBe(true);
+    expect(written(second)).toBe(true);
     // Strictly increasing, so a later compare-and-swap can never match the
     // wrong row. Two writes inside one transaction is exactly how this
     // breaks if the version is taken from now().
-    expect(Date.parse(second.updatedAt)).toBeGreaterThan(Date.parse(first.updatedAt));
+    expect(Date.parse(writtenVersion(second))).toBeGreaterThan(Date.parse(writtenVersion(first)));
   });
 
   it("refuses a write declaring a stale version, and leaves the other device's data intact", async () => {
@@ -205,7 +228,9 @@ describe("cross-device sync is compare-and-swap, not last-writer-wins", () => {
   it("never inspects the payload to decide, so the server stays blind", () => {
     // Only timestamp predicates gate the write. If a payload comparison ever
     // appears in one, the server has started opening data it must not read.
-    const predicates = CAS_STATEMENT.split("\n").filter((line) => /where|on conflict/i.test(line)).join("\n");
+    const predicates = CAS_STATEMENT.split("\n")
+      .filter((line: string) => /where|on conflict/i.test(line))
+      .join("\n");
     expect(predicates).not.toMatch(/payload/i);
     expect(CAS_STATEMENT).toMatch(/\$4::timestamptz/);
   });
