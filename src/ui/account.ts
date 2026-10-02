@@ -13,9 +13,18 @@
  * "all my data" shape is deliberate: one dump format, one restore, one set of
  * guarantees to keep correct.
  *
- * Conflict handling is last-writer-wins on `updatedAt`, decided HERE. The
- * server cannot compare two blobs it cannot read, and a wrong merge would
- * silently corrupt an event history.
+ * Conflict handling is a server-side compare-and-swap. A PUT declares the
+ * remote version this device believes it is replacing, and the database
+ * applies the change only if that version is still current.
+ *
+ * It used to be decided HERE: read `updated_at`, compare it locally, then send
+ * an unconditional overwrite. That is a time-of-check/time-of-use race —
+ * another device committing between the read and the write was silently
+ * destroyed — and for an event history, silent data loss is the worst kind of
+ * bug this product can have.
+ *
+ * The server still cannot compare two blobs it cannot read, so it does not
+ * merge; it only refuses to overwrite a copy the writer has never seen.
  */
 import { decryptJson, encryptJson, type EncryptedBlob } from "../privacy/encryption.js";
 import {
@@ -60,6 +69,11 @@ export async function signOut(): Promise<void> {
   await fetch("/api/auth/signout", { method: "POST" }).catch(() => undefined);
 }
 
+/**
+ * The remote version token, or null when the account has no snapshot yet.
+ *
+ * This is the value a PUT must echo back as `expected_updated_at`.
+ */
 export async function remoteUpdatedAt(): Promise<string | null> {
   const response = await fetch("/api/sync", { headers: { accept: "application/json" } });
   if (!response.ok) return null;
@@ -95,20 +109,37 @@ export async function push(
 ): Promise<SyncResult> {
   if (!passphrase) return { status: "error", message: "Unlock the vault first." };
   try {
-    if (!force) {
-      const actual = await remoteUpdatedAt();
-      if (actual !== expected) return { status: "conflict", remoteUpdatedAt: actual };
-    }
+    // The version this device believes is on the server.
+    //
+    // `expected === null` means "I believe there is no snapshot yet", which the
+    // server treats as create-if-absent. `force` re-reads the current version so
+    // the write is still a conditional one — forcing is about ignoring the
+    // user's data choice, not about giving up the compare-and-swap.
+    const base = force ? await remoteUpdatedAt() : expected;
     const backup = await exportKvBackup(driverFor(driver), VAULT_STORES);
     const payload = await encryptJson(backup, passphrase);
     const response = await fetch("/api/sync", {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ payload, version: backup.version }),
+      body: JSON.stringify({
+        payload,
+        version: backup.version,
+        // The whole point of the protocol: this is the remote version the
+        // snapshot was derived from, and the server writes only if it is still
+        // current.
+        expected_updated_at: base,
+      }),
     });
     if (response.status === 401) return { status: "signed-out" };
     if (response.status === 503) {
       return { status: "unavailable", message: "Sync is not configured for this deployment." };
+    }
+    if (response.status === 409) {
+      // Another device committed first. The server did NOT overwrite anything;
+      // it reports the version now on the remote so the user can be told what
+      // they would have replaced instead of losing it silently.
+      const body = (await response.json().catch(() => ({}))) as { updated_at?: string | null };
+      return { status: "conflict", remoteUpdatedAt: body.updated_at ?? null };
     }
     if (!response.ok) {
       const body = (await response.json().catch(() => ({}))) as { error?: string };

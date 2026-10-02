@@ -6,6 +6,7 @@
 // clear 503 rather than a stack trace.
 
 import { neon } from '@neondatabase/serverless';
+import { compareAndSwapState, normaliseExpectedVersion } from './sync-state.js';
 
 export class DatabaseNotConfigured extends Error {
   constructor() {
@@ -85,20 +86,23 @@ export async function readState(userId) {
 }
 
 /**
- * Replaces this account's snapshot. Whole-document overwrite: the client owns
- * conflict resolution, because it is the only side that can compare the two
- * copies meaningfully.
+ * Replaces this account's snapshot, but only if it is still the version the
+ * caller said it was replacing.
+ *
+ * Whole-document overwrite: the server cannot merge two blobs it cannot read,
+ * and a wrong merge would silently corrupt an event history. What it CAN do is
+ * refuse to overwrite a copy the writer has never seen — which is why the
+ * conditional update lives here, in the statement, rather than in the client.
+ *
+ * See ./sync-state.js for why the timestamp is written the way it is.
  */
-export async function writeState(userId, payload, version) {
-  const rows = await queryRows(
-    `insert into user_state (user_id, payload, version, updated_at)
-     values ($1, $2, $3, now())
-     on conflict (user_id) do update
-       set payload = excluded.payload, version = excluded.version, updated_at = now()
-     returning updated_at`,
-    [userId, JSON.stringify(payload), version],
-  );
-  return rows[0];
+export async function writeState(userId, payload, version, expectedUpdatedAt) {
+  return compareAndSwapState(queryRows, {
+    userId,
+    payload,
+    version,
+    expected: normaliseExpectedVersion(expectedUpdatedAt),
+  });
 }
 
 export async function deleteState(userId) {

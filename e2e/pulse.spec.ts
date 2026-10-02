@@ -112,14 +112,54 @@ test("shows the Today action surface and keeps feedback separate from measured o
   await expect(followUp).toBeVisible();
 });
 
-test("every navigation group is reachable and operable from the keyboard alone", async ({ page }) => {
+test("navigation is reachable from the keyboard without traversing the page", async ({ page }) => {
+  // Reset the sequential focus navigation starting point to the top of the
+  // document, as it is for a real visit. Blur alone is not enough: Chrome keeps
+  // the "last focused" anchor and would continue from where the beforeEach
+  // hook left off.
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+    document.body.setAttribute("tabindex", "-1");
+    document.body.focus();
+    document.body.removeAttribute("tabindex");
+  });
   await page.keyboard.press("Tab");
-  for (let i = 0; i < 20; i += 1) {
-    const role = await page.evaluate(() => document.activeElement?.getAttribute("role"));
-    if (role === "tab") break;
+
+  // The first stop must be the skip link. Panels hold an unbounded number of
+  // focusable controls (every finding card, hypothesis and recommendation), so
+  // "tab until you find a tab" is not a property this page can guarantee: the
+  // distance from mid-panel back to the navigation grows with the dataset. The
+  // skip link is the guarantee, and asserting it is the first stop keeps that
+  // guarantee honest — if something is ever inserted above it, this fails.
+  const skipLink = page.getByRole("link", { name: "Skip to navigation" });
+  await expect(skipLink).toBeFocused();
+
+  // Activating it moves focus into the primary navigation.
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#primary-sections")).toBeVisible();
+
+  // And from the top of the document the primary tabs themselves are at most a
+  // couple of stops away — navigation is not buried behind page content.
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+    document.body.setAttribute("tabindex", "-1");
+    document.body.focus();
+    document.body.removeAttribute("tabindex");
+  });
+  let reached = false;
+  for (let i = 0; i < 6; i += 1) {
     await page.keyboard.press("Tab");
+    if (await page.evaluate(() => document.activeElement?.getAttribute("role") === "tab")) {
+      reached = true;
+      break;
+    }
   }
-  await expect(page.locator(":focus")).toHaveAttribute("role", "tab");
+  expect(reached, "primary navigation should be within a few Tab presses of the top of the document").toBe(true);
+});
+
+test("every navigation group is reachable and operable from the keyboard alone", async ({ page }) => {
 
   await page.getByRole("tab", { name: /^Discover/ }).focus();
   await page.keyboard.press("Enter");

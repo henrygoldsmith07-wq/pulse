@@ -49,13 +49,29 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+
+      # The build happens in its own step rather than inside the Playwright
+      # webServer block. `webServer.timeout` covers build AND serve, so a cold
+      # runner that spent its budget compiling timed out as a mystery webServer
+      # error with no indication that the bundle was the slow part. Building
+      # first gives the real failure mode (the build step) its own log line.
+      - run: npm run build
+
       - run: npm run test:e2e:ci
+
+      # Always upload, not just on failure: the report is how a reader judges
+      # whether a red run was a real regression or a flake, and an empty
+      # artifact on a green run is cheap. `test-results/` holds the per-test
+      # traces and error contexts that the HTML report links to.
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
           name: pulse-playwright-report
-          path: playwright-report/
+          path: |
+            playwright-report/
+            test-results/
           retention-days: 7
+          if-no-files-found: warn
 
   # Targeted mutation testing over the evidence guards (scripts/mutation-check.mjs).
   # Deliberately manual-only: a full sweep costs minutes, which is too slow to

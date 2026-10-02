@@ -15,6 +15,7 @@ import { detectAnomalies, type Anomaly } from "../timeseries/baseline.js";
 import { weekOverWeek, type WeekChange } from "../timeseries/trend.js";
 import type { SourceQuality } from "../quality/score.js";
 import type { Finding } from "../discovery/finding.js";
+import { supportsBehaviouralAction } from "../recommendations/ladder.js";
 import type { Recommendation } from "../recommendations/rank.js";
 import type { ConfidenceLevel, EvidenceClass } from "../statistics/confidence.js";
 
@@ -120,6 +121,30 @@ export interface TodayBriefOptions {
   maxMatters?: number;
 }
 
+
+/**
+ * The first recommendation whose evidence can support being told to act.
+ *
+ * A recommendation sourced from a controlled experiment is eligible. One sourced
+ * from a finding is eligible only when that finding's evidence class and
+ * replication status put it on the rung where a behavioural instruction is
+ * defensible. Everything else is skipped, and the caller still reports those
+ * under matters — so a day with nothing worth instructing still says something
+ * true.
+ */
+function pickActionable(recommendations: readonly Recommendation[]): Recommendation | null {
+  for (const recommendation of recommendations) {
+    if (recommendation.sourceKind === "experiment") return recommendation;
+    if (
+      recommendation.causalStatus === "experimental" &&
+      supportsBehaviouralAction(recommendation.evidenceClass)
+    ) {
+      return recommendation;
+    }
+  }
+  return null;
+}
+
 export function buildTodayBrief(options: TodayBriefOptions): TodayBrief {
   const now = options.now ?? Date.now;
   const timezone = options.timezone ?? "UTC";
@@ -179,7 +204,18 @@ export function buildTodayBrief(options: TodayBriefOptions): TodayBrief {
     .sort((a, b) => String(a).localeCompare(String(b)));
   const dataState = buildDataState(recentDays, windowDays, affectedSources);
   const matters = buildMatters(options.findings ?? [], options.recommendations ?? [], options.qualities ?? [], options.maxMatters ?? 3);
-  const action = options.recommendations?.[0] ?? null;
+  // The headline action is the strongest recommendation the evidence actually
+  // licenses, not simply the highest-scoring one.
+  //
+  // Ranking is a bet about usefulness; it is not a judgement about what kind of
+  // claim is strong enough to instruct. A well-measured correlation with a
+  // large effect scores near the top of a good day, and taking it as "the
+  // action" turned the Today surface into a causal claim by ranking alone.
+  //
+  // So the recommendation list is filtered through the evidence ladder first,
+  // and the first survivor is the action. Recommendations that cannot support
+  // an instruction do not disappear — they are still listed under matters.
+  const action = pickActionable(options.recommendations ?? []);
   const evidence = buildEvidence(options.findings ?? [], options.recommendations ?? [], dataState, affectedSources);
 
   return {

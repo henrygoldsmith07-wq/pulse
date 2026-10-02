@@ -5,10 +5,15 @@
 // tried — that is the point of a privacy-first analytics engine having a
 // server at all. It is checked only for shape and size.
 //
-// Whole-document replace, last-writer-wins, with the comparison done by the
-// CLIENT. The server cannot merge two blobs it cannot open, and pretending
-// otherwise would silently corrupt an event history. It reports `updated_at`
-// and lets the client ask.
+// Whole-document replace with a SERVER-SIDE compare-and-swap. The server
+// cannot merge two blobs it cannot open, and pretending otherwise would
+// silently corrupt an event history — so it refuses to merge, and instead
+// refuses to overwrite: a PUT declares which remote version it is replacing,
+// and the database applies it only if that version is still current.
+//
+// Doing this check on the client instead left a time-of-check/time-of-use race:
+// read updated_at, compare locally, then write unconditionally. Another device
+// committing in that window was silently overwritten. See ./_lib/sync-state.js.
 
 import { DatabaseNotConfigured, deleteState, findUserById, readState, writeState } from './_lib/db.js';
 import { MissingAuthSecret, readCookies, readSession, SESSION_COOKIE } from './_lib/session.js';
@@ -104,8 +109,28 @@ export default async function handler(req, res) {
       }
 
       const version = Number.isInteger(body.version) ? body.version : 1;
-      const { updated_at } = await writeState(user.id, body.payload, version);
-      return json(res, 200, { updated_at });
+
+      // The client must say which remote version it believes it is replacing.
+      // A PUT without it would reintroduce the blind last-writer-wins write
+      // this route exists to prevent, so it is refused rather than assumed.
+      if (body.expected_updated_at === undefined) {
+        return json(res, 428, {
+          error: 'expected_updated_at is required',
+          updated_at: (await readState(user.id))?.updated_at ?? null,
+        });
+      }
+
+      const result = await writeState(user.id, body.payload, version, body.expected_updated_at);
+      if (result.status === 'conflict') {
+        // 409, not 200 with a warning: the write did not happen. Reporting the
+        // current version lets the client tell the user what it would have
+        // overwritten instead of silently retrying over the top of it.
+        return json(res, 409, {
+          error: 'Another device updated this account first',
+          updated_at: result.updatedAt,
+        });
+      }
+      return json(res, 200, { updated_at: result.updatedAt });
     }
 
     if (req.method === 'DELETE') {
