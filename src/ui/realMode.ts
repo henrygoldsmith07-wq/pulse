@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Real-user mode: the engine wired to this device's actual data.
  *
  * Everything here is the honest path the demo only imitates: an encrypted
@@ -331,9 +331,30 @@ export function startAutoSync(pulse: Pulse, options: { intervalMs?: number } = {
     running = true;
     try {
       await syncAll(pulse);
-      // Analysis re-runs over everything so far; discover() itself is the
-      // incremental boundary (it reads the whole store, but the ledgers it
-      // feeds are idempotent under replay).
+      // Full re-discovery on every tick. This is a deliberate, and currently
+      // expensive, choice.
+      //
+      // The previous comment here called discover() "the incremental
+      // boundary". It is not. It reads the entire event store and re-runs
+      // the whole multiple-testing family on top of it, and this fires every
+      // five minutes plus on every tab focus. On a long history that is the
+      // most expensive thing Pulse does, and the comment implied a property
+      // the code does not have - which is worse than the cost itself, because
+      // it would stop anyone looking.
+      //
+      // What is true is narrower: the ledgers discovery feeds (replication,
+      // contradictions) are idempotent under replay, so re-running is safe and
+      // produces the same output for the same input. Safety was never the
+      // question. Cost is.
+      //
+      // So: do not cache this casually. A partial re-scan has to reproduce the
+      // same multiple-testing correction over the same candidate family, or
+      // the false-discovery rate silently drifts - which would trade a slow
+      // app for wrong statistics. The sound version is to invalidate on what
+      // actually changed (which events arrived since the last scan, and whether
+      // consent or quality grades moved) and prove the output is byte-identical
+      // to a full scan before trusting it. That is real work and it is not
+      // done yet.
       pulse.discover();
       // And the pre-registered study observes: on calendar days with a due
       // checkpoint this freezes an as-of observation; otherwise it is a
