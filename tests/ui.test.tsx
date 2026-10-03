@@ -227,11 +227,18 @@ describe("the app shell", () => {
     pulse.discover();
   });
 
-  it("leads with Today — a greeting, three things, one recommendation", () => {
+  it("leads with Today — one answer, what changed, and a next step", () => {
     render(<App pulse={pulse} />);
     expect(screen.getByRole("heading", { name: /Good (morning|afternoon|evening)/ })).toBeTruthy();
-    expect(screen.getByText("3 things worth knowing")).toBeTruthy();
-    expect(screen.getByText("Recommended today")).toBeTruthy();
+    // The answer-first hierarchy: one main answer with its evidence class,
+    // then the ladder-governed next step and the on-demand explanation.
+    expect(screen.getByText("What changed")).toBeTruthy();
+    expect(screen.getByText("Recommended next step")).toBeTruthy();
+    expect(screen.getByText("Why Pulse thinks this")).toBeTruthy();
+    // The main answer carries its evidence class as text, never colour alone.
+    const evidenceChip = document.querySelector(".today__evidence-class .evidence-chip");
+    expect(evidenceChip).not.toBeNull();
+    expect(evidenceChip!.textContent).toMatch(/Association|Observation|Replicated|experiment|No claim/i);
     cleanup();
   });
 
@@ -315,20 +322,24 @@ describe("the app shell", () => {
     expect(primary.length).toBe(4);
     expect(screen.getByRole("tab", { name: /Today/ }).getAttribute("aria-selected")).toBe("true");
 
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    // The evidence graph is an archival tool: it lives under Library.
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence" }));
     expect(screen.getByRole("tab", { name: "Evidence" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { name: "Personal evidence graph" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "See what might move what." })).toBeTruthy();
 
+    // Source management moved under Library too, and stays reachable.
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Sources & privacy" }));
+    expect(screen.getByRole("tab", { name: "Sources & privacy" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("heading", { name: "Sources, privacy and data quality" })).toBeTruthy();
+
+    // Test is the experiment journey; the hypothesis library is its launchpad.
     fireEvent.click(screen.getByRole("tab", { name: /^Test/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Hypothesis library" }));
     expect(screen.getByRole("tab", { name: "Hypothesis library" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { name: "Personal causal hypothesis library" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("tab", { name: "Settings and advanced" }));
-    expect(screen.getByRole("tab", { name: "Settings and advanced" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("heading", { name: "Sources, privacy and data quality" })).toBeTruthy();
     cleanup();
   });
 
@@ -409,7 +420,7 @@ describe("the app shell", () => {
 
   it("shows each insight's journey across discovery scans in the History tab", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
 
     expect(screen.getByRole("heading", { name: "How the insights have changed" })).toBeTruthy();
@@ -422,7 +433,7 @@ describe("the app shell", () => {
   it("shows an honest empty state in History before any finding survives", async () => {
     const { pulse: empty } = await createSyntheticPulse({ days: 5, seed: "ui-history-empty" });
     render(<App pulse={empty} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(screen.getByText(/Nothing to show yet/)).toBeTruthy();
     cleanup();
@@ -430,7 +441,7 @@ describe("the app shell", () => {
 
   it("has no accessibility violations on the history view", async () => {
     const { container } = render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     await expectNoAxeViolations(container);
     cleanup();
@@ -439,7 +450,8 @@ describe("the app shell", () => {
 
   it("shows per-source consent, what would be read, and a revoke control", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Settings and advanced" }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Sources & privacy" }));
     expect(screen.getByText(/processes everything on this device/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Reflect" })).toBeTruthy();
     expect(screen.getByText(/must be granted on its own/)).toBeTruthy();
@@ -471,7 +483,8 @@ describe("the app shell", () => {
     fresh.connect("rapport");
 
     render(<App pulse={fresh} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Settings and advanced" }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Sources & privacy" }));
 
     const cardOf = (name: string) => screen.getByRole("heading", { name }).closest("article")!;
     const paragraphWith = (card: HTMLElement, needle: string) =>
@@ -504,7 +517,8 @@ describe("the app shell", () => {
 
   it("offers a de-identified research export from the sources view", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Settings and advanced" }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Sources & privacy" }));
     expect(screen.getByRole("heading", { name: "Research export" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Download research export" })).toBeTruthy();
     expect(screen.getByText(/no free text/)).toBeTruthy();
@@ -568,7 +582,8 @@ describe("the app shell", () => {
 
   it("has no accessibility violations on the sources view", async () => {
     const { container } = render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: "Settings and advanced" }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Sources & privacy" }));
     await expectNoAxeViolations(container);
     cleanup();
   });
@@ -584,7 +599,7 @@ describe("the app shell", () => {
 
   it("has no accessibility violations on the statistical inspector", async () => {
     const { container } = render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Test/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Inspector" }));
     await expectNoAxeViolations(container);
     cleanup();
@@ -604,7 +619,7 @@ describe("the app shell", () => {
 
   it("searches findings, experiments, hypotheses and the rejection trail from the Evidence tab", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     expect(screen.getByRole("heading", { name: "Evidence search" })).toBeTruthy();
     expect(screen.getByLabelText(/Search the evidence/)).toBeTruthy();
@@ -622,7 +637,7 @@ describe("the app shell", () => {
 
   it("shows an honest empty state when the evidence search matches nothing", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "zzzz-no-match" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -632,7 +647,7 @@ describe("the app shell", () => {
 
   it("has no accessibility violations on the Evidence view, including an expanded rejection context", async () => {
     const { container } = render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     expect(screen.getByLabelText(/Search the evidence/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
@@ -644,7 +659,7 @@ describe("the app shell", () => {
 
   it("returns from a deep link to the exact query that started it", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -667,7 +682,7 @@ describe("the app shell", () => {
   it("offers no back-to-search affordance before any search", () => {
     render(<App pulse={pulse} />);
     expect(screen.queryByRole("button", { name: /Back to search/ })).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(screen.queryByRole("button", { name: /Back to search/ })).toBeNull();
     cleanup();
@@ -677,7 +692,7 @@ describe("the app shell", () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
     const { container } = render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -706,7 +721,7 @@ describe("the app shell", () => {
   it("offers no back-to-scan affordance before a scan is opened", () => {
     render(<App pulse={pulse} />);
     expect(screen.queryByRole("button", { name: /Back to scan/ })).toBeNull();
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(screen.queryByRole("button", { name: /Back to scan/ })).toBeNull();
     cleanup();
@@ -717,7 +732,7 @@ describe("the app shell", () => {
     Element.prototype.scrollIntoView = scrollIntoView;
 
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -740,7 +755,7 @@ describe("the app shell", () => {
     Element.prototype.scrollIntoView = scrollIntoView;
 
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -763,7 +778,7 @@ describe("the app shell", () => {
     Element.prototype.scrollIntoView = scrollIntoView;
 
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -790,7 +805,7 @@ describe("the app shell", () => {
     vi.useFakeTimers();
     try {
       render(<App pulse={pulse} />);
-      fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+      fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
       fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
       fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -819,7 +834,7 @@ describe("the app shell", () => {
     Element.prototype.scrollIntoView = scrollIntoView;
 
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -842,7 +857,7 @@ describe("the app shell", () => {
     Element.prototype.scrollIntoView = scrollIntoView;
 
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
 
     // Each episode carries the finding as it was computed at that scan.
@@ -861,7 +876,7 @@ describe("the app shell", () => {
 
   it("has no accessibility violations on the History view with episode links", async () => {
     const { container } = render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
     expect(screen.getAllByRole("button", { name: /SD â€”/ }).length).toBeGreaterThan(0);
     await expectNoAxeViolations(container);
@@ -870,7 +885,7 @@ describe("the app shell", () => {
 
   it("has no accessibility violations on the scan view", async () => {
     const { container } = render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -882,7 +897,7 @@ describe("the app shell", () => {
 
   it("expands a rejection hit to show the family of questions it sat in", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
     fireEvent.change(screen.getByLabelText(/Search the evidence/), { target: { value: "accuracy" } });
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -929,8 +944,8 @@ describe("ledger contradictions render side by side", () => {
 
   it("shows every ledger contradiction as two provenance-bearing sides", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence" }));
 
     expect(screen.getByRole("heading", { name: "Contradictions to resolve" })).toBeTruthy();
@@ -959,8 +974,8 @@ describe("ledger contradictions render side by side", () => {
 
   it("shows the affected claim as contested above its own card", () => {
     render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence" }));
     expect(screen.getAllByText("Contested").length).toBeGreaterThanOrEqual(1);
     cleanup();
@@ -968,8 +983,8 @@ describe("ledger contradictions render side by side", () => {
 
   it("has no accessibility violations on the evidence view with a contradiction", async () => {
     const { container } = render(<App pulse={pulse} />);
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
-    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence" }));
     await expectNoAxeViolations(container);
     cleanup();

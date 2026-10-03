@@ -103,7 +103,20 @@ export function dailySeries(
   definition: MetricDefinition,
   options: DailySeriesOptions = {},
 ): DailySeries {
-  const observations = observationsFor(events, definition);
+  return seriesFromObservations(observationsFor(events, definition), definition, options);
+}
+
+/**
+ * Builds the daily series from already-extracted observations. The rows are
+ * exactly what `dailySeries` would compute from the same events; splitting it
+ * out lets incremental maintenance re-aggregate one metric whose observation
+ * list changed without re-walking the whole event store.
+ */
+export function seriesFromObservations(
+  observations: readonly MetricObservation[],
+  definition: MetricDefinition,
+  options: DailySeriesOptions = {},
+): DailySeries {
   const byDate = new Map<string, number[]>();
   for (const observation of observations) {
     const bucket = byDate.get(observation.localDate);

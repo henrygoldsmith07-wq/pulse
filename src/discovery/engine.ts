@@ -36,6 +36,12 @@ import {
 } from "./confounders.js";
 import { daysBetween } from "../events/time.js";
 import { evaluateCandidate, generateCandidates, type Candidate, type CandidateContext, type EvaluatedCandidate } from "./candidates.js";
+import { MetricViews } from "./views.js";
+import {
+  DiscoveryEvaluationCache,
+  candidateInputFingerprint,
+  type CandidateEvaluationCache,
+} from "./incremental.js";
 import { compareFindings, validateFinding, type Confounder, type Finding } from "./finding.js";
 import { counterfactualForComparison, counterfactualForCorrelation } from "./counterfactuals.js";
 import { assignFamily } from "./families.js";
@@ -55,6 +61,29 @@ const AR_WIDEN_LAG1_RHO = 0.5;
 export interface DiscoveryOptions {
   registry: MetricRegistry;
   qualities?: readonly SourceQuality[];
+  /**
+   * Reuse store for per-candidate statistical evaluations. Purely a
+   * performance seam: a hit is proven identical to a recomputation by the
+   * input fingerprint, and family correction, finding composition and the
+   * rejection trail always run fresh over the complete candidate set, so
+   * output cannot depend on what is cached. Omit for a cold scan.
+   */
+  evaluationCache?: CandidateEvaluationCache;
+  /**
+   * Full-scan fallback: recompute every candidate even when the cache could
+   * prove a reuse valid. Used for cold scans, audit passes and the
+   * equivalence tests — and the safe answer whenever reuse is in doubt.
+   */
+  forceFull?: boolean;
+  /**
+   * Pre-built per-metric views. When supplied, the scan uses them instead of
+   * extracting every metric again — this is how the incremental path feeds
+   * aggregates maintained from the change log into an otherwise unchanged
+   * scan. Must describe exactly `events`; the fingerprints it reports are
+   * what cache reuse is judged against, so a caller that maintains views
+   * incorrectly loses correctness, not just speed.
+   */
+  views?: MetricViews;
   /** FDR level for the family. */
   fdrLevel?: number;
   /**
@@ -96,6 +125,12 @@ export interface DiscoveryReport {
   largestFamilySize: number;
   candidatesGenerated: number;
   candidatesEvaluated: number;
+  /**
+   * Candidate evaluations reused from the cache because a fingerprint proved
+   * their inputs unchanged. Zero on a cold scan. Family correction, finding
+   * composition and the rejection trail always ran fresh regardless.
+   */
+  evaluationsReused: number;
   fdrLevel: number;
   /** Which family-correction procedure ran ("bh" by default). */
   fdrMethod: "bh" | "by";
@@ -121,6 +156,10 @@ export function discoverRelationships(
   const context: CandidateContext = {
     events,
     registry: options.registry,
+    // One extraction pass per metric for the whole scan, shared by every
+    // candidate. Identical rows to per-candidate extraction (same pure
+    // extractors), and the reason a scan no longer costs candidates × events.
+    views: options.views ?? new MetricViews(events, options.registry),
     ...(options.exposureWindowsHours ? { exposureWindowsHours: options.exposureWindowsHours } : {}),
     ...(options.maxLagDays !== undefined ? { maxLagDays: options.maxLagDays } : {}),
     ...(options.splitAttributes ? { splitAttributes: options.splitAttributes } : {}),
@@ -129,9 +168,42 @@ export function discoverRelationships(
   const candidates = generateCandidates(context);
   const rejected: DiscoveryReport["rejected"] = [];
   const evaluated: EvaluatedCandidate[] = [];
+  const cache = options.evaluationCache;
+  if (cache instanceof DiscoveryEvaluationCache) {
+    cache.retain(new Set(candidates.map((candidate) => candidate.id)));
+  }
+  let reusedEvaluations = 0;
 
   for (const candidate of candidates) {
-    const result = evaluateCandidate(candidate, context);
+    // Reuse only the candidate's own statistical layer, and only when a
+    // fingerprint of exactly its input rows proves the recomputation would
+    // return what the cache holds. Everything downstream of this loop is
+    // recomputed fresh on every scan.
+    let result: EvaluatedCandidate | undefined;
+    let fingerprint: string | null = null;
+    if (cache && !options.forceFull) {
+      fingerprint = candidateInputFingerprint(
+        candidate.id,
+        candidate.outcomeMetricId,
+        candidate.exposureMetricId,
+        context.views!,
+        options.registry,
+      );
+      result = cache.recall(candidate.id, fingerprint);
+      if (result) reusedEvaluations += 1;
+    }
+    if (!result) {
+      result = evaluateCandidate(candidate, context);
+      if (cache) {
+        // Recomputing still refreshes the cache — `forceFull` forbids reuse,
+        // not learning.
+        cache.store(
+          candidate.id,
+          fingerprint ?? candidateInputFingerprint(candidate.id, candidate.outcomeMetricId, candidate.exposureMetricId, context.views!, options.registry),
+          result,
+        );
+      }
+    }
     if (result.skipped) {
       rejected.push({ candidate, reason: result.skipped });
       continue;
@@ -251,6 +323,7 @@ export function discoverRelationships(
     largestFamilySize: Math.max(0, ...[...byOutcome.values()].map((family) => family.length)),
     candidatesGenerated: candidates.length,
     candidatesEvaluated: evaluated.length,
+    evaluationsReused: reusedEvaluations,
     fdrLevel,
     fdrMethod,
     essWidenedCandidates,

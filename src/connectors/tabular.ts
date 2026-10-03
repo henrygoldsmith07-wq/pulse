@@ -273,6 +273,7 @@ function mapRow(
   row: TabularRow,
   rowNumber: number,
   mapping: ImportMapping,
+  sourceId = "file-import",
 ): { event: RawEventInput | null; problems: RowProblem[] } {
   const problems: RowProblem[] = [];
   const assumedHour = mapping.assumedHour ?? 12;
@@ -326,7 +327,10 @@ function mapRow(
   const id = mapping.idColumn ? toAttributeValue(row[mapping.idColumn]) : null;
 
   const event: RawEventInput = {
-    source: "file-import",
+    // The connector's own id, not a hardcoded one: two imports must land as
+    // two sources, and the sync engine rejects any record whose `source`
+    // disagrees with the connector it came from.
+    source: sourceId,
     type: mapping.eventType,
     category: mapping.category,
     occurredAt: stamp.value,
@@ -372,7 +376,7 @@ export function previewImport(rows: readonly TabularRow[], mapping: ImportMappin
   let lastEventAt: string | null = null;
 
   rows.forEach((row, index) => {
-    const result = mapRow(row, index + 1, mapping);
+    const result = mapRow(row, index + 1, mapping, "file-import");
     problems.push(...result.problems);
     if (!result.event) return;
     accepted += 1;
@@ -441,9 +445,20 @@ const SCOPES: ConnectorScope[] = [
  * Rows that fail to map are skipped with a warning rather than aborting the
  * import: one malformed line in a three-year export should cost that line, not
  * the export. `previewImport` is where the user sees the full tally.
+ *
+ * `sourceId` exists because two imports must not land as the same source: the
+ * store keys events and cursors by source, so a second file imported as
+ * `file-import` would overwrite the first one's identity rather than sit beside
+ * it. Callers pass a stable id per dataset; the default preserves the single
+ * importer's long-standing id so existing callers and tests are unchanged.
  */
-export function createFileImportConnector(rows: readonly TabularRow[], mapping: ImportMapping): Connector {
+export function createFileImportConnector(
+  rows: readonly TabularRow[],
+  mapping: ImportMapping,
+  options: { sourceId?: string } = {},
+): Connector {
   assertValidMapping(mapping);
+  const sourceId = options.sourceId ?? "file-import";
 
   const indexed = rows.map((row, index) => ({ row, index }));
   const timestampOf = (entry: { row: TabularRow; index: number }): string => {
@@ -473,7 +488,7 @@ export function createFileImportConnector(rows: readonly TabularRow[], mapping: 
   };
 
   return defineReaderConnector<{ row: TabularRow; index: number }>({
-    id: "file-import",
+    id: sourceId,
     name: mapping.datasetName,
     version: "1.0.0",
     category: mapping.category,
@@ -486,7 +501,7 @@ export function createFileImportConnector(rows: readonly TabularRow[], mapping: 
     cadence: "irregular",
     reader,
     map: (entry) => {
-      const result = mapRow(entry.row, entry.index + 1, mapping);
+      const result = mapRow(entry.row, entry.index + 1, mapping, sourceId);
       if (!result.event) {
         throw new Error(
           result.problems.map((problem) => `row ${problem.row}: ${problem.column ?? "row"} ${problem.reason}`).join("; "),

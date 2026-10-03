@@ -945,6 +945,27 @@ select {
 .today__item--highlight { border-left: 4px solid var(--brand); font-weight: 500; }
 .today__discover { margin-top: 1rem; background: none; border: none; color: var(--brand); font-size: 0.95rem;
   cursor: pointer; padding: 0; }
+
+/* --- Today: answer-first layout ------------------------------------------- */
+.today__answer { font-size: 1.22rem; line-height: 1.5; font-weight: 600; margin: 0.35rem 0 0.5rem;
+  max-width: 42rem; }
+.today__evidence-class { margin: 0 0 0.25rem; }
+.today__caveat { padding: 0.65rem 0.9rem; border-left: 4px solid var(--brand); background: var(--card);
+  border-radius: 8px; color: var(--muted); }
+.evidence-chip { display: inline-block; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.78rem;
+  font-weight: 600; letter-spacing: 0.01em; border: 1px solid var(--line); color: var(--fg); background: var(--card); }
+.evidence-chip--none { color: var(--muted); }
+.evidence-chip--association { border-color: var(--brand); }
+.evidence-chip--replicated-association { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 8%, var(--card)); }
+.evidence-chip--experiment { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--card)); }
+.evidence-chip--strength { border-color: var(--brand); color: var(--brand); }
+.evidence-chip--level-not-a-claim, .evidence-chip--level-very-low { color: var(--muted); }
+.today__recommendation { margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid var(--subtle-line); }
+.today__why { margin: 1.6rem 0; }
+.today__why summary { cursor: pointer; font-weight: 600; }
+.today__why-list { display: grid; gap: 0.55rem; margin: 0.85rem 0; }
+.today__why-list dt { font-weight: 600; font-size: 0.86rem; }
+.today__why-list dd { margin: 0.12rem 0 0; color: var(--muted); }
 .settings__section { margin: 1.6rem 0; }
 .settings__section > h2 { margin-bottom: 0.25rem; }
 

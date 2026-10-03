@@ -27,6 +27,7 @@ import {
   type MetricObservation,
 } from "../metrics/compute.js";
 import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
+import type { MetricViews } from "./views.js";
 import { crossCorrelate, splitByExposureWindow, type ExposureSplit } from "../timeseries/lag.js";
 import { mannWhitneyU, welchTTest, type ComparisonResult } from "../statistics/comparisons.js";
 import type { CorrelationResult } from "../statistics/correlation.js";
@@ -87,8 +88,16 @@ export interface EvaluatedCandidate {
 }
 
 export interface CandidateContext {
+  /** Events the candidate set is generated from. */
   events: readonly PulseEvent[];
   registry: MetricRegistry;
+  /**
+   * Shared per-metric views. When supplied, candidate evaluation reads
+   * observations and daily series from here instead of re-extracting them per
+   * candidate — identical rows, since a view is built with the same pure
+   * extractors. Optional so existing callers keep working unchanged.
+   */
+  views?: MetricViews;
   /** Windows tried for exposure questions. */
   exposureWindowsHours?: readonly number[];
   maxLagDays?: number;
@@ -225,6 +234,25 @@ export function checkIndependence(
   return null;
 }
 
+/**
+ * Observation and series reads, routed through the shared per-metric views
+ * when the caller supplied them. Both paths call the same pure extractors on
+ * the same events, so the rows are identical; only the redundant re-extraction
+ * disappears.
+ */
+function outcomeObservationsFor(
+  definition: MetricDefinition,
+  context: CandidateContext,
+): MetricObservation[] {
+  return context.views ? context.views.observations(definition) : observationsFor(context.events, definition);
+}
+
+function seriesFor(definition: MetricDefinition, context: CandidateContext): DailySeries {
+  return context.views
+    ? context.views.require(definition.id).series
+    : dailySeries(context.events, definition, { fillGaps: true });
+}
+
 export function evaluateCandidate(candidate: Candidate, context: CandidateContext): EvaluatedCandidate {
   const evaluated = evaluateCandidateInner(candidate, context);
   if (evaluated.skipped || evaluated.groupA.length === 0) return evaluated;
@@ -235,7 +263,7 @@ export function evaluateCandidate(candidate: Candidate, context: CandidateContex
 
 function evaluateCandidateInner(candidate: Candidate, context: CandidateContext): EvaluatedCandidate {
   const outcome = context.registry.require(candidate.outcomeMetricId);
-  const outcomeObservations = observationsFor(context.events, outcome);
+  const outcomeObservations = outcomeObservationsFor(outcome, context);
 
   const base: EvaluatedCandidate = {
     candidate,
@@ -275,7 +303,7 @@ function evaluateExposure(
   base: EvaluatedCandidate,
 ): EvaluatedCandidate {
   const exposureDefinition = context.registry.require(candidate.exposureMetricId!);
-  const exposures = observationsFor(context.events, exposureDefinition);
+  const exposures = outcomeObservationsFor(exposureDefinition, context);
   if (exposures.length < 8) return { ...base, skipped: `Only ${exposures.length} ${exposureDefinition.name} events` };
 
   const split = splitByExposureWindow(outcomeObservations, exposures, {
@@ -321,8 +349,8 @@ function evaluateLagged(
   base: EvaluatedCandidate,
 ): EvaluatedCandidate {
   const driver = context.registry.require(candidate.exposureMetricId!);
-  const outcomeSeries: DailySeries = dailySeries(context.events, outcome, { fillGaps: true });
-  const driverSeries: DailySeries = dailySeries(context.events, driver, { fillGaps: true });
+  const outcomeSeries: DailySeries = seriesFor(outcome, context);
+  const driverSeries: DailySeries = seriesFor(driver, context);
 
   const result = crossCorrelate(driverSeries, outcomeSeries, {
     maxLagDays: candidate.maxLagDays ?? 2,

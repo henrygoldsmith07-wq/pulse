@@ -21,6 +21,13 @@ import { createDefaultRegistry } from "./metrics/catalogue.js";
 import { sourcesOf, type MetricRegistry } from "./metrics/registry.js";
 import { scoreAll, type QualityContext, type SourceQuality } from "./quality/score.js";
 import { discoverRelationships, type DiscoveryReport } from "./discovery/engine.js";
+import {
+  DiscoveryEvaluationCache,
+  scanContextFingerprint,
+  type AnalysisState,
+  type ScanBoundary,
+} from "./discovery/incremental.js";
+import { MetricViews } from "./discovery/views.js";
 import { buildDiscoveryInbox, type DiscoveryInboxItem } from "./discovery/inbox.js";
 import { ReplicationLedger } from "./discovery/replication.js";
 import { ContradictionLedger } from "./discovery/contradictions.js";
@@ -234,6 +241,29 @@ export class Pulse {
   private cachedFindings: Finding[] = [];
   /** The last full discovery report, kept so monitoring reads never re-scan. */
   private lastDiscoveryReport: DiscoveryReport | null = null;
+  /**
+   * Reuse store for per-candidate statistics. A hit is proven identical to a
+   * recomputation by its input fingerprint, so reuse can never change a
+   * number the family correction sees; it only skips the work.
+   */
+  private readonly discoveryCache = new DiscoveryEvaluationCache();
+  /**
+   * Per-metric analytical views, maintained across scans from the store's
+   * change log. A scan that finds nothing changed re-extracts nothing; one
+   * that finds a day's events re-aggregates only the metrics those events
+   * touched. Built from scratch whenever the log cannot account for the gap.
+   */
+  private discoveryViews: MetricViews | null = null;
+  /** Store revision `discoveryViews` reflects. */
+  private viewsRevision = -1;
+  /** Store revision the last successful scan analysed (the incremental boundary). */
+  private analysedRevision = 0;
+  private lastAnalysedAt: string | null = null;
+  private lastScanMode: "full" | "incremental" | null = null;
+  /** Non-event inputs the analysed boundary was computed under. */
+  private analysedContextFingerprint: string | null = null;
+  /** True while a scan is in flight, so the UI shows work rather than silence. */
+  private analysisRunning = false;
   /** Questions the last scan asked and declined to publish â€” the searchable rejection trail. */
   private lastRejected: RejectedClaim[] = [];
   private historyPersistQueue: Promise<void> = Promise.resolve();
@@ -467,8 +497,69 @@ export class Pulse {
     return buildTimeline(this.store.all(), options);
   }
 
+  /**
+   * The per-metric views for a current scan, advanced from the store's change
+   * log when it can account for the gap and rebuilt when it cannot.
+   *
+   * The log is the ground truth for "what changed": inserts, updates (with
+   * the row they replaced) and deletes are all recorded, so a metric's
+   * aggregates are updated only when a change could alter its extracted rows.
+   * When the log has compacted past the last analysed boundary — or the store
+   * was reloaded — there is no honest delta, and the whole view is rebuilt.
+   * That is the safe default: a full rebuild is always correct, merely slow.
+   */
+  private currentViews(events: readonly PulseEvent[], includeSensitive: boolean): MetricViews {
+    const revision = this.store.revision;
+    // A view built without sensitive rows can never serve a scan that wants
+    // them (and vice versa), so the sensitivity mode is part of the key. The
+    // overwhelmingly common scan excludes them; only that variant is kept.
+    if (this.discoveryViews && this.viewsRevision === revision && !includeSensitive) return this.discoveryViews;
+
+    if (this.discoveryViews && this.viewsRevision < revision && !includeSensitive) {
+      const span = this.store.changesSince(this.viewsRevision);
+      if (!span.overflow && span.changes.length > 0) {
+        // A delete appears in the log as a delete with the row it removed, so
+        // the same fold handles all three mutation kinds.
+        this.discoveryViews.applyChanges(span.changes, this.registry, { includeSensitive: false });
+        this.viewsRevision = revision;
+        return this.discoveryViews;
+      }
+    }
+
+    const views = new MetricViews(events, this.registry);
+    if (!includeSensitive) {
+      this.discoveryViews = views;
+      this.viewsRevision = revision;
+    }
+    return views;
+  }
+
   discover(
-    options: { includeSensitive?: boolean; limit?: number; fdrLevel?: number; through?: string } = {},
+    options: {
+      includeSensitive?: boolean;
+      limit?: number;
+      fdrLevel?: number;
+      through?: string;
+      /** Full-scan fallback: recompute everything, reusing nothing. */
+      forceFull?: boolean;
+    } = {},
+  ): DiscoveryReport {
+    this.analysisRunning = true;
+    try {
+      return this.runDiscovery(options);
+    } finally {
+      this.analysisRunning = false;
+    }
+  }
+
+  private runDiscovery(
+    options: {
+      includeSensitive?: boolean;
+      limit?: number;
+      fdrLevel?: number;
+      through?: string;
+      forceFull?: boolean;
+    },
   ): DiscoveryReport {
     const events = this.events({ includeSensitive: options.includeSensitive ?? false });
     // A `through` cut-off re-renders the past: what did the engine believe
@@ -479,10 +570,19 @@ export class Pulse {
     // quality computed from the full current dataset would leak the future
     // into the replay's confidence grades.
     const qualities = through ? this.quality({ through }) : this.quality();
+    // A historical `through` replay must never reuse current-state statistics
+    // — the cache and the maintained views describe the present, and replaying
+    // the past through them would leak the future into history. Replays build
+    // their own views and stay cache-free.
+    const cache = through ? undefined : this.discoveryCache;
+    const views = through ? undefined : this.currentViews(scanEvents, options.includeSensitive ?? false);
     const report = discoverRelationships(scanEvents, {
       registry: this.registry,
       qualities,
       now: this.now,
+      ...(cache ? { evaluationCache: cache } : {}),
+      ...(options.forceFull ? { forceFull: true } : {}),
+      ...(views ? { views } : {}),
       ...(options.limit !== undefined ? { limit: options.limit } : {}),
       ...(options.fdrLevel !== undefined ? { fdrLevel: options.fdrLevel } : {}),
       ...(this.negativeControlMetricIds.length ? { negativeControlMetricIds: this.negativeControlMetricIds } : {}),
@@ -534,7 +634,56 @@ export class Pulse {
     // Cached for monitoring reads: evidenceMetrics() and friends must be able
     // to report scan totals without triggering another scan.
     this.lastDiscoveryReport = report;
+    // Record the successfully analysed boundary. A `through` replay re-renders
+    // history and proves nothing about the present, so it never advances it.
+    if (!through) {
+      this.analysedRevision = this.store.revision;
+      this.lastAnalysedAt = new Date(this.now()).toISOString();
+      this.lastScanMode = report.evaluationsReused > 0 ? "incremental" : "full";
+      this.analysedContextFingerprint = scanContextFingerprint(this.consent, qualities, this.registry);
+    }
     return report;
+  }
+
+  /**
+   * The analysis state the UI reads instead of guessing: what has been
+   * analysed, what has changed underneath it, and whether a scan is running.
+   *
+   * `stale` means data or context moved since the last successful scan — the
+   * caller should run `discover()` (cheap when little changed) before
+   * presenting findings as current.
+   */
+  analysisState(): AnalysisState {
+    const currentRevision = this.store.revision;
+    const last = this.lastDiscoveryReport;
+    const analysing = this.analysisRunning;
+    const boundaryFingerprint = scanContextFingerprint(this.consent, this.quality(), this.registry);
+    const contextChanged = boundaryFingerprint !== this.analysedContextFingerprint;
+    const status: AnalysisState["status"] = analysing
+      ? "analysing"
+      : this.lastDiscoveryReport === null || contextChanged || currentRevision !== this.analysedRevision
+        ? "stale"
+        : "ready";
+    return {
+      status,
+      analysedRevision: this.analysedRevision,
+      currentRevision,
+      lastAnalysedAt: this.lastAnalysedAt,
+      lastMode: this.lastScanMode,
+      candidatesEvaluated: last?.candidatesEvaluated ?? 0,
+      candidatesReused: last?.evaluationsReused ?? 0,
+      familiesRecomputed: last?.familyCount ?? 0,
+      findingsCount: this.cachedFindings.length,
+    };
+  }
+
+  /** The boundary a completed scan analysed — the incremental discovery checkpoint. */
+  analysisBoundary(): ScanBoundary {
+    return {
+      revision: this.analysedRevision,
+      eventCount: this.store.size,
+      contextFingerprint: this.analysedContextFingerprint ?? scanContextFingerprint(this.consent, this.quality(), this.registry),
+    };
   }
 
   /**

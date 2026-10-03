@@ -33,6 +33,37 @@ export interface PutResult {
   ids: string[];
 }
 
+/**
+ * One event mutation, recorded so incremental analysis can tell exactly what
+ * moved since a given revision without re-reading the store.
+ */
+export interface StoreChange {
+  revision: number;
+  kind: "upsert" | "delete";
+  dedupeKey: string;
+  /** The event as it stands after an upsert, or stood before a delete. */
+  event: PulseEvent;
+  /**
+   * For an upsert over an existing row, the row it replaced. Metric membership
+   * can differ between the two (a value dropped out of range, a key vanished),
+   * so incremental maintenance must see both sides to know which derived
+   * aggregates are affected.
+   */
+  previous?: PulseEvent;
+}
+
+/**
+ * Changes covering revisions (since, latest], or `overflow` when the log had
+ * to be compacted before the caller looked. `overflow` means "you cannot know
+ * what changed" — the only safe response is a full rebuild.
+ */
+export interface StoreChangeSpan {
+  sinceRevision: number;
+  latestRevision: number;
+  changes: StoreChange[];
+  overflow: boolean;
+}
+
 export interface SyncCursor {
   source: SourceId;
   /** Opaque to the store; connectors decide what it means. */
@@ -65,6 +96,18 @@ export class MemoryEventStore {
   private deletedEventKeys = new Set<string>();
   private dirtyCursors = new Set<SourceId>();
   private deletedCursors = new Set<SourceId>();
+  /**
+   * Monotonic content revision, bumped by every mutation that actually changes
+   * stored events (inserts, updates, deletes). This is the anchor for the
+   * "last successfully analysed boundary": incremental analysis records the
+   * revision it analysed and can tell exactly whether anything moved since,
+   * without re-reading the store to find out.
+   */
+  private revisionCounter = 0;
+  /** Bounded mutation log feeding incremental analysis. Compactable; see `changesSince`. */
+  private changeLog: StoreChange[] = [];
+  private changeLogOverflowedAt: number | null = null;
+  private static readonly CHANGE_LOG_LIMIT = 20_000;
 
   constructor(adapter?: AnyPersistenceAdapter) {
     this.adapter = adapter ?? null;
@@ -102,7 +145,46 @@ export class MemoryEventStore {
           corrupted.map((c) => `${c.store}/${c.key}`).join(", "),
       );
     }
+    // A restored store is one continuous state, not a continuation of some
+    // earlier session's revision counter, so it carries no incremental history
+    // to replay: analysis rebuilt against it starts from a full scan.
+    this.changeLog = [];
+    this.changeLogOverflowedAt = null;
+    this.revisionCounter += 1;
     this.loaded = true;
+  }
+
+  /**
+   * Appends one mutation to the bounded change log. When the log compacts,
+   * the oldest surviving revision is recorded so a reader asking for an
+   * older span gets `overflow` and falls back to a full rebuild instead of
+   * silently missing changes.
+   */
+  private recordChange(change: StoreChange): void {
+    this.changeLog.push(change);
+    if (this.changeLog.length > MemoryEventStore.CHANGE_LOG_LIMIT) {
+      const dropped = this.changeLog.splice(0, this.changeLog.length - MemoryEventStore.CHANGE_LOG_LIMIT);
+      this.changeLogOverflowedAt = dropped[0]?.revision ?? this.revisionCounter;
+    }
+  }
+
+  /**
+   * Every mutation strictly after `sinceRevision`, in order. Returns
+   * `overflow: true` when the log compacted past the caller's boundary, which
+   * means the delta is unknowable and the caller must rebuild in full.
+   */
+  changesSince(sinceRevision: number): StoreChangeSpan {
+    const latestRevision = this.revisionCounter;
+    const oldestAvailable = this.changeLog[0]?.revision ?? latestRevision + 1;
+    const overflow =
+      sinceRevision < latestRevision &&
+      (this.changeLogOverflowedAt !== null ? sinceRevision < this.changeLogOverflowedAt : sinceRevision < oldestAvailable - 1);
+    return {
+      sinceRevision,
+      latestRevision,
+      changes: overflow ? [] : this.changeLog.filter((change) => change.revision > sinceRevision),
+      overflow,
+    };
   }
 
   private async persist(): Promise<void> {
@@ -139,28 +221,45 @@ export class MemoryEventStore {
    */
   async put(events: readonly PulseEvent[]): Promise<PutResult> {
     const result: PutResult = { inserted: 0, duplicates: 0, updated: 0, ids: [] };
+    const changedKeys = new Set<string>();
+    const replaced = new Map<string, PulseEvent>();
     for (const event of events) {
       const existing = this.byDedupeKey.get(event.dedupeKey);
       if (!existing) {
         this.byDedupeKey.set(event.dedupeKey, event);
         result.inserted += 1;
+        changedKeys.add(event.dedupeKey);
       } else if (existing.provenance.rawHash === event.provenance.rawHash) {
         result.duplicates += 1;
       } else {
         this.byDedupeKey.set(event.dedupeKey, event);
         result.updated += 1;
+        changedKeys.add(event.dedupeKey);
+        replaced.set(event.dedupeKey, existing);
       }
       result.ids.push(event.id);
     }
     // A put that changed nothing writes nothing. Replaying a deterministic
     // backfill over already-persisted data would otherwise re-encrypt the
     // entire store on every reload, for no gain.
-    if (result.inserted === 0 && result.updated === 0) return result;
-    for (const event of events) {
+    if (changedKeys.size === 0) return result;
+    this.revisionCounter += 1;
+    for (const key of changedKeys) {
+      const event = this.byDedupeKey.get(key);
+      if (event) {
+        const previous = replaced.get(key);
+        this.recordChange({
+          revision: this.revisionCounter,
+          kind: "upsert",
+          dedupeKey: key,
+          event,
+          ...(previous ? { previous } : {}),
+        });
+      }
       // A re-added key is an upsert again, not a pending delete.
       if (this.recordAdapter) {
-        this.dirtyEvents.add(event.dedupeKey);
-        this.deletedEventKeys.delete(event.dedupeKey);
+        this.dirtyEvents.add(key);
+        this.deletedEventKeys.delete(key);
       }
     }
     await this.persist();
@@ -194,11 +293,13 @@ export class MemoryEventStore {
         this.dirtyEvents.delete(key);
         if (this.recordAdapter) this.deletedEventKeys.add(key);
         removed += 1;
+        this.recordChange({ revision: this.revisionCounter + 1, kind: "delete", dedupeKey: key, event });
       }
     }
     this.cursors.delete(source);
     this.dirtyCursors.delete(source);
     if (this.recordAdapter) this.deletedCursors.add(source);
+    if (removed > 0) this.revisionCounter += 1;
     await this.persist();
     return removed;
   }
@@ -214,8 +315,10 @@ export class MemoryEventStore {
         this.dirtyEvents.delete(key);
         if (this.recordAdapter) this.deletedEventKeys.add(key);
         removed += 1;
+        this.recordChange({ revision: this.revisionCounter + 1, kind: "delete", dedupeKey: key, event });
       }
     }
+    if (removed > 0) this.revisionCounter += 1;
     await this.persist();
     return removed;
   }
@@ -229,12 +332,15 @@ export class MemoryEventStore {
   async deleteByIds(dedupeKeys: readonly string[]): Promise<number> {
     let removed = 0;
     for (const key of dedupeKeys) {
+      const event = this.byDedupeKey.get(key);
       if (this.byDedupeKey.delete(key)) {
         this.dirtyEvents.delete(key);
         if (this.recordAdapter) this.deletedEventKeys.add(key);
         removed += 1;
+        if (event) this.recordChange({ revision: this.revisionCounter + 1, kind: "delete", dedupeKey: key, event });
       }
     }
+    if (removed > 0) this.revisionCounter += 1;
     await this.persist();
     return removed;
   }
@@ -247,6 +353,11 @@ export class MemoryEventStore {
     this.deletedCursors.clear();
     this.byDedupeKey.clear();
     this.cursors.clear();
+    // Everything is gone, so the log carries no useful delta: a reader past
+    // this boundary must rebuild rather than replay.
+    this.changeLog = [];
+    this.changeLogOverflowedAt = this.revisionCounter + 1;
+    this.revisionCounter += 1;
     await this.persist();
   }
 
@@ -278,6 +389,17 @@ export class MemoryEventStore {
 
   get size(): number {
     return this.byDedupeKey.size;
+  }
+
+  /**
+   * The store's content revision: monotonic, bumped by every mutation that
+   * actually changes stored events. Two reads of this value bracketing an
+   * analysis run tell the caller whether the data changed underneath it, so
+   * a cached analysis can be reused or must be invalidated without re-reading
+   * and re-hashing the whole store.
+   */
+  get revision(): number {
+    return this.revisionCounter;
   }
 }
 
