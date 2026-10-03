@@ -52,7 +52,7 @@ const test = base.extend<{ page: Page }>({
       await expect(sharedPage.getByRole("heading", { name: "Pulse", level: 1 })).toBeVisible();
       // The demo boots against a synthetic user; wait for the engine to finish
       // on the default Today surface before any test changes navigation.
-      await expect(sharedPage.getByRole("heading", { name: "Recommended today" })).toBeVisible({ timeout: 60_000 });
+      await expect(sharedPage.getByRole("heading", { name: /Good (morning|afternoon|evening)/ })).toBeVisible({ timeout: 60_000 });
     }
     await use(sharedPage);
   },
@@ -93,13 +93,16 @@ test("shows the Today action surface and keeps feedback separate from measured o
   await page.getByRole("tab", { name: /^Today/ }).focus();
   await page.keyboard.press("Enter");
 
-  await expect(page.getByRole("heading", { name: "Recommended today" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "3 things worth knowing" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Good (morning|afternoon|evening)/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Recommended next step" })).toBeVisible();
+  await expect(page.getByText("Why Pulse thinks this")).toBeVisible();
 
-  const recommendationCard = page.locator(".recommendation-card").first();
-  if ((await recommendationCard.count()) > 0) {
-    await expect(recommendationCard.getByText(/Evidence/i).first()).toBeVisible();
-    await recommendationCard.getByRole("button", { name: "Try it" }).click();
+  const recommendation = page.locator(".today__recommendation").first();
+  if ((await recommendation.count()) > 0) {
+    await recommendation.getByRole("button", { name: "Try it" }).click();
+    // Feedback is a response, not a measured outcome: the buttons say so by
+    // wording, and the richer follow-up lives under Discover.
+    await expect(recommendation.getByRole("button", { name: "It helped" })).toBeVisible();
   }
 
   // The richer follow-up controls live under Discover. Subjective feedback is
@@ -163,7 +166,7 @@ test("every navigation group is reachable and operable from the keyboard alone",
 
   await page.getByRole("tab", { name: /^Discover/ }).focus();
   await page.keyboard.press("Enter");
-  for (const label of ["Evidence", "Timeline", "History", "Evidence search", "Findings & brief"]) {
+  for (const label of ["Findings & brief", "Timeline"]) {
     await page.getByRole("tab", { name: label, exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "true");
@@ -171,15 +174,19 @@ test("every navigation group is reachable and operable from the keyboard alone",
 
   await page.getByRole("tab", { name: /^Test/ }).focus();
   await page.keyboard.press("Enter");
-  for (const label of ["Experiments", "Hypothesis library", "Inspector", "Ask Pulse"]) {
+  for (const label of ["Experiments", "Hypothesis library", "Ask Pulse"]) {
     await page.getByRole("tab", { name: label, exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "true");
   }
 
-  await page.getByRole("tab", { name: "Settings and advanced" }).focus();
+  await page.getByRole("tab", { name: /^Library/ }).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("tab", { name: "Settings and advanced" })).toHaveAttribute("aria-selected", "true");
+  for (const label of ["Evidence", "History", "Evidence search", "Inspector", "Sources & privacy"]) {
+    await page.getByRole("tab", { name: label, exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "true");
+  }
 });
 
 test("focus is always visible", async ({ page }) => {
@@ -218,7 +225,8 @@ test("answers a question end to end", async ({ page }) => {
 });
 
 test("privacy controls name every source and offer revocation", async ({ page }) => {
-  await page.getByRole("tab", { name: "Settings and advanced" }).click();
+  await page.getByRole("tab", { name: /^Library/ }).click();
+  await page.getByRole("tab", { name: "Sources & privacy" }).click();
   await expect(page.getByText(/processes everything on this device/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Reflect" })).toBeVisible();
   await expect(page.getByText(/must be granted on its own/)).toBeVisible();
@@ -232,7 +240,10 @@ test("does not scroll horizontally on a narrow viewport", async ({ page }) => {
 });
 
 test("walks the whole evidence loop with the keyboard alone", async ({ page }) => {
-  // Search a metric that has both findings and a rejection trail.
+  // Search a metric that has both findings and a rejection trail. Raw search
+  // lives under Library now, so open that group before reaching for it.
+  await page.getByRole("tab", { name: /^Library/ }).focus();
+  await page.keyboard.press("Enter");
   await page.getByRole("tab", { name: "Evidence search", exact: true }).focus();
   await page.keyboard.press("Enter");
   const search = page.getByLabel(/Search the evidence/);

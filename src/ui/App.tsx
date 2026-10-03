@@ -21,9 +21,6 @@ import type { InsightChange, InsightScanRecord } from "../history/insight-histor
 import type { MetricRegistry } from "../metrics/registry.js";
 import type { RejectedClaim } from "../search/evidence-search.js";
 import type { RecommendationResponse } from "../recommendations/value.js";
-import type { Recommendation } from "../recommendations/rank.js";
-import type { DiscoveryReport } from "../discovery/engine.js";
-import { describeSignalStatus, type TodayBrief } from "../reports/today.js";
 import { relationshipSubject } from "../discovery/relationship.js";
 import { derivePeriods } from "../experiments/design.js";
 import { FindingCard, REPLICATION_LABEL } from "./FindingCard.js";
@@ -33,7 +30,11 @@ import { ProductTrustPanel, type FeedbackAction } from "./ProductTrustPanel.js";
 import { StatisticalInspector } from "./StatisticalInspector.js";
 import { AiSettingsSection } from "./AiSettings.js";
 import { AccountSettingsSection } from "./AccountSettings.js";
+import { ImportPanel } from "./import/ImportPanel.js";
 import { TimelinePanel } from "./panels/TimelinePanel.js";
+import { TodayPanel } from "./panels/TodayPanel.js";
+import { OnboardingPanel } from "./panels/OnboardingPanel.js";
+import { assessReadiness } from "../reports/readiness.js";
 import { AskPanel } from "./panels/AskPanel.js";
 import { SourcesPanel } from "./panels/SourcesPanel.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
@@ -71,24 +72,36 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "sources", label: "Sources & privacy" },
 ];
 
-// Primary navigation â€” three questions for everyday use, plus settings for the lab.
-export type PrimaryId = "today" | "discover" | "test";
+// Primary navigation — three questions for everyday use, plus a library for
+// everything archival. The hierarchy exists because eleven equal-weight tabs
+// is a product decision nobody made: a new user had to understand the
+// evidence graph and the statistical inspector before they could find out
+// what changed today. Advanced tools stay powerful; they just stop being the
+// first thing anyone sees.
+export type PrimaryId = "today" | "discover" | "test" | "library";
 
 export const PRIMARY_TABS: { id: PrimaryId; label: string; question: string; defaultTab: TabId }[] = [
-  { id: "today", label: "Today", question: "Action.", defaultTab: "today" },
-  { id: "discover", label: "Discover", question: "What Pulse thinks it has learned.", defaultTab: "evidence" },
-  { id: "test", label: "Test", question: "Active experiments.", defaultTab: "experiments" },
+  { id: "today", label: "Today", question: "What changed, and what to do.", defaultTab: "today" },
+  { id: "discover", label: "Discover", question: "What Pulse has learned.", defaultTab: "insights" },
+  { id: "test", label: "Test", question: "Turn an idea into an experiment.", defaultTab: "experiments" },
+  { id: "library", label: "Library", question: "Everything else, kept powerful.", defaultTab: "evidence" },
 ];
 
-export const DISCOVER_TABS: TabId[] = ["evidence", "timeline", "history", "search", "insights"];
-export const TEST_TABS: TabId[] = ["experiments", "library", "inspector", "ask"];
+// Discover is the exploration experience: findings, their evidence state, and
+// the trends behind them. Test is the experiment journey: hypotheses worth
+// testing, active runs, and the answers to ask along the way. Library gathers
+// the archival and diagnostic tools — the evidence graph, the journey through
+// history, the raw search, the statistical inspector and source management —
+// so none of them has to be understood to use the product.
+export const DISCOVER_TABS: TabId[] = ["insights", "timeline"];
+export const TEST_TABS: TabId[] = ["experiments", "library", "ask"];
+export const LIBRARY_TABS: TabId[] = ["evidence", "history", "search", "inspector", "sources"];
 
-export function primaryForTab(tab: TabId): PrimaryId | "settings" {
+export function primaryForTab(tab: TabId): PrimaryId {
   if (tab === "today") return "today";
   if ((DISCOVER_TABS as readonly string[]).includes(tab)) return "discover";
   if ((TEST_TABS as readonly string[]).includes(tab)) return "test";
-  if (tab === "sources") return "settings";
-  return "today";
+  return "library";
 }
 
 function secondaryLabel(id: TabId): string {
@@ -188,6 +201,15 @@ export function App({ pulse }: AppProps): React.JSX.Element {
   const discoveryInbox = useMemo(() => pulse.discoveryInbox(8), [pulse, revision]);
   const funnel = useMemo(() => pulse.recommendationFunnel(), [pulse, revision]);
   const quality = useMemo(() => pulse.quality(), [pulse, revision]);
+  const readiness = useMemo(
+    () => assessReadiness(pulse.events(), pulse.registry, { connectedSources: pulse.listConnectors().map((c) => c.id) }),
+    [pulse, revision],
+  );
+  // First-run onboarding only: shown when there is not yet enough data for
+  // the product to say anything. A user who can be analysed goes straight to
+  // Today — the empty state is the one thing that must never be the home.
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const showOnboarding = !onboardingDismissed && !readiness.canAnalyse;
   const insightHistory = useMemo(() => pulse.insightHistory.history(), [pulse, revision]);
   const recordBySubject = useMemo(
     () =>
@@ -338,20 +360,6 @@ export function App({ pulse }: AppProps): React.JSX.Element {
               </li>
             );
           })}
-          <li role="none">
-            <button
-              type="button"
-              role="tab"
-              id="primary-tab-settings"
-              aria-selected={primaryForTab(tab) === "settings"}
-              className={primaryForTab(tab) === "settings" ? "tab tab--active tab--primary" : "tab tab--primary"}
-              onClick={() => setTab("sources")}
-              aria-label="Settings and advanced"
-              title="Sources, privacy, data quality, exports, advanced inspector"
-            >
-              âš™ Settings
-            </button>
-          </li>
         </ul>
       </nav>
       {primaryForTab(tab) === "discover" ? (
@@ -402,8 +410,41 @@ export function App({ pulse }: AppProps): React.JSX.Element {
           </ul>
         </nav>
       ) : null}
+      {primaryForTab(tab) === "library" ? (
+        <nav aria-label="Library sections">
+          <ul className="tabs tabs--secondary" role="tablist">
+            {LIBRARY_TABS.map((id) => {
+              const label = secondaryLabel(id);
+              return (
+                <li key={id} role="none">
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`tab-${id}`}
+                    aria-selected={tab === id}
+                    aria-controls={`panel-${id}`}
+                    className={tab === id ? "tab tab--active" : "tab"}
+                    onClick={() => setTab(id)}
+                  >
+                    {label}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+      ) : null}
 
       <main>
+        {showOnboarding ? (
+          <OnboardingPanel
+            readiness={readiness}
+            onImport={() => setTab("sources")}
+            onConnect={() => setTab("sources")}
+            onAnalyse={() => setTab("insights")}
+            onContinue={() => setOnboardingDismissed(true)}
+          />
+        ) : null}
         {backToSearchVisible || backToScanVisible ? (
           <div className="destination-bar">
             {backToSearchVisible ? (
@@ -441,14 +482,19 @@ export function App({ pulse }: AppProps): React.JSX.Element {
         ) : null}
         {tab === "today" ? (
           <TodayPanel
-            discovery={discovery}
+            pulse={pulse}
+            brief={todayBrief}
+            findings={visibleFindings}
             recommendations={recommendations}
-            todayBrief={todayBrief}
-            brief={brief}
             onRecommendationResponse={onRecommendationResponse}
             onRecommendationOutcome={onRecommendationOutcome}
-            setTab={setTab}
-            onOpenAsk={() => openAsk()}
+            onOpenFinding={onOpenFinding}
+            onTestThis={(findingId) => {
+              setExperimentError(null);
+              const target = discovery.findings.find((candidate) => candidate.id === findingId);
+              if (target) onDesignExperiment(target);
+            }}
+            onOpenAsk={(question) => openAsk(question)}
           />
         ) : null}
         {tab === "insights" ? (
@@ -659,121 +705,6 @@ export function App({ pulse }: AppProps): React.JSX.Element {
   );
 }
 
-function TodayPanel({
-  discovery,
-  recommendations,
-  todayBrief,
-  brief,
-  onRecommendationResponse,
-  onRecommendationOutcome,
-  setTab,
-  onOpenAsk,
-}: {
-  discovery: DiscoveryReport;
-  recommendations: Recommendation[];
-  todayBrief: TodayBrief;
-  brief: ReturnType<Pulse["weeklyBrief"]>;
-  onRecommendationResponse: (id: string, response: RecommendationResponse) => void;
-  onRecommendationOutcome: (id: string, helped: boolean) => void;
-  setTab: (tab: TabId) => void;
-  onOpenAsk: () => void;
-}): React.JSX.Element {
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
-  const primaryFinding = discovery.findings[0];
-  const hasRevisionFinding = discovery.findings.some((finding) =>
-    finding.metricIds.some((id) => id.includes("recall") || id.includes("accuracy")),
-  );
-
-  const threeThings: string[] = [];
-  if (primaryFinding) {
-    threeThings.push(`â†‘ ${primaryFinding.title} â€” ${primaryFinding.statement.slice(0, 120)}`);
-  } else {
-    threeThings.push("No new association has cleared the evidence bar this week.");
-  }
-  threeThings.push(describeSignalStatus(todayBrief, "sleep", "Sleep"));
-  if (!hasRevisionFinding) {
-    threeThings.push("No evidence justifies changing your revision method this week.");
-  } else {
-    threeThings.push(brief.headline || "Recent revision methods show no clear advantage this week.");
-  }
-
-  const recommended = recommendations[0];
-
-  return (
-    <section className="today" aria-labelledby="today-heading">
-      <header className="today__header">
-        <h2 id="today-heading">{greeting}</h2>
-        <p className="muted">One action worth taking, then three things worth knowing.</p>
-      </header>
-
-      <section className="today__section" aria-labelledby="recommended-heading">
-        <h3 id="recommended-heading">Recommended today</h3>
-        {recommended ? (
-          <article className="card recommendation-card">
-            <h4>{recommended.title}</h4>
-            <p>{recommended.statement}</p>
-            <dl className="factors">
-              <div>
-                <dt>Expected benefit</dt>
-                <dd>{recommended.factors.expectedBenefit.toFixed(2)}</dd>
-              </div>
-              <div>
-                <dt>Evidence</dt>
-                <dd>{recommended.evidenceClass}</dd>
-              </div>
-              <div>
-                <dt>Confidence</dt>
-                <dd>{recommended.confidence.level}</dd>
-              </div>
-            </dl>
-            <p className="muted">{recommended.rationale}</p>
-            <div className="actions">
-              <button type="button" onClick={() => onOpenAsk()}>
-                Why?
-              </button>
-              <button type="button" onClick={() => onRecommendationResponse(recommended.id, "try-this")}>
-                Try it
-              </button>
-              <button type="button" onClick={() => onRecommendationResponse(recommended.id, "not-today")}>
-                Not today
-              </button>
-            </div>
-            <details>
-              <summary>After trying it</summary>
-              <div className="actions">
-                <button type="button" onClick={() => onRecommendationOutcome(recommended.id, true)}>
-                  It helped
-                </button>
-                <button type="button" onClick={() => onRecommendationOutcome(recommended.id, false)}>
-                  It didn't help
-                </button>
-              </div>
-            </details>
-          </article>
-        ) : (
-          <p className="empty">No recommendation is justified by the evidence available.</p>
-        )}
-      </section>
-
-      <section className="today__section" aria-labelledby="three-things-heading">
-        <h3 id="three-things-heading">3 things worth knowing</h3>
-        <ol className="today__list">
-          {threeThings.slice(0, 3).map((thing, index) => (
-            <li key={index} className={index === 0 ? "today__item today__item--highlight" : "today__item"}>
-              {thing}
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      <button type="button" className="today__discover" onClick={() => setTab("evidence")}>
-        Discover → What has Pulse learned?
-      </button>
-    </section>
-  );
-}
-
 function SettingsPanel({
   pulse,
   quality,
@@ -785,6 +716,7 @@ function SettingsPanel({
 }): React.JSX.Element {
   return (
     <div className="settings">
+      <ImportPanel pulse={pulse} onDone={onChange} />
       <AiSettingsSection pulse={pulse} />
 
       <AccountSettingsSection />
