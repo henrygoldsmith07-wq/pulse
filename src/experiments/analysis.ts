@@ -25,7 +25,7 @@ import { mannWhitneyU, pairedTTest, welchTTest, wilcoxonSignedRank, type Compari
 import { mean, slope } from "../statistics/descriptive.js";
 import { intervalCrossesZero, type Interval } from "../statistics/effects.js";
 import { gradeConfidence, causalityCaveat, type ConfidenceAssessment } from "../statistics/confidence.js";
-import { twoSampleTPower } from "../statistics/power.js";
+import { pairedTPower, twoSampleTPower } from "../statistics/power.js";
 import { benjaminiHochberg } from "../statistics/multiple.js";
 import { adaptiveEndDate } from "./calendar.js";
 import type { StopDecision } from "./stopping.js";
@@ -265,7 +265,7 @@ export function analyseExperiment(
   }
 
   // --- the comparison ---------------------------------------------------
-  const { comparison, secondary } = computeComparison(design, groupA, groupB, blocks);
+  const { comparison, secondary, design: comparisonDesign } = computeComparison(design, groupA, groupB, blocks);
 
   const observedEffect = comparison.effect.value;
   const differenceCi = comparison.differenceCi ?? null;
@@ -340,7 +340,12 @@ export function analyseExperiment(
     };
   });
 
-  const achievedPower = twoSampleTPower(primarySpec.predictedEffect, Math.max(2, harmonicN));
+  // Power for the comparison that was actually run — a paired crossover is
+  // scored with the paired formula, and a crossover that degraded to an
+  // independent analysis is scored with the independent one. Scoring every run
+  // with the two-sample figure reported a number ~sqrt(2) too low for
+  // crossovers, both to the user and to the verdict gate below.
+  const achievedPower = achievedPowerFor(primarySpec.predictedEffect, comparisonDesign, harmonicN);
 
   // --- verdict ----------------------------------------------------------
   let verdict: ExperimentVerdict;
@@ -634,7 +639,7 @@ function computeComparison(
   groupA: readonly MetricObservation[],
   groupB: readonly MetricObservation[],
   blocks: ExperimentResult["blocks"],
-): { comparison: ComparisonResult; secondary: ComparisonResult | null } {
+): { comparison: ComparisonResult; secondary: ComparisonResult | null; design: ComparisonDesign } {
   const paired = design.type === "crossover" && blocks.length >= 4;
   if (paired) {
     const { a, b } = pairBlocks(blocks);
@@ -644,11 +649,16 @@ function computeComparison(
         a.length >= 6
           ? wilcoxonSignedRank(b, a)
           : mannWhitneyU(groupA.map((o) => o.value), groupB.map((o) => o.value));
-      return { comparison, secondary };
+      // The pair count is the sample the power calculation must use: n paired
+      // observations, not n per group.
+      return { comparison, secondary, design: { kind: "paired", nPairs: a.length } };
     }
+    // Too few complete pairs to pair honestly, so the crossover degrades to the
+    // independent analysis. Power must degrade with it.
     return {
       comparison: welchTTest(groupA.map((o) => o.value), groupB.map((o) => o.value)),
       secondary: mannWhitneyU(groupA.map((o) => o.value), groupB.map((o) => o.value)),
+      design: { kind: "independent" },
     };
   }
   const a = groupA.map((o) => o.value);
@@ -656,7 +666,32 @@ function computeComparison(
   return {
     comparison: welchTTest(a, b),
     secondary: mannWhitneyU(a, b),
+    design: { kind: "independent" },
   };
+}
+
+/**
+ * Which analysis the comparison actually used, so the reported power is
+ * computed for that analysis and not for the one the design was named after.
+ */
+export type ComparisonDesign = { kind: "paired"; nPairs: number } | { kind: "independent" };
+
+/**
+ * Power actually achieved by the test that was run.
+ *
+ * Driven by `ComparisonDesign` rather than by `design.type`, because the two
+ * can legitimately disagree: a crossover with too few complete blocks falls
+ * back to an independent analysis, and at that point the independent formula is
+ * the honest one. Passing the design type here is how the two drift apart.
+ */
+function achievedPowerFor(
+  predictedEffect: number,
+  comparisonDesign: ComparisonDesign,
+  harmonicN: number,
+): number {
+  return comparisonDesign.kind === "paired"
+    ? pairedTPower(predictedEffect, comparisonDesign.nPairs)
+    : twoSampleTPower(predictedEffect, Math.max(2, harmonicN));
 }
 
 /**

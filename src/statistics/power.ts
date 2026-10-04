@@ -52,6 +52,34 @@ export function minSamplePaired(effectSize: number, power = 0.8, alpha = 0.05): 
   return Math.max(6, Math.ceil((za + zb) ** 2 / (d * d)) + 2);
 }
 
+/**
+ * Power of a paired test on `nPairs` matched pairs.
+ *
+ * Present because the analysis already runs paired tests — `computeComparison`
+ * uses `pairedTTest`/`wilcoxonSignedRank` for a crossover with enough blocks —
+ * and scoring that run with `twoSampleTPower` describes a *different, weaker*
+ * experiment than the one that actually happened.
+ *
+ * The arithmetic differs by a factor of sqrt(2) in the non-centrality. Two
+ * independent groups of n give lambda = d*sqrt(n/2), because each observation
+ * informs only one condition. n matched pairs give lambda = d*sqrt(n): each pair
+ * contributes its difference, so a single subject who does both conditions
+ * supplies a full unit of evidence where an independent design would need two.
+ *
+ * Using the two-sample figure for a crossover therefore understates the real
+ * power by roughly sqrt(2) — and this codebase reports that number to the user
+ * verbatim ("this run had 62% power to detect the predicted effect"). It also
+ * gates a verdict, so a genuinely well-powered crossover null could be filed as
+ * `inconclusive` when it was not.
+ */
+export function pairedTPower(effectSize: number, nPairs: number, alpha = 0.05): number {
+  if (nPairs < 2) return 0;
+  const ncp = Math.abs(effectSize) * Math.sqrt(nPairs);
+  const df = nPairs - 1;
+  const crit = normalQuantile(1 - alpha / 2) * (1 + 1 / (4 * df));
+  return normalCdf(ncp - crit) + normalCdf(-ncp - crit);
+}
+
 /** Smallest standardised effect this sample could detect at the given power. */
 export function detectableEffect(nPerGroup: number, power = 0.8, alpha = 0.05): number {
   if (nPerGroup < 2) return Infinity;
