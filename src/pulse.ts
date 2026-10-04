@@ -129,6 +129,7 @@ import { explainFinding, explainRecommendation, type ProvenanceExplanation } fro
 import { buildEvidenceMetrics, type EvidenceMetrics } from "./reports/evidence-metrics.js";
 import type { OutcomeEvaluationResult } from "./recommendations/evaluate.js";
 import { reconcileEvents } from "./connectors/reconcile.js";
+import { buildSourceAgreementReport } from "./discovery/source-agreement.js";
 
 /**
  * The experiment layer's persistence contract.
@@ -576,6 +577,11 @@ export class Pulse {
     // their own views and stay cache-free.
     const cache = through ? undefined : this.discoveryCache;
     const views = through ? undefined : this.currentViews(scanEvents, options.includeSensitive ?? false);
+    // Do the connected sources agree about what they are measuring? Computed
+    // once per scan over exactly the events the scan analyses, so a finding can
+    // never be cautioned about a disagreement that lived in data the scan did
+    // not see. Cheap next to the scan and pure, so it is not cached.
+    const sourceAgreement = buildSourceAgreementReport(scanEvents, this.registry);
     const report = discoverRelationships(scanEvents, {
       registry: this.registry,
       qualities,
@@ -586,6 +592,7 @@ export class Pulse {
       ...(options.limit !== undefined ? { limit: options.limit } : {}),
       ...(options.fdrLevel !== undefined ? { fdrLevel: options.fdrLevel } : {}),
       ...(this.negativeControlMetricIds.length ? { negativeControlMetricIds: this.negativeControlMetricIds } : {}),
+      sourceAgreement,
     });
     report.findings = this.replication.annotate(report.findings);
     // Contradictions override replication status: a claim seen pointing both

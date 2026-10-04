@@ -48,6 +48,7 @@ import { assignFamily } from "./families.js";
 import { negativeOutcomeCheck } from "./rigour.js";
 import { phrase, proposeNextAction } from "./phrasing.js";
 import { checkHoldout, checkReplication } from "./holdout.js";
+import { agreementLimitationsFor, type SourceAgreementReport } from "./source-agreement.js";
 
 /**
  * Lag-1 autocorrelation above which nominal p-values are treated as
@@ -107,6 +108,18 @@ export interface DiscoveryOptions {
    * "is this discovery or just this person's everything-moves-together week".
    */
   negativeControlMetricIds?: readonly string[];
+  /**
+   * Per-metric cross-source agreement, computed once per scan.
+   *
+   * When several connected sources measure the same quantity, the question of
+   * whether they agree is a question about the *measurement*, and it has to be
+   * answered before a finding that rests on that series can be trusted. This
+   * report only ever adds limitations (see ./source-agreement.ts): it can
+   * surface a disputed measurement, and it never raises confidence, because
+   * sources that are really one device wearing two hats would otherwise read as
+   * corroboration. Omit it and behaviour is exactly as before.
+   */
+  sourceAgreement?: SourceAgreementReport;
   /** Deterministic clock. */
   now?: () => number;
   /** Cap on findings returned. */
@@ -475,6 +488,24 @@ function composeFinding(
   }
   if (autocorrelation && autocorrelation.effectiveSampleSize < result.sampleSize * 0.6) {
     confidence.limitations.push(`Autocorrelation detected (effective n ≈ ${Math.round(autocorrelation.effectiveSampleSize)} vs ${result.sampleSize}) — sample is less independent than it looks`);
+  }
+
+  // Measurement agreement, before anything about the relationship itself.
+  //
+  // Every other limitation here is about the *data being independent enough* —
+  // sittings, days, autocorrelated series. This one is about the data being
+  // *true*: when two connected sources measure the outcome differently, the
+  // series carries that disagreement as an unmodelled error bar, and the
+  // effect may be tracking which device was worn rather than what happened.
+  //
+  // It is a limitation and only a limitation. It is deliberately added after
+  // `gradeConfidence` so it cannot move a score, because a second source
+  // agreeing is not independent evidence — that is the illusion
+  // `connectors/reconcile.ts` exists to dismantle — and the observational
+  // ceiling must hold regardless of how many gadgets agree.
+  const agreementNotes = agreementLimitationsFor(metricIds, options.sourceAgreement);
+  for (const note of agreementNotes) {
+    if (!confidence.limitations.includes(note)) confidence.limitations.push(note);
   }
 
   const { title, statement, sampleDescription } = phrase(result, outcome.name, driver?.name);
