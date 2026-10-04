@@ -155,7 +155,21 @@ export function slope(xs: readonly number[], ys: readonly number[]): number {
   return numerator / denominator;
 }
 
+/**
+ * Constrains a value to [low, high].
+ *
+ * Stays total on purpose: `value` is frequently NaN where a measurement could
+ * not be estimated (`Finding.effect.value` when not estimable, a p-value a
+ * test could not compute), and NaN has to propagate so the decision layer can
+ * see it and fail closed. Throwing here instead would turn "not enough data"
+ * into a crash.
+ *
+ * An inverted range, by contrast, is never evidence — it can only be a caller
+ * bug, and it silently produces nonsense instead of failing. That is worth a
+ * throw, and it is the one guard this function keeps.
+ */
 export function clamp(value: number, low: number, high: number): number {
+  if (low > high) throw new Error("clamp expects low <= high");
   return Math.min(high, Math.max(low, value));
 }
 

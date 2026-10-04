@@ -64,6 +64,20 @@ const BASE_BY_CLASS: Record<EvidenceClass, number> = {
 export function gradeConfidence(input: ConfidenceInput): ConfidenceAssessment {
   const reasons: string[] = [];
   const limitations: string[] = [];
+
+  // Fail closed, and say so. Grading evidence we cannot read would produce a
+  // number that looks like a measurement of certainty and is not one, so this
+  // returns the bottom grade with the reason attached instead. Score 0 rather
+  // than NaN: it sorts deterministically, renders as 0%, and exports cleanly.
+  const unusable = unusableInputs(input);
+  if (unusable.length > 0) {
+    reasons.push("This result could not be graded because part of its evidence was not readable");
+    limitations.push(
+      `The ${unusable.join(" and ")} could not be computed, so this is graded as no confidence at all rather than estimated from partial evidence`,
+    );
+    return { level: "very-low", score: 0, reasons, limitations };
+  }
+
   let score = BASE_BY_CLASS[input.evidenceClass];
 
   reasons.push(
@@ -180,6 +194,38 @@ export function confidenceWeight(level: ConfidenceLevel): number {
     default:
       return 0.15;
   }
+}
+
+/**
+ * Inputs whose value cannot be finite must not silently become NaN.
+ *
+ * A non-finite input does not fail loudly here — it poisons the arithmetic.
+ * `score += 0.15 * clamp(NaN, 0, 1)` makes the score NaN, every later
+ * adjustment stays NaN, and the result is an assessment that *looks*
+ * conservative (`levelFor(NaN)` falls through every threshold to "very-low")
+ * while carrying a `NaN` score that sorts unpredictably, renders as a blank
+ * percentage, and exports as NaN.
+ *
+ * The sharp edge is the observational cap. `Math.min(NaN, 0.74)` is NaN, so a
+ * correlation whose effect was never estimable does not merely score badly —
+ * it escapes the cap by arithmetic accident rather than by design, which is
+ * precisely the guarantee this module exists to provide.
+ *
+ * NaN also arrives legitimately. An effect that cannot be estimated on a thin
+ * sample, a comparison with no usable observation, a p-value the test could not
+ * compute: these are honest "not enough to say", and they must grade as
+ * "very-low" *explicitly and legibly* — never as a number that means nothing.
+ */
+function unusableInputs(input: ConfidenceInput): string[] {
+  const optional: [string, number | undefined][] = [
+    ["sample size", input.sampleSize],
+    ["effect magnitude", input.effectMagnitude],
+    ["adjusted p-value", input.adjustedP],
+    ["data quality", input.dataQuality],
+  ];
+  return optional
+    .filter(([, value]) => value !== undefined && !Number.isFinite(value))
+    .map(([label]) => label);
 }
 
 export interface UncertaintySummary {
