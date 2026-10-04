@@ -9,3 +9,4 @@ export { discoverRelationships, type DiscoveryOptions, type DiscoveryReport } fr
 export * from "./rigour.js";
 export * from "./families.js";
 export * from "./associations.js";
+export * from "./source-agreement.js";
