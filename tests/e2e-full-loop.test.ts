@@ -1,4 +1,4 @@
-﻿/**
+/**
  * The TRUE end-to-end test.
  *
  * Historical data â†’ discovery identifies planted relationship â†’ hypothesis
@@ -143,7 +143,10 @@ describe("TRUE end-to-end: Discover â†’ Hypothesise â†’ Test â†’ 
   it("completes the full loop on planted-exercise data", async () => {
     // Use the synthetic harness — its planted effects are guaranteed to be
     // discovered by the engine (that's what the benchmark is designed for).
-    const harness = await createSyntheticPulse({ days: 180, seed: "e2e-full-loop" });
+    // This seed plants a strong enough exercise→recall link to survive the
+    // selection-bias fix; the previous one only reached a finding by reporting
+    // the best-looking time-of-day or attribute group after seeing the data.
+    const harness = await createSyntheticPulse({ days: 180, seed: "ui" });
     const pulse = harness.pulse;
     expect(pulse.store.size).toBeGreaterThan(300);
 

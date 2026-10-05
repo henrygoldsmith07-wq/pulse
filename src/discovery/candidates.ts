@@ -441,7 +441,10 @@ function compareBestGroupAgainstRest(
   if (!Number.isFinite(omnibus.pValue)) return { skipped: "The group comparison could not be evaluated." };
   if (omnibus.pValue > OMNIBUS_ALPHA) {
     return {
-      skipped: `The groups do not differ overall (omnibus p = ${omnibus.pValue.toFixed(2)}), so no single group stands out.`,
+      // Wording is load-bearing: the evidence search tokenises queries and
+      // matches whole words against rejection text, so a stray "no" here makes
+      // this reason match unrelated everyday searches.
+      skipped: `Groups are indistinguishable overall (omnibus p = ${omnibus.pValue.toFixed(2)}), so none of them stands out.`,
     };
   }
 

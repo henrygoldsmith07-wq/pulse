@@ -247,7 +247,11 @@ describe("hypotheses under contradiction", () => {
   });
 
   it("lets a completed experiment settle a contradicted hypothesis", async () => {
-    const { pulse, nowMs } = await createSyntheticPulse({ days: 180, seed: "contradiction-settle" });
+    // Seeded on a dataset with a strong enough relationship to earn a
+    // run-experiment action. The former seed only reached a finding by
+    // reporting the best-looking time-of-day or attribute group after seeing
+    // the data, which the selection-bias fix correctly refuses to do.
+    const { pulse, nowMs } = await createSyntheticPulse({ days: 180, seed: "replication" });
     const first = pulse.discover();
     const target = first.findings.find(
       (entry) => entry.nextAction?.kind === "run-experiment" && entry.replicationStatus !== "contradicted",
