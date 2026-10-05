@@ -14,11 +14,22 @@
  *  2. A model that does not beat the naive baselines by a clear margin is
  *     marked unpublishable and the UI shows nothing. "Slightly better than
  *     guessing yesterday's value" is not a prediction worth acting on.
+ *
+ * And one rule makes it *honest*, which is not the same thing:
+ *
+ *  3. A feature may only use information that existed before the forecast was
+ *     made. Walk-forward splitting alone does not guarantee this — it stops
+ *     future *rows* entering training, while a feature row can still carry
+ *     information from after the outcome it is predicting. Every feature is
+ *     therefore built against an explicit `forecastHour` cutoff, and the
+ *     boundary is structural: same-day driver values are aggregated from
+ *     observations, not from a daily total, so "before the cutoff" is enforced
+ *     by the data that can reach the column rather than by a comment.
  */
 
 import type { PulseEvent } from "../events/schema.js";
 import { addDays } from "../events/time.js";
-import { dailySeries, type DailySeries } from "../metrics/compute.js";
+import { aggregate, dailySeries, observationsFor, type DailySeries, type MetricObservation } from "../metrics/compute.js";
 import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
 import { solveLeastSquares } from "../statistics/correlation.js";
 import { mean, median, stdDev } from "../statistics/descriptive.js";
@@ -30,6 +41,14 @@ export interface FeatureRow {
   target: number;
   features: number[];
   featureNames: string[];
+  /**
+   * Local minutes-from-midnight at which this row's forecast was made.
+   *
+   * Recorded per row so a stored feature table can be audited after the fact —
+   * a model whose cutoff is not recoverable from its own rows cannot prove it
+   * respected the boundary. Optional so hand-built fixtures stay valid.
+   */
+  forecastMinutes?: number;
 }
 
 export interface ValidationScore {
@@ -69,6 +88,30 @@ export interface PredictionModel {
   intervals?: PredictionIntervalSet;
   /** How often walk-forward observations fell inside those intervals. Optional. */
   coverage?: CoverageReport;
+  /**
+   * The timing boundary this model was built under. Optional so models
+   * persisted before this field existed still load.
+   */
+  contract?: ForecastContract;
+}
+
+/**
+ * The temporal contract a model was built under.
+ *
+ * A forecast is only meaningful relative to what was knowable when it was
+ * made. This is that statement, carried on the model, so nothing downstream —
+ * validation scores, the UI, a persisted copy reloaded months later — has to
+ * assume it.
+ */
+export interface ForecastContract {
+  /** Local hour-of-day at which each forecast was made (0–23). */
+  forecastHour: number;
+  /**
+   * Whether any same-day driver observation could legally enter a feature.
+   * False at hour 0, where nothing from the target day is known yet.
+   */
+  sameDayEligible: boolean;
+  reading: string;
 }
 
 export interface PredictionOptions {
@@ -82,16 +125,109 @@ export interface PredictionOptions {
   ridge?: number;
   /** Minimum improvement over the better baseline to be publishable. */
   minImprovement?: number;
+  /**
+   * Local hour-of-day (0–23) at which each forecast is made.
+   *
+   * This is the fix for prediction leakage, and the default is the point.
+   *
+   * A same-day driver feature may only aggregate observations that occurred
+   * *before* this hour. Previously the feature was the entire day's aggregate
+   * of that driver while the target was the entire day's aggregate of the
+   * outcome — so a driver event at 22:00 was used to "predict" a target that
+   * had itself been produced by events up to 23:59. That is not a forecast; it
+   * is a correlation computed with part of the answer in hand. Worse, the
+   * walk-forward validation scored the model on those same leaky rows, so the
+   * reported out-of-sample R² and MAE were inflated by exactly the future
+   * information being smuggled in. The comment in this file already claimed
+   * same-day drivers were "known before the outcome"; nothing in the code ever
+   * checked it, so the claim rested on a hope about metric semantics.
+   *
+   * Default 0 — local midnight — is deliberately the strictest setting: at
+   * midnight nothing from the target day has happened yet, so no same-day
+   * driver can be observed and the `_today` features collapse to a constant.
+   * A constant feature earns no influence, so the model quietly stops leaning
+   * on it. Raising the hour is the caller explicitly claiming "by this time of
+   * day the driver is already recorded", and that claim becomes auditable
+   * because it is stored on the model.
+   */
+  forecastHour?: number;
+}
+
+/**
+ * Validates the forecast cutoff and converts it to local minutes.
+ *
+ * Rejects rather than coerces: an impossible cutoff is a caller bug that would
+ * otherwise produce a quietly wrong model, and a forecast whose timing is
+ * ambiguous cannot claim to be honest evidence.
+ */
+export function resolveForecastMinutes(forecastHour: number | undefined): number {
+  const hour = forecastHour ?? 0;
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+    throw new Error(`forecastHour must be a whole local hour between 0 and 23, received ${String(forecastHour)}`);
+  }
+  return hour * 60;
+}
+
+/**
+ * Aggregates a driver's same-day value using only what had happened by the
+ * cutoff.
+ *
+ * Returns null when nothing qualified, which is not the same as zero: "the day
+ * had not started" must not be recorded as "the driver was zero", or the model
+ * learns a relationship out of an absence that is really a timing boundary.
+ * Callers substitute the zero sentinel, and because the column is then
+ * constant across every row it carries no influence anyway.
+ */
+function aggregateBeforeCutoff(
+  observations: readonly MetricObservation[],
+  definition: MetricDefinition,
+  date: string,
+  cutoffMinutes: number,
+): number | null {
+  const values: number[] = [];
+  for (const observation of observations) {
+    // Strictly before, not at-or-before: an observation landing exactly on the
+    // cutoff has no defensible ordering relative to the outcome, and the whole
+    // purpose of this boundary is to leave no room for argument.
+    if (observation.localDate === date && observation.localMinutes < cutoffMinutes) {
+      values.push(observation.value);
+    }
+  }
+  return values.length === 0 ? null : aggregate(values, definition.aggregation);
+}
+
+export function describeForecastContract(forecastHour: number | undefined): ForecastContract {
+  const hour = forecastHour ?? 0;
+  const sameDayEligible = hour > 0;
+  return {
+    forecastHour: hour,
+    sameDayEligible,
+    reading: sameDayEligible
+      ? `Forecasts are made at ${String(hour).padStart(2, "0")}:00 local, so a driver metric counts as a same-day signal only for events already recorded by that time.`
+      : "Forecasts are made at local midnight, so no event from the target day itself can act as a predictor — only complete earlier days are used.",
+  };
 }
 
 export function buildFeatureTable(events: readonly PulseEvent[], options: PredictionOptions): FeatureRow[] {
   const target = options.registry.require(options.targetMetricId);
   const targetSeries = dailySeries(events, target, { fillGaps: true });
 
+  // The cutoff is resolved (and rejected if impossible) before any row is
+  // built, so an invalid boundary cannot produce a half-honest table.
+  const cutoffMinutes = resolveForecastMinutes(options.forecastHour);
+
+  // Drivers keep their observations rather than only a daily series: the
+  // boundary is *inside* a day, so a pre-aggregated daily value can no longer
+  // express it. Both forms are built once, outside the day loop — rebuilding a
+  // series per day would re-scan every event for every row.
   const drivers = (options.driverMetricIds ?? [])
     .map((id) => options.registry.get(id))
     .filter((definition): definition is MetricDefinition => Boolean(definition))
-    .map((definition) => ({ definition, series: dailySeries(events, definition, { fillGaps: true }) }));
+    .map((definition) => ({
+      definition,
+      observations: observationsFor(events, definition),
+      series: dailySeries(events, definition, { fillGaps: true }),
+    }));
 
   const valueAt = (series: DailySeries, date: string): number | null => {
     const index = series.dates.indexOf(date);
@@ -107,8 +243,8 @@ export function buildFeatureTable(events: readonly PulseEvent[], options: Predic
     const date = targetSeries.dates[i]!;
     const value = targetSeries.values[i]!;
 
-    // Features are computed strictly from *earlier* days plus same-day driver
-    // values that are known before the outcome (a workout that morning).
+    // Features come strictly from *earlier* days, plus same-day driver values
+    // that had already occurred by the forecast cutoff.
     const previous = history.length ? history[history.length - 1]! : null;
     const trailing = history.slice(-14);
 
@@ -120,14 +256,17 @@ export function buildFeatureTable(events: readonly PulseEvent[], options: Predic
     const features = [previous, median(trailing), stdDev(trailing) || 0, dow === 0 || dow === 6 ? 1 : 0];
 
     for (const driver of drivers) {
-      const sameDay = valueAt(driver.series, date);
+      // Yesterday is a complete day by construction, so it is always safe.
+      // Today is filtered to the cutoff, which at the default hour of 0 can
+      // never contain anything.
+      const sameDay = aggregateBeforeCutoff(driver.observations, driver.definition, date, cutoffMinutes);
       const priorDay = valueAt(driver.series, addDays(date, -1));
       featureNames.push(`${driver.definition.id}_today`, `${driver.definition.id}_yesterday`);
       features.push(sameDay ?? 0, priorDay ?? 0);
     }
 
     if (!Number.isFinite(value)) continue;
-    rows.push({ date, target: value, features, featureNames });
+    rows.push({ date, target: value, features, featureNames, forecastMinutes: cutoffMinutes });
   }
 
   return rows;
@@ -145,6 +284,7 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
 
   const featureNames = rows[0]?.featureNames ?? [];
   const limitations: string[] = [];
+  const contract = describeForecastContract(options.forecastHour);
 
   if (rows.length < minTrain + 15) {
     return unpublishable(
@@ -152,6 +292,7 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
       featureNames,
       `Only ${rows.length} usable days; at least ${minTrain + 15} are needed before a model can be validated.`,
       ["Personal prediction needs months of consistent logging, not weeks."],
+      contract,
     );
   }
 
@@ -245,6 +386,7 @@ export function trainAndValidate(events: readonly PulseEvent[], options: Predict
     limitations,
     trainMeans,
     trainStds,
+    contract,
     ...(intervals && coverage ? { intervals, coverage } : {}),
   };
 }
@@ -254,6 +396,7 @@ function unpublishable(
   featureNames: string[],
   verdict: string,
   limitations: string[],
+  contract?: ForecastContract,
 ): PredictionModel {
   const empty: ValidationScore = { n: 0, mae: NaN, rmse: NaN, r2: NaN };
   return {
@@ -266,6 +409,7 @@ function unpublishable(
     publishable: false,
     verdict,
     limitations,
+    ...(contract ? { contract } : {}),
   };
 }
 
