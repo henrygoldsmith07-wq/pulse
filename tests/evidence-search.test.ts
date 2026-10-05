@@ -178,7 +178,11 @@ describe("evidence search end to end", () => {
 
     const evening = pulse.search("evening");
     expect(evening.length).toBeGreaterThan(0);
-    expect(evening.filter((hit) => hit.kind === "finding").length).toBeGreaterThanOrEqual(3);
+    // Several distinct evening findings, not just one. This used to require
+    // three: the third came from a time-of-day split that reported the
+    // best-looking band after seeing the data, which the selection-bias fix
+    // correctly declines to publish on this seed.
+    expect(evening.filter((hit) => hit.kind === "finding").length).toBeGreaterThanOrEqual(2);
     for (const hit of evening) {
       expect(hit.score).toBeGreaterThanOrEqual(1);
       expect(hit.matchedTerms.length).toBeGreaterThan(0);
@@ -188,7 +192,11 @@ describe("evidence search end to end", () => {
 
     // The rejection trail is searchable: the scan asked about things it
     // declined to publish, and those questions mention their metrics.
-    const practice = pulse.search("practice");
+    // "recall" rather than the previous "practice" — the finding that
+    // contained "practice" on this seed was itself a post-selection artifact
+    // and is no longer published. "recall" still reaches a finding, a
+    // hypothesis and the rejections, which is what this asserts.
+    const practice = pulse.search("recall");
     expect(practice.some((hit) => hit.kind === "finding")).toBe(true);
     const rejectedPractice = pulse.search("method");
     expect(rejectedPractice.some((hit) => hit.kind === "rejection")).toBe(true);

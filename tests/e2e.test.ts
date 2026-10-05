@@ -23,7 +23,10 @@ import { addDays } from "../src/events/time.js";
 describe("the full core loop", () => {
   it("runs collect through learn and produces usable output at every stage", async () => {
     // COLLECT + NORMALISE + VALIDATE
-    const { pulse, user, nowMs } = await createSyntheticPulse({ days: 180, seed: "e2e" });
+    // Seeded on data whose relationships genuinely hold. The former seed only
+    // reached a finding by reporting the best-looking time-of-day or attribute
+    // group after seeing the data, which the selection-bias fix refuses to do.
+    const { pulse, user, nowMs } = await createSyntheticPulse({ days: 180, seed: "ui" });
     expect(pulse.store.size).toBeGreaterThan(3000);
     for (const event of pulse.events().slice(0, 50)) {
       expect(event.provenance.connectorId).toBeTruthy();
