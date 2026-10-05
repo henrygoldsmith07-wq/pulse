@@ -29,7 +29,7 @@ import {
 import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
 import type { MetricViews } from "./views.js";
 import { crossCorrelate, splitByExposureWindow, type ExposureSplit } from "../timeseries/lag.js";
-import { mannWhitneyU, welchTTest, type ComparisonResult } from "../statistics/comparisons.js";
+import { kruskalWallis, mannWhitneyU, welchTTest, type ComparisonResult } from "../statistics/comparisons.js";
 import type { CorrelationResult } from "../statistics/correlation.js";
 import { mean } from "../statistics/descriptive.js";
 
@@ -85,6 +85,20 @@ export interface EvaluatedCandidate {
   alignedOutcome?: number[];
   /** Why the candidate was dropped, when it was. */
   skipped?: string;
+  /**
+   * How the group split was chosen, for evaluators that pick a winner after
+   * seeing the data. Records both the selection-free omnibus that licensed the
+   * search and the multiplicity the winning contrast had to pay for it.
+   */
+  selection?: {
+    /** Groups that could have won, i.e. the size of the search. */
+    groupsSearched: number;
+    /** Selection-free omnibus across every group. */
+    omnibusPValue: number;
+    /** Bonferroni-corrected p-value for the chosen contrast. */
+    adjustedPValue: number;
+    reading: string;
+  };
 }
 
 export interface CandidateContext {
@@ -385,6 +399,100 @@ function evaluateLagged(
   };
 }
 
+/**
+ * Compares the strongest group against the rest *without* letting the search
+ * launder itself into evidence.
+ *
+ * "Pick the group with the highest mean, then test it against everything else"
+ * is the single easiest way to manufacture a finding from noise. The winner is
+ * chosen with the same data used to test it, so its p-value is systematically
+ * too small: with five time buckets you are taking a maximum over five noisy
+ * means, and the maximum is high partly *because* noise was high. Publishing
+ * that as "mornings are better" is a claim about noise.
+ *
+ * Three steps make the claim defensible while keeping the question itself
+ * natural for the user:
+ *
+ *  1. **Omnibus first.** Kruskal-Wallis asks whether the groups differ at all,
+ *     without referring to which one is best. Its p-value is therefore
+ *     selection-free and is the honest gate: if nothing differs anywhere, there
+ *     is no "best" to report and the candidate is skipped outright.
+ *  2. **Only then look for where.** The winner is identified after the gate
+ *     passes, which is legitimate — the question "which group?" is only asked
+ *     of a set already known to differ.
+ *  3. **Pay for the search.** Any of the k groups could have won, so the
+ *     contrast's p-value is multiplied by k (Bonferroni over the search). The
+ *     correction is conservative and needs no assumptions, which is what a
+ *     routine that runs on every metric every scan should use.
+ *
+ * The *effect size* is left uncorrected on purpose: it is a description of how
+ * far apart the two groups actually are, and shrinking it would misstate a
+ * measured quantity. Only the claim to significance is discounted.
+ */
+function compareBestGroupAgainstRest(
+  groups: readonly (readonly MetricObservation[])[],
+  base: EvaluatedCandidate,
+  labels: { a: (index: number) => string; b: string },
+  minRestObservations: number,
+): EvaluatedCandidate | { skipped: string } {
+  const values = groups.map((group) => group.map((observation) => observation.value));
+  const omnibus = kruskalWallis(values);
+  if (omnibus.insufficient) return { skipped: omnibus.insufficient };
+  if (!Number.isFinite(omnibus.pValue)) return { skipped: "The group comparison could not be evaluated." };
+  if (omnibus.pValue > OMNIBUS_ALPHA) {
+    return {
+      skipped: `The groups do not differ overall (omnibus p = ${omnibus.pValue.toFixed(2)}), so no single group stands out.`,
+    };
+  }
+
+  let bestIndex = 0;
+  for (let i = 1; i < values.length; i += 1) {
+    if (mean(values[i]!) > mean(values[bestIndex]!)) bestIndex = i;
+  }
+  const best = groups[bestIndex]!;
+  const rest = groups.flatMap((group, index) => (index === bestIndex ? [] : group));
+  if (rest.length < minRestObservations) {
+    return { skipped: `Not enough comparison sessions outside the strongest group (${rest.length}).` };
+  }
+
+  const { comparison, daysA, daysB } = compareClustered(best, rest);
+
+  // Bonferroni across the number of groups that could have won. This is the
+  // price of the search, and it is what stops a lucky maximum from reading as
+  // a real difference.
+  const adjustedPValue = Math.min(1, comparison.pValue * groups.length);
+
+  return {
+    ...base,
+    comparison,
+    // The corrected value is what the family correction should see, so the
+    // selection cost is paid before BH multiplies further.
+    pValue: adjustedPValue,
+    effectMagnitude: Math.abs(comparison.effect.value),
+    // Copied because EvaluatedCandidate exposes mutable arrays for existing
+    // consumers; widening that type to readonly is a wider change than this
+    // fix should make on its own.
+    groupA: [...best],
+    groupB: [...rest],
+    groupALabel: labels.a(bestIndex),
+    groupBLabel: labels.b,
+    sampleSize: daysA + daysB,
+    clusterCountA: daysA,
+    clusterCountB: daysB,
+    observationCount: best.length + rest.length,
+    relativeDifference: relativeDiff(mean(best.map((observation) => observation.value)), mean(rest.map((observation) => observation.value))),
+    selection: {
+      groupsSearched: groups.length,
+      omnibusPValue: omnibus.pValue,
+      adjustedPValue,
+      reading: `Checked ${groups.length} groups at once before picking a winner (p = ${omnibus.pValue.toFixed(3)}), then corrected for having searched them (p = ${adjustedPValue.toFixed(3)}).`,
+    },
+  };
+}
+
+/** Alpha for the selection-free omnibus gate. A named constant, not a magic number. */
+const OMNIBUS_ALPHA = 0.05;
+
 function evaluateTimeOfDay(observations: MetricObservation[], base: EvaluatedCandidate): EvaluatedCandidate {
   const reliable = observations.filter((o) => o.attributes.time_estimated !== true);
   if (reliable.length < 20) return { ...base, skipped: "Too few sessions with a recorded clock time" };
@@ -400,33 +508,25 @@ function evaluateTimeOfDay(observations: MetricObservation[], base: EvaluatedCan
   const usable = [...buckets.entries()].filter(([, items]) => items.length >= 8);
   if (usable.length < 2) return { ...base, skipped: "Sessions are concentrated in one part of the day" };
 
-  // Best bucket against everything else — a focused question with one test,
-  // rather than an all-pairs sweep that would inflate the family.
-  const best = usable.reduce((bestSoFar, entry) =>
-    mean(entry[1].map((o) => o.value)) > mean(bestSoFar[1].map((o) => o.value)) ? entry : bestSoFar,
+  const bucketNames = usable.map(([key]) => key.replace(/-/g, " "));
+  const result = compareBestGroupAgainstRest(
+    usable.map(([, items]) => items),
+    base,
+    { a: (index) => `${bucketNames[index]} sessions`, b: "sessions at other times" },
+    8,
   );
-  const rest = reliable.filter((o) => timeBucket(o.localMinutes) !== best[0]);
-  if (rest.length < 8) return { ...base, skipped: "Not enough sessions outside the best time band" };
-
-  const { comparison, daysA, daysB } = compareClustered(best[1], rest);
-
-  return {
-    ...base,
-    comparison,
-    pValue: comparison.pValue,
-    effectMagnitude: Math.abs(comparison.effect.value),
-    groupA: best[1],
-    groupB: rest,
-    groupALabel: `${best[0].replace(/-/g, " ")} sessions`,
-    groupBLabel: "sessions at other times",
-    sampleSize: daysA + daysB,
-    clusterCountA: daysA,
-    clusterCountB: daysB,
-    observationCount: reliable.length,
-    relativeDifference: relativeDiff(mean(best[1].map((o) => o.value)), mean(rest.map((o) => o.value))),
-  };
+  return "skipped" in result ? { ...base, skipped: result.skipped } : result;
 }
 
+/**
+ * Weekend against weekday.
+ *
+ * Unlike time-of-day and attribute splits, these two groups are fixed before
+ * any data is seen — the calendar decides where they split. Nothing is
+ * selected, so there is no search to correct for and the contrast's p-value
+ * stands as computed. That is why this evaluator takes a different path from
+ * `compareBestGroupAgainstRest` rather than being a simplification of it.
+ */
 function evaluateDayOfWeek(observations: MetricObservation[], base: EvaluatedCandidate): EvaluatedCandidate {
   const weekend = observations.filter((o) => o.localDayOfWeek === 0 || o.localDayOfWeek === 6);
   const weekday = observations.filter((o) => o.localDayOfWeek !== 0 && o.localDayOfWeek !== 6);
@@ -462,21 +562,27 @@ function evaluateAttributeSplit(
   const usable = [...groups.entries()].filter(([, items]) => items.length >= 10);
   if (usable.length < 2) return { ...base, skipped: `Fewer than two well-populated values of ${candidate.attribute}` };
 
-  const best = usable.reduce((bestSoFar, entry) =>
-    mean(entry[1].map((o) => o.value)) > mean(bestSoFar[1].map((o) => o.value)) ? entry : bestSoFar,
+  const attributeName = candidate.attribute!.replace(/_/g, " ");
+  const result = compareBestGroupAgainstRest(
+    usable.map(([, items]) => items),
+    base,
+    { a: (index) => `${attributeName} = ${usable[index]![0]}`, b: "all other values" },
+    10,
   );
-  const rest = observations.filter(
-    (o) => o.attributes[candidate.attribute!] !== undefined && String(o.attributes[candidate.attribute!]) !== best[0],
-  );
-  if (rest.length < 10) return { ...base, skipped: "Not enough comparison sessions" };
+  if ("skipped" in result) return { ...base, skipped: result.skipped };
 
   // Guard against comparing different kinds of thing. When a metric spans
   // several event types (a flashcard review and a written question both have
   // an accuracy), an attribute split can end up contrasting one event type
   // against another. That difference is structural, not behavioural, and
   // reporting it as a finding would be a category error.
-  const typesA = new Set(best[1].map((o) => o.eventType));
-  const typesB = new Set(rest.map((o) => o.eventType));
+  //
+  // This check has to happen after the winner is known, and it runs *before*
+  // the corrected p-value is allowed to stand: a split that turns out to be
+  // measuring format rather than behaviour is not evidence at all, so it is
+  // skipped outright rather than down-weighted.
+  const typesA = new Set(result.groupA.map((o) => o.eventType));
+  const typesB = new Set(result.groupB.map((o) => o.eventType));
   if (![...typesA].some((type) => typesB.has(type))) {
     return {
       ...base,
@@ -484,23 +590,7 @@ function evaluateAttributeSplit(
     };
   }
 
-  const { comparison, daysA, daysB } = compareClustered(best[1], rest);
-
-  return {
-    ...base,
-    comparison,
-    pValue: comparison.pValue,
-    effectMagnitude: Math.abs(comparison.effect.value),
-    groupA: best[1],
-    groupB: rest,
-    groupALabel: `${candidate.attribute!.replace(/_/g, " ")} = ${best[0]}`,
-    groupBLabel: "all other values",
-    sampleSize: daysA + daysB,
-    clusterCountA: daysA,
-    clusterCountB: daysB,
-    observationCount: best[1].length + rest.length,
-    relativeDifference: relativeDiff(mean(best[1].map((o) => o.value)), mean(rest.map((o) => o.value))),
-  };
+  return result;
 }
 
 /**
