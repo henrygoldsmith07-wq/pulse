@@ -10,7 +10,7 @@
  * can show what changed rather than only what is true now.
  */
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   InsightHistory,
   createMemoryInsightHistoryAdapter,
@@ -295,6 +295,29 @@ describe("InsightHistory ledger", () => {
 });
 
 describe("Pulse integration", () => {
+  /**
+   * Load the engine's module graph in a hook rather than inside a test.
+   *
+   * The work these tests do is not slow — 180 days of synthesis plus a full
+   * discovery scan measures ~2.6s. What was slow was the *first* import of
+   * `src/pulse.ts` and its dependency graph, which Vitest transforms on
+   * demand. That cost landed inside whichever test happened to run first
+   * (~23.5s of a test whose own work was 2.6s), and under the parallel load of
+   * a full suite it pushed past the 30s `testTimeout` and failed. That is how
+   * two tests came to be flaky on an unmodified checkout: the identical file
+   * returns different results run to run, purely on machine load.
+   *
+   * A hook has its own timeout budget, separate from the per-test one, so the
+   * transform is paid there and each test body measures only its own work.
+   * The engine stays lazily imported — moving it to a top-level static import
+   * would load the whole graph even when only the unit tests above are
+   * selected, which is what the dynamic import was avoiding.
+   */
+  beforeAll(async () => {
+    await import("../src/synthetic/harness.js");
+    await import("../src/events/time.js");
+  }, 120_000);
+
   it("records a scan on discover and exposes the per-insight view", async () => {
     const { createSyntheticPulse } = await import("../src/synthetic/harness.js");
     const { pulse } = await createSyntheticPulse({ days: 180, seed: "e2e" });
