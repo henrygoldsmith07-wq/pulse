@@ -28,7 +28,7 @@ import {
 } from "../metrics/compute.js";
 import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
 import type { MetricViews } from "./views.js";
-import { crossCorrelate, splitByExposureWindow, type ExposureSplit } from "../timeseries/lag.js";
+import { crossCorrelate, lagScanAdjustedPValue, splitByExposureWindow, type ExposureSplit } from "../timeseries/lag.js";
 import { kruskalWallis, mannWhitneyU, welchTTest, type ComparisonResult } from "../statistics/comparisons.js";
 import type { CorrelationResult } from "../statistics/correlation.js";
 import { mean } from "../statistics/descriptive.js";
@@ -390,7 +390,9 @@ function evaluateLagged(
     alignedDriver: aligned.a,
     alignedOutcome: aligned.b,
     forwardDominant: result.forwardDominant,
-    pValue: result.best.correlation.pValue,
+    // The scan picked the strongest of `result.lagsTested` lags, so the winner's
+    // raw p-value is a best-of-k figure that flatters the association.
+    pValue: lagScanAdjustedPValue(result.best.correlation.pValue, result.lagsTested),
     effectMagnitude: Math.abs(result.best.correlation.r),
     groupALabel: driver.name,
     groupBLabel: outcome.name,

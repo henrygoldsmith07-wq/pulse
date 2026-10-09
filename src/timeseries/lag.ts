@@ -189,6 +189,28 @@ export function crossCorrelate(
 }
 
 /**
+ * The winning lag's p-value, corrected for the lags the scan examined.
+ *
+ * `crossCorrelate` returns the strongest of up to `maxLagDays + 1` lags, and
+ * that maximum is a best-of-k statistic: the largest of several noisy draws
+ * clears a fixed bar far more often than any single draw does. Reporting the
+ * winner's raw p-value therefore claims evidence the scan did not have, and the
+ * more lags scanned the more it claims.
+ *
+ * Bonferroni over the lags actually tested is the same price the group splits
+ * pay, and the inspector already tells the user how many lags were examined.
+ * Deliberately conservative: neighbouring lags share most of their data, so the
+ * k tests are nowhere near independent and Bonferroni overcorrects. Over-
+ * correcting costs a finding that could not have been supported anyway;
+ * under-correcting is how a lag scan manufactures them.
+ */
+export function lagScanAdjustedPValue(pValue: number, lagsTested: number): number {
+  if (!Number.isFinite(pValue)) return pValue;
+  if (!Number.isFinite(lagsTested) || lagsTested <= 1) return pValue;
+  return Math.min(1, pValue * lagsTested);
+}
+
+/**
  * Dose-response check within the exposure window: does the effect fade as the
  * gap grows? A monotone fade is weak corroboration; its absence is a reason to
  * suspect the window boundary was arbitrary.
