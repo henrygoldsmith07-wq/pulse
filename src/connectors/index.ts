@@ -15,8 +15,15 @@ export {
 export type { AriseRecord, AriseSessionRecord, AriseReadinessRecord, AriseBlock, AriseSet } from "./arise.js";
 
 // --- Reading sibling apps that share this origin ---------------------------
-export { createSameOriginReader, subscribeToSameOriginSource } from "./same-origin.js";
-export type { SameOriginReaderOptions, StorageLike, Unsubscribe } from "./same-origin.js";
+export { createSameOriginReader, createAsyncSameOriginReader, subscribeToSameOriginSource, resolveStorage } from "./same-origin.js";
+export type { SameOriginReaderOptions, AsyncSameOriginReaderOptions, StorageLike, Unsubscribe } from "./same-origin.js";
+export {
+  ARISE_IDB_NAME,
+  ARISE_IDB_VERSION,
+  ariseIdbStateToStore,
+  readAriseIndexedDbState,
+} from "./arise-idb.js";
+export type { AriseIdbState, IndexedDbFactoryLike } from "./arise-idb.js";
 export {
   FORQ_PULSE_OPT_IN_KEY,
   FORQ_STORAGE_KEY,

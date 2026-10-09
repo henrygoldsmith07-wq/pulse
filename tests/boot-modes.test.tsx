@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, act, cleanup } from "@testing-library/react";
 import { Pulse } from "../src/pulse.js";
 import {
   createVault,
@@ -29,6 +29,25 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
 });
+
+/**
+ * PulseGate's handlers are async — validation and vault work happen after the
+ * click returns. A bare `fireEvent` therefore leaves the state update outside
+ * `act()`, which warns and, worse, means the assertion below can run before
+ * React has re-rendered. Firing inside `await act(async () => …)` flushes the
+ * queued microtasks first, so these tests assert against the rendered result.
+ */
+async function click(target: Element): Promise<void> {
+  await act(async () => {
+    fireEvent.click(target);
+  });
+}
+
+async function type(target: Element, value: string): Promise<void> {
+  await act(async () => {
+    fireEvent.change(target, { target: { value } });
+  });
+}
 
 describe("vault semantics", () => {
   it("round-trips: create then unlock with the same passphrase", async () => {
@@ -124,32 +143,32 @@ describe("the gate flow", () => {
     expect(props.onDemo).not.toHaveBeenCalled();
   });
 
-  it("the demo button hands control straight back", () => {
+  it("the demo button hands control straight back", async () => {
     const props = gateProps();
     render(<PulseGate {...props} />);
-    fireEvent.click(screen.getByText(/Explore the demo/));
+    await click(screen.getByText(/Explore the demo/));
     expect(props.onDemo).toHaveBeenCalledTimes(1);
   });
 
   it("create validates length and matching before any vault work", async () => {
     const props = gateProps();
     render(<PulseGate {...props} />);
-    fireEvent.click(screen.getByText(/Set up my Pulse/));
+    await click(screen.getByText(/Set up my Pulse/));
 
     const inputs = screen.getAllByPlaceholderText(/Passphrase/i);
-    fireEvent.change(inputs[0]!, { target: { value: "short" } });
-    fireEvent.click(screen.getByText("Create vault"));
+    await type(inputs[0]!, "short");
+    await click(screen.getByText("Create vault"));
     expect(screen.getByRole("alert").textContent).toMatch(/at least 10/);
     expect(props.onCreateVault).not.toHaveBeenCalled();
 
-    fireEvent.change(inputs[0]!, { target: { value: "long enough passphrase" } });
-    fireEvent.change(inputs[1]!, { target: { value: "different text entirely" } });
-    fireEvent.click(screen.getByText("Create vault"));
+    await type(inputs[0]!, "long enough passphrase");
+    await type(inputs[1]!, "different text entirely");
+    await click(screen.getByText("Create vault"));
     expect(screen.getByRole("alert").textContent).toMatch(/do not match/);
     expect(props.onCreateVault).not.toHaveBeenCalled();
 
-    fireEvent.change(inputs[1]!, { target: { value: "long enough passphrase" } });
-    fireEvent.click(screen.getByText("Create vault"));
+    await type(inputs[1]!, "long enough passphrase");
+    await click(screen.getByText("Create vault"));
     await vi.waitFor(() => expect(props.onCreateVault).toHaveBeenCalledWith("long enough passphrase"));
   });
 
@@ -160,31 +179,31 @@ describe("the gate flow", () => {
       initialMode: "unlock",
     });
     render(<PulseGate {...props} />);
-    fireEvent.change(screen.getByPlaceholderText("Passphrase"), { target: { value: "wrong guess here" } });
-    fireEvent.click(screen.getByText("Unlock"));
+    await type(screen.getByPlaceholderText("Passphrase"), "wrong guess here");
+    await click(screen.getByText("Unlock"));
     await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/did not open the vault/));
     // And back out to the choice screen rather than a dead end.
-    fireEvent.click(screen.getByText(/other options/));
+    await click(screen.getByText(/other options/));
     expect(screen.getByText(/Explore the demo/)).toBeTruthy();
   });
 
   it("the happy path: create → pick sources → import → hand the engine over", async () => {
     const props = gateProps();
     render(<PulseGate {...props} />);
-    fireEvent.click(screen.getByText(/Set up my Pulse/));
+    await click(screen.getByText(/Set up my Pulse/));
 
     const inputs = screen.getAllByPlaceholderText(/Passphrase/i);
-    fireEvent.change(inputs[0]!, { target: { value: "long enough passphrase" } });
-    fireEvent.change(inputs[1]!, { target: { value: "long enough passphrase" } });
-    fireEvent.click(screen.getByText("Create vault"));
+    await type(inputs[0]!, "long enough passphrase");
+    await type(inputs[1]!, "long enough passphrase");
+    await click(screen.getByText("Create vault"));
 
     await vi.waitFor(() => expect(screen.getByText(/Connect your sources/)).toBeTruthy());
     // Reflect is sensitive: present but unchecked until asked for.
     const reflect = screen.getByLabelText(/Reflect/) as HTMLInputElement;
     expect(reflect.checked).toBe(false);
-    fireEvent.click(screen.getByLabelText(/Revise/));
-    fireEvent.click(screen.getByLabelText(/Arise/));
-    fireEvent.click(screen.getByText(/Connect 2 & analyse/));
+    await click(screen.getByLabelText(/Revise/));
+    await click(screen.getByLabelText(/Arise/));
+    await click(screen.getByText(/Connect 2 & analyse/));
 
     await vi.waitFor(() => expect(props.onReal).toHaveBeenCalledTimes(1));
     expect(props.buildPulse).toHaveBeenCalledWith("long enough passphrase");
@@ -198,17 +217,17 @@ describe("the gate flow", () => {
   it("lets a returning user continue without picking anything, as the screen promises", async () => {
     const props = gateProps();
     render(<PulseGate {...props} />);
-    fireEvent.click(screen.getByText(/Set up my Pulse/));
+    await click(screen.getByText(/Set up my Pulse/));
     const inputs = screen.getAllByPlaceholderText(/Passphrase/i);
-    fireEvent.change(inputs[0]!, { target: { value: "long enough passphrase" } });
-    fireEvent.change(inputs[1]!, { target: { value: "long enough passphrase" } });
-    fireEvent.click(screen.getByText("Create vault"));
+    await type(inputs[0]!, "long enough passphrase");
+    await type(inputs[1]!, "long enough passphrase");
+    await click(screen.getByText("Create vault"));
 
     await vi.waitFor(() => expect(screen.getByText(/Connect your sources/)).toBeTruthy());
     // The note says sources can be added later; the button has to agree.
     const proceed = screen.getByText(/Continue without connecting/) as HTMLButtonElement;
     expect(proceed.disabled).toBe(false);
-    fireEvent.click(proceed);
+    await click(proceed);
 
     await vi.waitFor(() => expect(props.onReal).toHaveBeenCalledTimes(1));
     const runImportMock = props.runImport as ReturnType<typeof vi.fn>;

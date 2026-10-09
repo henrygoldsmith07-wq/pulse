@@ -9,7 +9,12 @@
  */
 
 import { defineReaderConnector } from "./sdk.js";
-import { createSameOriginReader, type StorageLike } from "./same-origin.js";
+import {
+  createAsyncSameOriginReader,
+  resolveStorage,
+  type StorageLike,
+} from "./same-origin.js";
+import { ariseIdbStateToStore, readAriseIndexedDbState } from "./arise-idb.js";
 import type { Connector, ConnectorScope, EmittedEventSpec, SourceReader } from "./types.js";
 import type { RawEventInput } from "../events/normalise.js";
 import { mean } from "../statistics/descriptive.js";
@@ -181,13 +186,45 @@ export function mapAriseRecord(record: AriseRecord, options: AriseMapOptions = {
   ];
 }
 
-/** Where Arise keeps its state when both apps are served from one origin. */
+/**
+ * Where Arise keeps its state when both apps are served from one origin.
+ *
+ * This is now a *pointer*, not the data: after Arise moved its store to
+ * IndexedDB it overwrites this key with `{ __ariseIdb: true, version,
+ * preferences }`. It is still read for two things — the legacy store on an
+ * install that has not migrated, and the app-side opt-in the consent status
+ * reports by. The records themselves come from `loadAriseState` below.
+ */
 export const ARISE_STORAGE_KEY = "arise.store.v1";
 
 /** Arise's own opt-in. Absent or false means Pulse reads nothing. */
 export function ariseConsentGranted(state: unknown): boolean {
   const preferences = (state as { preferences?: { pulseEnabled?: unknown } } | null)?.preferences;
   return preferences?.pulseEnabled === true;
+}
+
+/** The legacy monolithic store, for an install that has not moved to IndexedDB. */
+function readLegacyAriseStore(storage: StorageLike | null): unknown {
+  if (!storage) return null;
+  // Let a JSON error propagate: the reader turns it into the probe's message,
+  // which is more use than a generic "nothing to read".
+  const raw = storage.getItem(ARISE_STORAGE_KEY);
+  if (raw === null) return null;
+  return JSON.parse(raw);
+}
+
+/**
+ * Arise's store, from wherever this install actually keeps it.
+ *
+ * IndexedDB first, because that is where Arise has persisted since it demoted
+ * the localStorage key to a pointer; the legacy localStorage store is the
+ * fallback for an install that has not migrated, or a browser where the
+ * database cannot be opened. Returning `null` means neither has anything.
+ */
+async function loadAriseState(options: { storage?: StorageLike | null }): Promise<unknown> {
+  const database = await readAriseIndexedDbState();
+  if (database) return ariseIdbStateToStore(database);
+  return readLegacyAriseStore(resolveStorage(options.storage));
 }
 
 /**
@@ -259,16 +296,22 @@ export function selectAriseRecords(state: unknown): AriseRecord[] {
  * An Arise connector that reads the real app's storage, for when Pulse and
  * Arise are served from the same origin. The mapping, dedup and quality rules
  * are the ones the synthetic build already exercises — only the reader differs.
+ *
+ * The reader is asynchronous because Arise's data lives in IndexedDB, not
+ * localStorage; `createAsyncSameOriginReader` runs the same consent, select,
+ * stamp, sort and paging rules the localStorage readers use, so moving a
+ * source's storage cannot change what Pulse derives from it.
  */
 export function createAriseSameOriginConnector(options: AriseMapOptions & { storage?: StorageLike | null } = {}): Connector {
   const { storage, ...mapOptions } = options;
   return createAriseConnector(
-    createSameOriginReader<AriseRecord>({
+    createAsyncSameOriginReader<AriseRecord>({
       key: ARISE_STORAGE_KEY,
       label: "Arise",
       select: selectAriseRecords,
       consent: ariseConsentGranted,
       ...(storage !== undefined ? { storage } : {}),
+      loadState: () => loadAriseState({ storage }),
       timestampOf: (record) =>
         record.kind === "session"
           ? (record.completedAt ?? stampLocalHour(record.dateISO, mapOptions.assumedSessionHour ?? 18))

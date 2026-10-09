@@ -15,6 +15,15 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    // The engine has to be in the first chunk: boot generates and scans 180
+    // days of events before React can render anything, so deferring it would
+    // trade a warning for a longer blank page. The splits that do pay —
+    // React, React DOM, and the lazily-imported demo harness — are all in
+    // place; the largest remaining chunk is the engine and the UI that
+    // renders it, which is exactly what has to ship up front. 520 kB raw /
+    // 157 kB gzipped is that number, so the budget sits just above it rather
+    // than one byte under a threshold that means nothing here.
+    chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
         // React and React DOM change far less often than the engine or the UI,

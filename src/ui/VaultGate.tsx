@@ -241,11 +241,15 @@ export function PulseGate(props: PulseGateProps) {
           {sources.map((source) => (
             <li key={source.id}>
               <label className="gate__source">
+                {/* Controlled by `chosen`, which lives in a ref so the
+                    force-render below is what repaints the list. Passing
+                    `defaultChecked` as well would make this both controlled
+                    and uncontrolled at once, which React warns about and
+                    which leaves the box showing the wrong state. */}
                 <input
                   type="checkbox"
                   checked={chosen.current.has(source.id)}
                   onChange={() => toggleSource(source.id)}
-                  defaultChecked={false}
                 />
                 <span className="gate__source-label">{source.label}</span>
                 <span className="gate__source-desc">{source.description}</span>

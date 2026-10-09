@@ -64,7 +64,11 @@ export interface SameOriginReaderOptions<TRecord> {
   label?: string;
 }
 
-function resolveStorage(explicit: StorageLike | null | undefined): StorageLike | null {
+/**
+ * The storage to read: an explicit one when given, otherwise the real
+ * `localStorage` — and `null` when the browser refuses to give it up.
+ */
+export function resolveStorage(explicit: StorageLike | null | undefined): StorageLike | null {
   if (explicit !== undefined) return explicit;
   try {
     return globalThis.localStorage ?? null;
@@ -89,10 +93,13 @@ interface ReadState<TRecord> {
  */
 function readConsentState<TRecord>(
   options: SameOriginReaderOptions<TRecord>,
-  storage: StorageLike,
+  storage: StorageLike | null,
   embeddedState: unknown,
 ): unknown {
   if (options.consentKey === undefined) return embeddedState;
+  // No storage means the flag cannot be read, which is "withheld" — consent has
+  // to be found, never assumed.
+  if (storage === null) return null;
   try {
     const flag = storage.getItem(options.consentKey);
     if (flag === null) return null;
@@ -146,25 +153,20 @@ function parseLenient(value: string): unknown {
   }
 }
 
-function loadRecords<TRecord>(options: SameOriginReaderOptions<TRecord>): ReadState<TRecord> {
-  const storage = resolveStorage(options.storage);
-  if (!storage) return { records: [], problem: "No storage available in this environment." };
-
-  let raw: string | null;
-  try {
-    raw = storage.getItem(options.key);
-  } catch {
-    return { records: [], problem: "Storage read was blocked by the browser." };
-  }
-  if (raw === null) return { records: [], problem: `Nothing stored under ${options.key} yet.` };
-
-  let state: unknown;
-  try {
-    state = JSON.parse(raw);
-  } catch {
-    return { records: [], problem: `${options.key} is not valid JSON.` };
-  }
-
+/**
+ * Everything after the state has been parsed: consent, select, stamp, sort.
+ *
+ * Split out so the localStorage reader and any other same-origin source (see
+ * `createAsyncSameOriginReader`) run the *same* pipeline over their state. A
+ * sibling app that moves its data somewhere still has to be read with these
+ * rules, or two readers would quietly disagree about ordering, consent and
+ * which rows count.
+ */
+function recordsFromState<TRecord>(
+  options: SameOriginReaderOptions<TRecord>,
+  state: unknown,
+  storage: StorageLike | null,
+): ReadState<TRecord> {
   if (options.consent) {
     // A flag kept in another key is read on its own. An unreadable or absent
     // flag is "withheld": consent has to be found, never assumed.
@@ -197,15 +199,32 @@ function loadRecords<TRecord>(options: SameOriginReaderOptions<TRecord>): ReadSt
   return { records: stamped.map((entry) => entry.record), problem: null };
 }
 
-/**
- * A `SourceReader` over one same-origin storage key.
- *
- * Storage is re-read on every `read` rather than cached: the user may be using
- * the sibling app in another tab right now, and a stale snapshot would quietly
- * hide the events the sync was called to collect.
- */
-export function createSameOriginReader<TRecord>(
+function loadRecords<TRecord>(options: SameOriginReaderOptions<TRecord>): ReadState<TRecord> {
+  const storage = resolveStorage(options.storage);
+  if (!storage) return { records: [], problem: "No storage available in this environment." };
+
+  let raw: string | null;
+  try {
+    raw = storage.getItem(options.key);
+  } catch {
+    return { records: [], problem: "Storage read was blocked by the browser." };
+  }
+  if (raw === null) return { records: [], problem: `Nothing stored under ${options.key} yet.` };
+
+  let state: unknown;
+  try {
+    state = JSON.parse(raw);
+  } catch {
+    return { records: [], problem: `${options.key} is not valid JSON.` };
+  }
+
+  return recordsFromState(options, state, storage);
+}
+
+/** The read/probe body, shared by every same-origin reader built here. */
+function buildSameOriginReader<TRecord>(
   options: SameOriginReaderOptions<TRecord>,
+  load: () => ReadState<TRecord> | Promise<ReadState<TRecord>>,
 ): SourceReader<TRecord> {
   const timestampAt = (record: TRecord): number => {
     const iso = options.timestampOf(record);
@@ -214,7 +233,7 @@ export function createSameOriginReader<TRecord>(
 
   return {
     async read(since: string | null, limit: number) {
-      const { records } = loadRecords(options);
+      const { records } = await load();
       const cutoff = since === null ? null : Date.parse(since);
 
       const eligible =
@@ -233,7 +252,7 @@ export function createSameOriginReader<TRecord>(
     },
 
     async probe() {
-      const { records, problem } = loadRecords(options);
+      const { records, problem } = await load();
       const label = options.label ?? options.key;
       if (problem) return { ok: false, message: problem, latestAt: null };
       const newest = records.at(-1);
@@ -247,6 +266,65 @@ export function createSameOriginReader<TRecord>(
 
     ...(options.consent ? { consentStatus: consentStatusFor(options) } : {}),
   };
+}
+
+/**
+ * A `SourceReader` over one same-origin storage key.
+ *
+ * Storage is re-read on every `read` rather than cached: the user may be using
+ * the sibling app in another tab right now, and a stale snapshot would quietly
+ * hide the events the sync was called to collect.
+ */
+export function createSameOriginReader<TRecord>(
+  options: SameOriginReaderOptions<TRecord>,
+): SourceReader<TRecord> {
+  return buildSameOriginReader(options, () => loadRecords(options));
+}
+
+/** How a source whose state is not in `localStorage` is loaded instead. */
+export interface AsyncSameOriginReaderOptions<TRecord> extends SameOriginReaderOptions<TRecord> {
+  /**
+   * Produces the sibling app's state, for a source that keeps it somewhere
+   * `localStorage` cannot hold — an IndexedDB database, say. Return `null` for
+   * "the app has not written anything yet", or throw to state why the read
+   * failed; both become the probe's message rather than a crash.
+   */
+  loadState: () => Promise<unknown>;
+}
+
+/**
+ * A `SourceReader` for a same-origin sibling app whose state does not live in
+ * `localStorage`.
+ *
+ * Arise is the reason this exists: it migrated its store to IndexedDB and
+ * demoted `localStorage['arise.store.v1']` to a pointer reading
+ * `{ __ariseIdb: true, version, preferences }`. A reader that only looked at
+ * localStorage therefore saw a consent flag and no data — connected, opted in,
+ * and silently empty, which is the worst of the three failures. This loads the
+ * state from wherever the app actually keeps it and then runs exactly the same
+ * consent, select, stamp, sort and paging rules as the localStorage reader, so
+ * moving a source's storage cannot change what Pulse derives from it.
+ */
+export function createAsyncSameOriginReader<TRecord>(
+  options: AsyncSameOriginReaderOptions<TRecord>,
+): SourceReader<TRecord> {
+  const { loadState } = options;
+  const storage = resolveStorage(options.storage);
+
+  const load = async (): Promise<ReadState<TRecord>> => {
+    let state: unknown;
+    try {
+      state = await loadState();
+    } catch (error) {
+      return { records: [], problem: error instanceof Error ? error.message : String(error) };
+    }
+    if (state === null || state === undefined) {
+      return { records: [], problem: `Nothing stored under ${options.key} yet.` };
+    }
+    return recordsFromState(options, state, storage);
+  };
+
+  return buildSameOriginReader(options, load);
 }
 
 /** Undo a live subscription. */

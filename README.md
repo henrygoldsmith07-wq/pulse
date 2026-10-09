@@ -365,7 +365,7 @@ next boot installs no classifier. See
 
 ## Testing
 
-`npm test` runs 450+ tests covering the schema, migrations, connector contracts,
+`npm test` runs 1,700+ tests covering the schema, migrations, connector contracts,
 deduplication and cross-source reconciliation, connector freshness and coverage
 gaps, file-import parsing and coercion, timezone and DST behaviour, missing data,
 metrics, statistics (checked against published reference values), lag analysis,
@@ -405,12 +405,51 @@ permissions.
 | Source | Module | What it contributes |
 |---|---|---|
 | Revise | `connectors/revise.ts` | Study history from `/api/pulse/history`, which the app refuses server-side unless its `pulseEnabled` flag is on |
-| Arise | `connectors/arise.ts` | Training sessions and readiness |
+| Arise | `connectors/arise.ts` | Training sessions and readiness — read from Arise's IndexedDB database (`arise-idb-v1`), with the legacy `localStorage` store as a fallback |
 | Forq | `connectors/forq.ts` | Meals and day plans |
 | Le Studio French | `connectors/french.ts` | Speaking practice and reviews |
 | Habit | `connectors/habit.ts` | Daily check-ins, from the app's local mirror, gated by Habit's own opt-in flag |
 | Rapport | `connectors/rapport.ts` | Drills and challenges, from the app's local mirror, gated by Rapport's own opt-in flag |
 | Reflect | `connectors/reflect.ts` | Journal entries — mood, energy, stress. Free text never leaves this device. Marked sensitive |
+
+**Where the bytes actually come from matters as much as the mapping.** Arise
+moved its store to IndexedDB and demoted `localStorage['arise.store.v1']` to a
+pointer (`{ __ariseIdb: true, version, preferences }`). A reader that only
+looked at that key found the app's Pulse opt-in and no data — a source that
+reports itself connected and healthy while delivering nothing, which is worse
+than one that says it is broken. `connectors/arise-idb.ts` reads the database
+Arise really persists to and recomposes it into the store shape the connector
+already speaks, so there is one mapping, one timestamp rule and one consent
+rule; only the source of the bytes changed. `connectors/same-origin.ts` exposes
+the same pipeline for any sibling app whose state outgrows `localStorage`.
+
+Because these readers are same-origin by design, **the sibling apps must be
+served from the same origin as Pulse** — one host and one port. Run
+separately on separate ports, each app gets its own `localStorage` and Pulse
+can see none of them. That is why both Pulse and Arise build with
+`base: "./"`: the ecosystem shell serves every app from one origin under a
+path prefix, which is what makes the connections work at all.
+
+### Which sources have an app to read, on this machine
+
+A connector can only ever be as good as the source sitting beside it, so this
+is stated plainly rather than left to be discovered by connecting something and
+watching nothing arrive:
+
+| Source | Local app | Reads |
+|---|---|---|
+| Revise | `revise/` | `/api/pulse/history` over HTTP, gated by its own `pulseEnabled` setting |
+| Arise | `arise/` | IndexedDB `arise-idb-v1` |
+| Forq | `food-shopping-os/` | `localStorage['forq-state-v2']`, gated by `forq-pulse-opt-in` |
+| Habit | — | no app present here |
+| Rapport | `Rapport/` is empty | no app present here |
+| Reflect | — | no app present here |
+| Le Studio French | `le-studio-site/` is a marketing site, not the practice app | no app present here |
+
+`npm run shell` builds and serves Pulse and Arise together, so those two are
+exercisable locally today. Revise and Forq are Next.js apps, so joining that
+shell needs each of them to serve under a path prefix from its own config — a
+change in *their* repositories, which is why it is not made here.
 
 ### Implemented in the engine, not yet reachable from the app
 
