@@ -23,7 +23,7 @@ import { gradeConfidence } from "../statistics/confidence.js";
 import { causalityCaveat } from "../statistics/confidence.js";
 import { magnitudeForD, type EffectSize } from "../statistics/effects.js";
 import { isAdequatelyPowered } from "../statistics/power.js";
-import { effectiveSampleSize } from "../statistics/robustness.js";
+import { effectiveSampleSize, widenTwoSidedPForDependence } from "../statistics/robustness.js";
 import { autocorrelationControl, effectStability, outlierSensitivity } from "../statistics/safeguards.js";
 import type { SourceQuality } from "../quality/score.js";
 import { qualityForSources } from "../quality/score.js";
@@ -234,12 +234,14 @@ export function discoverRelationships(
   // divides by n although the outcome series carries only ESS independent
   // observations, and the best-of-lag scan multiplies looks. The single,
   // documented mitigation: where the aligned OUTCOME series shows high lag-1
-  // autocorrelation (> AR_WIDEN_LAG1_RHO), each candidate's p-value is
-  // widened by the ESS inflation factor (robustness.effectiveSampleSize)
-  // BEFORE family correction. Weakly autocorrelated series pass through
-  // untouched — inflation is never applied below the rho gate, so every
-  // default expectation on ordinary data holds unchanged. Group comparisons
-  // have no daily series and are never widened.
+  // autocorrelation (> AR_WIDEN_LAG1_RHO), each candidate's p-value is widened
+  // for the standard error that dependence inflates — the square root of the
+  // ESS variance factor, pushed back through the statistic
+  // (robustness.widenTwoSidedPForDependence) — BEFORE family correction.
+  // Weakly autocorrelated series pass through untouched: widening is never
+  // applied below the rho gate, so every default expectation on ordinary data
+  // holds unchanged. Group comparisons have no daily series and are never
+  // widened.
   const widenedP = new Map<EvaluatedCandidate, number>();
   let essWidenedCandidates = 0;
   for (const result of evaluated) {
@@ -248,7 +250,7 @@ export function discoverRelationships(
     if (series && series.length >= 8) {
       const ess = effectiveSampleSize(series);
       if (ess.lag1Rho > AR_WIDEN_LAG1_RHO && Number.isFinite(ess.inflation)) {
-        p = Math.min(1, p * Math.max(1, ess.inflation));
+        p = widenTwoSidedPForDependence(p, ess.inflation);
         essWidenedCandidates += 1;
       }
     }
