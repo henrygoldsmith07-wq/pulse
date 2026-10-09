@@ -49,6 +49,28 @@ function fromBase64(value: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * A vault's KDF salt, which must outlive the session that created it.
+ *
+ * The salt is not a secret — it is stored in the clear beside the ciphertext
+ * precisely so the same passphrase can re-derive the same key — but it must be
+ * *stable*. A salt minted per session derives a different key on every open,
+ * so records from the previous session fail authentication and read as
+ * corruption.
+ */
+export function createVaultSalt(): Uint8Array {
+  return globalThis.crypto.getRandomValues(new Uint8Array(SALT_BYTES));
+}
+
+/** The same base64 the record blobs use, so a persisted salt round-trips. */
+export function encodeSalt(salt: Uint8Array): string {
+  return toBase64(salt);
+}
+
+export function decodeSalt(value: string): Uint8Array {
+  return fromBase64(value);
+}
+
 export async function deriveKey(passphrase: string, salt: Uint8Array, iterations = PBKDF2_ITERATIONS): Promise<CryptoKey> {
   const material = await subtle().importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
   return subtle().deriveKey(
@@ -180,9 +202,29 @@ export interface RecordCipher {
   decrypt<T>(payload: string): Promise<T>;
 }
 
-export async function createRecordCipher(passphrase: string): Promise<RecordCipher> {
-  const salt = globalThis.crypto.getRandomValues(new Uint8Array(SALT_BYTES));
-  const key = await deriveKey(passphrase, salt);
+/**
+ * The record cipher, keyed by the VAULT's salt rather than this call's.
+ *
+ * `salt` used to be minted fresh on every construction. That made a reload
+ * derive a different key, so every record written before the reload failed
+ * AES-GCM authentication and the store quarantined it as corrupt: the vault
+ * reported data loss over perfectly good ciphertext, with the one message that
+ * is supposed to mean tampering. Callers now mint the salt once
+ * (`createVaultSalt`), persist it, and pass the same salt on every open.
+ *
+ * `salt` stays optional for a caller with nowhere to persist it. Such a vault
+ * is fully readable within one session and relies on the per-record fallback
+ * below to be readable after one.
+ */
+export async function createRecordCipher(passphrase: string, salt?: Uint8Array): Promise<RecordCipher> {
+  const activeSalt = salt ?? createVaultSalt();
+  const activeSaltB64 = toBase64(activeSalt);
+  const key = await deriveKey(passphrase, activeSalt);
+  // Keys for any other salt a stored record names. A record written before the
+  // vault salt was stable carries the salt its own key came from, and discarding
+  // it would turn a fixed bug into permanent data loss. One PBKDF2 run per
+  // distinct legacy salt, cached — a vault with a persisted salt never gets here.
+  const legacyKeys = new Map<string, Promise<CryptoKey>>();
   return {
     async encrypt(value: unknown): Promise<string> {
       const iv = globalThis.crypto.getRandomValues(new Uint8Array(IV_BYTES));
@@ -193,18 +235,27 @@ export async function createRecordCipher(passphrase: string): Promise<RecordCiph
         version: 1,
         algorithm: "AES-GCM",
         iterations: PBKDF2_ITERATIONS,
-        salt: toBase64(salt),
+        salt: activeSaltB64,
         iv: toBase64(iv),
         ciphertext: toBase64(new Uint8Array(ciphertext)),
       });
     },
     async decrypt<T>(payload: string): Promise<T> {
       const blob = JSON.parse(payload) as EncryptedBlob;
+      let decryptKey = key;
+      if (blob.salt !== activeSaltB64) {
+        let derived = legacyKeys.get(blob.salt);
+        if (!derived) {
+          derived = deriveKey(passphrase, fromBase64(blob.salt), blob.iterations);
+          legacyKeys.set(blob.salt, derived);
+        }
+        decryptKey = await derived;
+      }
       let plaintext: ArrayBuffer;
       try {
         plaintext = await subtle().decrypt(
           { name: "AES-GCM", iv: fromBase64(blob.iv) as unknown as BufferSource },
-          key,
+          decryptKey,
           fromBase64(blob.ciphertext) as unknown as BufferSource,
         );
       } catch {

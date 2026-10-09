@@ -247,6 +247,26 @@ export async function migrateToLatest(kv: KvDriver, log?: (message: string) => v
   return version;
 }
 
+/**
+ * Meta values the vault keeps beside the schema version — currently the KDF
+ * salt, which has to survive reloads or every open derives a new key.
+ *
+ * Deliberately generic rather than a salt-shaped pair of functions: `version`
+ * is the only key here with migration semantics, and a parallel accessor would
+ * invite a second convention for the same store.
+ */
+export async function readMetaValue<T>(kv: KvDriver, key: string): Promise<T | undefined> {
+  let value: T | undefined;
+  await kv.txn([META], "readonly", async (txn) => {
+    value = (await txn.get(META, key)) as T | undefined;
+  });
+  return value;
+}
+
+export async function writeMetaValue(kv: KvDriver, key: string, value: unknown): Promise<void> {
+  await kv.txn([META], "readwrite", (txn) => txn.put(META, key, value));
+}
+
 // --- Layer 3: encrypted blobs (snapshot-style stores) --------------------------
 
 export interface IdbBlobStorageOptions {

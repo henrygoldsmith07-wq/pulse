@@ -18,12 +18,17 @@ import type { AnyPersistenceAdapter } from "../events/store.js";
 import {
   createEncryptedBlobAdapter,
   createRecordCipher,
+  createVaultSalt,
+  decodeSalt,
+  encodeSalt,
 } from "../privacy/encryption.js";
 import {
   createBrowserKvDriver,
   createIdbBlobStorage,
   createIdbRecordAdapter,
   migrateToLatest,
+  readMetaValue,
+  writeMetaValue,
   type KvDriver,
 } from "../events/idb.js";
 import type { InsightHistorySnapshot } from "../history/insight-history.js";
@@ -96,6 +101,31 @@ export interface VaultAdapters {
 /** Structural stand-in so the facade's union type is honoured without importing the full interface. */
 type RecordStoreAdapterLike = AnyPersistenceAdapter & { putEvents: unknown };
 
+/** Meta key holding the vault's KDF salt, beside the schema version. */
+const VAULT_SALT_KEY = "vault-salt";
+
+/**
+ * The vault's KDF salt: minted on the first open, reused on every one after.
+ *
+ * Deriving the record key from a fresh salt each session made a reload
+ * unreadable — records from the previous session failed authentication and the
+ * store quarantined them as corrupt. The salt is not a secret; it sits in the
+ * clear beside the ciphertext it belongs to. The only property that matters is
+ * that it never changes.
+ *
+ * Two tabs opening at once can both mint one. That is survivable by design: the
+ * losing tab's records stay readable through the per-record salt fallback, and
+ * the next write uses whatever is in meta. A race may cost one write; it must
+ * never cost a vault.
+ */
+async function vaultSalt(kv: KvDriver): Promise<Uint8Array> {
+  const stored = await readMetaValue<string>(kv, VAULT_SALT_KEY);
+  if (typeof stored === "string" && stored.length > 0) return decodeSalt(stored);
+  const salt = createVaultSalt();
+  await writeMetaValue(kv, VAULT_SALT_KEY, encodeSalt(salt));
+  return salt;
+}
+
 /**
  * Builds the real vault's persistence stack:
  *
@@ -112,7 +142,7 @@ export async function buildVaultAdapters(
 ): Promise<VaultAdapters> {
   const kv = options.driver ?? createBrowserKvDriver("pulse-real-vault");
   await migrateToLatest(kv);
-  const cipher = await createRecordCipher(passphrase);
+  const cipher = await createRecordCipher(passphrase, await vaultSalt(kv));
   const codec = {
     encode: (value: unknown) => cipher.encrypt(value),
     decode: <T>(payload: string) => cipher.decrypt<T>(payload),
