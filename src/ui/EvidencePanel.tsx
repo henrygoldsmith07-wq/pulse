@@ -288,6 +288,7 @@ function EvidenceRow({ node, verdict }: { node: EvidenceNode; verdict: "supports
       <p className="muted">
         — {node.kind} <code>{node.refId}</code>
       </p>
+      {node.verdictNote ? <p className="warn">Why this verdict: {node.verdictNote}</p> : null}
     </li>
   );
 }
