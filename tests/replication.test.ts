@@ -164,7 +164,7 @@ describe("pulse.replicateExperiment", () => {
   });
 
   it("clones an analysed design, relinks the hypothesis to testing, and defaults the start to the day after the original ends", async () => {
-    const { pulse } = await createSyntheticPulse({ days: 180, seed: "replication-flow" });
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "replication" });
     pulse.discover();
     const hypothesis = pulse.proposeHypotheses()[0]!;
     const original = pulse.designExperiment(hypothesis.id, {

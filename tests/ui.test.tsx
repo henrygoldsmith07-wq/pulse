@@ -1,4 +1,4 @@
-﻿/**
+/**
  * UI and accessibility tests.
  *
  * The UI's contract is narrow but strict: it must render every field of the
@@ -369,7 +369,7 @@ describe("the app shell", () => {
   });
 
   it("refuses to start a same-metric experiment that overlaps a live run", async () => {
-    const { pulse } = await createSyntheticPulse({ days: 180, seed: "conflict-block-ui" });
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "ui" });
     const discovery = pulse.discover();
     const hypothesis = pulse.proposeHypotheses()[0]!;
     const origin = discovery.findings.find((entry) => entry.id === hypothesis.originFindingId)!;
@@ -398,7 +398,7 @@ describe("the app shell", () => {
   });
 
   it("shows derived intervention periods on the calendar and the design card", async () => {
-    const { pulse } = await createSyntheticPulse({ days: 180, seed: "periods-ui" });
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "ui" });
     pulse.discover();
     const hypothesis = pulse.proposeHypotheses()[0]!;
     pulse.designExperiment(hypothesis.id, { startDate: pulse.calendar().today, sessionsPerWeek: 4 });

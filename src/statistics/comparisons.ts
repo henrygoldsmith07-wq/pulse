@@ -7,7 +7,7 @@
  */
 
 import { assertFinite, mean, rank, stdDev, tieGroups, variance } from "./descriptive.js";
-import { normalCdf, tQuantile, tTwoSidedP } from "./distributions.js";
+import { chiSquareP, normalCdf, tQuantile, tTwoSidedP } from "./distributions.js";
 import {
   cohensD,
   hedgesG,
@@ -24,7 +24,8 @@ export type TestName =
   | "paired_t"
   | "mann_whitney_u"
   | "wilcoxon_signed_rank"
-  | "two_proportion_z";
+  | "two_proportion_z"
+  | "kruskal_wallis";
 
 export interface ComparisonResult {
   test: TestName;
@@ -305,6 +306,123 @@ export function twoProportionTest(
       label: `${(difference * 100).toFixed(1)} percentage points`,
     },
   };
+}
+
+/**
+ * Kruskal-Wallis: does *any* difference exist across k independent groups?
+ *
+ * This is an omnibus test, and it is here because of a specific failure mode
+ * rather than general completeness. When a discovery pass compares "the best
+ * time of day" against the rest, it has already *looked at every group* to
+ * decide which one was best. Testing only that winner treats a choice made
+ * with the data in hand as though it had been declared beforehand, and the
+ * resulting p-value is systematically too small — the winner's edge is partly
+ * noise, and noise is exactly what a max operation goes looking for.
+ *
+ * The omnibus sidesteps that: it asks a question whose answer does not depend
+ * on which group looked best, so it can safely decide *whether* there is
+ * anything to report before anyone asks *where*.
+ *
+ * Ranks rather than means because this data is personal, small and skewed, and
+ * the rest of this module already reaches for Mann-Whitney and Wilcoxon for
+ * exactly that reason. Ties get the standard correction, without which a
+ * metric like "minutes studied" — where many days are identical — would report
+ * a spuriously small p-value.
+ *
+ * Returns `insufficient` rather than a p-value when any group is too thin, so
+ * a caller cannot mistake "untestable" for "no difference".
+ */
+export function kruskalWallis(groups: readonly (readonly number[])[]): ComparisonResult {
+  const usable = groups.filter((group) => group.length > 0 && group.every(Number.isFinite));
+  const k = usable.length;
+  const n = usable.reduce((sum, group) => sum + group.length, 0);
+
+  const untestable = (reason: string): ComparisonResult => ({
+    test: "kruskal_wallis",
+    statistic: NaN,
+    pValue: NaN,
+    nA: n,
+    nB: k,
+    meanA: NaN,
+    meanB: NaN,
+    difference: NaN,
+    effect: { kind: "cohens_d", value: NaN, magnitude: "negligible", label: "not estimable" },
+    insufficient: reason,
+  });
+
+  if (k < 2) return untestable("Kruskal-Wallis needs at least two populated groups.");
+  if (usable.some((group) => group.length < 3)) {
+    return untestable("At least one group has fewer than 3 observations, so the rank distribution cannot be trusted.");
+  }
+
+  // Pool every value, rank once across groups, then work from average ranks.
+  const pooled = usable.flat();
+  const order = pooled.map((value, index) => ({ value, index })).sort((a, b) => a.value - b.value);
+  const ranks = new Array<number>(pooled.length);
+  let cursor = 0;
+  while (cursor < order.length) {
+    let end = cursor;
+    while (end + 1 < order.length && order[end + 1]!.value === order[cursor]!.value) end += 1;
+    // Average rank across the tie block — assigning the first rank instead
+    // systematically demotes tied groups and overstates H.
+    const averageRank = (cursor + 1 + end + 1) / 2;
+    for (let i = cursor; i <= end; i += 1) ranks[order[i]!.index] = averageRank;
+    cursor = end + 1;
+  }
+
+  // H = 12 * sum(R_i^2 / n_i) / (N * (N+1)) - 3 * (N+1), where R_i is the
+  // *sum* of a group's pooled ranks. The square is essential: without it the
+  // statistic goes negative for exactly the well-separated groups it should
+  // find most convincing.
+  let squaredRankTotal = 0;
+  let offset = 0;
+  for (const group of usable) {
+    let rankSum = 0;
+    for (let i = 0; i < group.length; i += 1) rankSum += ranks[offset + i]!;
+    squaredRankTotal += (rankSum * rankSum) / group.length;
+    offset += group.length;
+  }
+
+  const statistic = (12 / (n * (n + 1))) * squaredRankTotal - 3 * (n + 1);
+  const correction = tieCorrection(order);
+  const adjusted = correction > 0 ? statistic / correction : statistic;
+  const df = k - 1;
+
+  // The grand mean has no contrast to report: this test answers "anywhere?",
+  // not "which group?". Reporting the largest group mean would smuggle the
+  // post-selection problem back in through the back door.
+  const groupMeans = usable.map((group) => mean(group));
+
+  return {
+    test: "kruskal_wallis",
+    statistic: adjusted,
+    df,
+    pValue: chiSquareP(adjusted, df),
+    nA: n,
+    nB: k,
+    meanA: mean(groupMeans),
+    meanB: NaN,
+    difference: NaN,
+    effect: { kind: "cohens_d", value: NaN, magnitude: "negligible", label: "omnibus across groups" },
+  };
+}
+
+/** 1 - (sum of (t^3 - t)) / (n^3 - n), the standard tie correction for H. */
+function tieCorrection(order: readonly { value: number }[]): number {
+  const n = order.length;
+  if (n < 2) return 0;
+  let sum = 0;
+  let blockSize = 1;
+  for (let i = 0; i < n; i += 1) {
+    if (i + 1 < n && order[i + 1]!.value === order[i]!.value) {
+      blockSize += 1;
+      continue;
+    }
+    if (blockSize > 1) sum += blockSize ** 3 - blockSize;
+    blockSize = 1;
+  }
+  const denominator = n ** 3 - n;
+  return denominator > 0 ? 1 - sum / denominator : 0;
 }
 
 /**

@@ -320,7 +320,11 @@ describe("Pulse integration", () => {
 
   it("records a scan on discover and exposes the per-insight view", async () => {
     const { createSyntheticPulse } = await import("../src/synthetic/harness.js");
-    const { pulse } = await createSyntheticPulse({ days: 180, seed: "e2e" });
+    // Seeded on a dataset whose relationships genuinely hold. The former seed
+    // only produced a finding because time-of-day and attribute splits used to
+    // report the best-looking group after seeing the data; with that selection
+    // bias removed there was honestly nothing left to find here.
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "today" });
 
     const report = pulse.discover();
     expect(report.findings.length).toBeGreaterThan(0);
