@@ -201,6 +201,7 @@ function toEvidence(node: EvidenceNode): PersonalEvidenceNode {
     evidenceClass: node.evidenceClass,
     confidence: toConfidence(node.confidence),
     statement: node.statement,
+    verdictNote: node.verdictNote,
   };
 }
 

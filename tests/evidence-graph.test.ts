@@ -155,6 +155,39 @@ describe("claim assessment", () => {
     expect(assessment.confidence.level).toBe("high");
   });
 
+  it("surfaces an experiment's verdict rationale in the claim's reasons", () => {
+    // A supporting experiment whose verdict was inconclusive carries a
+    // verdictNote (futility / underpowered / etc.). The claim assessment must
+    // quote it verbatim rather than collapsing it to a generic count, so a
+    // 'supported' claim backed by a stopped-for-futility run is debuggable.
+    const experimental = evidence({
+      id: "experiment:e1",
+      kind: "experiment",
+      refId: "e1",
+      evidenceClass: "experiment",
+      confidence: HIGH,
+      verdictNote: "Stopped early for futility: predictive conditional power fell below 0.2 at the second interim look.",
+    });
+    const graph = new EvidenceGraph();
+    graph.addClaim(claim());
+    graph.addEvidence(experimental);
+    graph.addEdge({ ...edge(), from: "experiment:e1", justifiedBy: ["e1"], weight: HIGH.score, confidence: HIGH.score });
+    const assessment = graph.assess("claim:c1");
+    expect(
+      assessment.confidence.reasons.some((reason) => reason.includes(experimental.verdictNote!)),
+    ).toBe(true);
+  });
+
+  it("does not invent a verdict note for observational evidence", () => {
+    // The verdictNote reason must stay gated to experiment nodes: a plain
+    // correlation finding backing a claim must not gain a 'verdict' framing.
+    const graph = settledGraph(evidence());
+    const assessment = graph.assess("claim:c1");
+    expect(
+      assessment.confidence.reasons.some((reason) => reason.includes("experiment")),
+    ).toBe(false);
+  });
+
   it("is deterministic across repeated assessments", () => {
     const graph = settledGraph(evidence(), evidence({ id: "finding:r1", refId: "r1" }));
     const first = graph.assessAll().map((a) => [a.claim.id, a.status, a.confidence.score]);

@@ -235,9 +235,20 @@ export function assessClaim(
     );
     const best = strongest(supports)!;
     reasons.push(`Strongest support is ${describeClass(best.evidenceClass)} at ${best.confidence.level} confidence`);
+    // Surface the experiment's own verdict rationale so a claim backed by an
+    // inconclusive/futile/refuted run shows *why* — not just that one piece
+    // of evidence supports it. Gated to experiment nodes so observational
+    // evidence never invents a verdict it cannot have.
+    if (best.kind === "experiment" && best.verdictNote) {
+      reasons.push(`Supporting experiment rationale: ${best.verdictNote}`);
+    }
   }
   if (against.length > 0) {
     reasons.push(against.length === 1 ? "1 piece of evidence argues against it" : `${against.length} pieces of evidence argue against it`);
+    const bestAgainst = strongest(against)!;
+    if (bestAgainst.kind === "experiment" && bestAgainst.verdictNote) {
+      reasons.push(`Opposing experiment rationale: ${bestAgainst.verdictNote}`);
+    }
   }
   if (unresolved.length > 0) {
     reasons.push(
