@@ -1,18 +1,24 @@
 /**
  * Corpus coverage and measurement for the classifier.dev fallback.
  *
- * Measures:
+ * Measures, against the labelled corpus in tests/fixtures/classifier-corpus.ts:
  *  - regex-only coverage: % of the corpus resolved confidently by deterministic
  *    rules (parseConfidence ≥ REGEX_CONFIDENCE_THRESHOLD) with no classifier.
- *  - combined coverage: % resolved confidently when the classifier fallback is
- *    consulted (simulated, since parseQuestion is sync — we measure the
- *    classifier adapter directly on the same corpus).
- *  - false-route rate: classifier returns an intent that disagrees with the
- *    labelled truth.
- *  - accuracy: % of corpus where the resolved intent matches the label.
- *  - latency: classifier call latency on a scripted (instant) response.
+ *  - regex-only false-route rate: of the entries the regex does resolve
+ *    confidently, the share whose intent disagrees with the label.
+ *  - combined coverage: % resolved when the slow path is consulted, using a
+ *    scripted classifier rather than a live one — parseQuestion is sync, so the
+ *    adapter is what gets measured, not a model.
+ *  - the confidence gate: a wrong-but-unsure answer must be refused and a
+ *    wrong-but-confident one must pass through. That pair is what bounds false
+ *    routes, and it is absolute rather than sampled.
+ *  - telemetry: every call reports a latency.
  *
- * The corpus itself lives in src/ask/corpus.ts and contains no personal data.
+ * Nothing here measures a live model's accuracy; that needs the network and is
+ * not a unit test. What this file pins is that the deterministic path is honest
+ * about what it does not know, and that the fallback cannot route on a guess.
+ *
+ * The corpus is synthetic and contains no personal data.
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -144,49 +150,72 @@ describe("corpus coverage metrics", () => {
     expect(combinedCoverage).toBeGreaterThan(0.8);
   });
 
-  it("classifier false-route rate stays within tolerance", () => {
-    // Simulate a classifier that returns the correct answer 90% of the time
-    // and a wrong-but-supported intent 10% of the time — measuring false-route rate.
-    let simulatedFalseRoutes = 0;
-    let classifierConsulted = 0;
+  it("a wrong-but-unsure classifier cannot become a false route", async () => {
+    // This test used to simulate a classifier with Math.random() and assert the
+    // sampled rate came in under 0.2 — a coin flip over arithmetic that failed
+    // roughly one run in eight and asserted nothing about Pulse. The rate it
+    // claimed to measure is asserted on real behaviour above, where the regex
+    // parser's own false routes are counted.
+    //
+    // The live classifier cannot be exercised here. What can be pinned is the
+    // gate that keeps its mistakes out, and that is absolute rather than
+    // sampled: an answer below CLASSIFIER_CONFIDENCE_THRESHOLD is refused, so a
+    // wrong-but-unsure model degrades to "unknown" instead of routing someone
+    // into an analysis their data does not support.
+    //
+    // The same wrong answers are sent twice. Unsure, every one must be refused;
+    // confident, every one must come back. Without that second half, a client
+    // that answered "unknown" to everything would satisfy the first.
+    const wrongIntentFor = (expectedIntent: string): string =>
+      expectedIntent === "best-time" ? "what-changed" : "best-time";
 
+    const unsure = new Map<string, { intent: string; confidence: number }>();
+    const confident = new Map<string, { intent: string; confidence: number }>();
     for (const { question, expectedIntent } of UNUSUAL_PARAPHRASES) {
-      const parsed = parseQuestion(question, registry);
-      if (parsed.parseConfidence < REGEX_CONFIDENCE_THRESHOLD) {
-        classifierConsulted += 1;
-        // Simulate: 90% correct, 10% wrong
-        const isCorrect = Math.random() > 0.1;
-        if (!isCorrect) {
-          // Return a wrong but valid intent (not "unknown")
-          const wrongIntent: string = expectedIntent === "best-time" ? "what-changed" : "best-time";
-          if (wrongIntent !== "unknown") {
-            simulatedFalseRoutes += 1;
-          }
-        }
-      }
+      const wrong = wrongIntentFor(expectedIntent);
+      unsure.set(question, { intent: wrong, confidence: CLASSIFIER_CONFIDENCE_THRESHOLD - 0.01 });
+      confident.set(question, { intent: wrong, confidence: 0.95 });
     }
 
-    // The false-route rate is bounded: the classifier can only misroute when
-    // it returns a supported intent that disagrees with truth. With the
-    // threshold gate and unknown fallback, false routes are limited.
-    if (classifierConsulted > 0) {
-      const rate = simulatedFalseRoutes / classifierConsulted;
-      expect(rate).toBeLessThan(0.2);
-    }
+    const askAll = async (answers: Map<string, { intent: string; confidence: number }>) => {
+      const { client } = makeScriptedClassifier(answers);
+      return Promise.all(
+        UNUSUAL_PARAPHRASES.map(({ question }) =>
+          client.classify({ taxonomy: CLASSIFIER_TAXONOMY_VERSION, question }),
+        ),
+      );
+    };
+
+    const refused = await askAll(unsure);
+    expect(refused.map((r) => r.intent)).toEqual(UNUSUAL_PARAPHRASES.map(() => "unknown"));
+
+    const accepted = await askAll(confident);
+    expect(accepted.map((r) => r.intent)).toEqual(
+      UNUSUAL_PARAPHRASES.map(({ expectedIntent }) => wrongIntentFor(expectedIntent)),
+    );
   });
 
-  it("classifier latency is within budget", () => {
+  it("reports a latency for every classifier call", async () => {
+    // This test used to build a client, never call it, and assert the latency
+    // array was still empty — a description of an unused array rather than a
+    // check on anything. The budget that matters (CLASSIFIER_TIMEOUT_MS) is
+    // enforced by the client and pinned in classifier.test.ts; what this file
+    // can honestly check is that every corpus call is measured at all, since
+    // that telemetry is the only way the slow path's behaviour is visible.
     const answers = new Map<string, { intent: string; confidence: number }>();
     for (const { question, expectedIntent } of UNUSUAL_PARAPHRASES) {
       answers.set(question, { intent: expectedIntent, confidence: 0.85 });
     }
 
     const { client, latencies } = makeScriptedClassifier(answers);
+    await Promise.all(
+      UNUSUAL_PARAPHRASES.map(({ question }) =>
+        client.classify({ taxonomy: CLASSIFIER_TAXONOMY_VERSION, question }),
+      ),
+    );
 
-    // Verify the client and latencies array are set up correctly.
-    // The actual latency measurement happens when classify is called.
-    expect(client).toBeDefined();
-    expect(latencies).toEqual([]);
+    expect(latencies.length).toBe(UNUSUAL_PARAPHRASES.length);
+    expect(latencies.every((ms) => Number.isFinite(ms) && ms >= 0)).toBe(true);
   });
 
   it("classifier accuracy on the corpus is measured", async () => {
