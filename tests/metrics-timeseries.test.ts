@@ -397,6 +397,21 @@ describe("lag analysis", () => {
     const dose = doseResponseWithinWindow(split);
     expect(dose!.r).toBeLessThan(-0.9);
   });
+
+  it("can yield a single surviving lag with no multiplicity headroom", () => {
+    // Driver covers 30 days; outcome overlaps on only 14. With minPairs = 14 the
+    // lag-0 alignment clears the floor but lag-1 drops to 13, so exactly ONE lag
+    // is tested while a best still exists. This is the single-lag edge case
+    // composeFinding must flag: a 1x no-op under any p * lagsTested correction.
+    const driver = series(Array.from({ length: 30 }, (_, i) => Math.sin(i / 3)));
+    const outcome = series([
+      ...Array.from({ length: 14 }, (_, i) => Math.sin((i - 7) / 3)),
+      ...Array.from({ length: 16 }, () => null),
+    ]);
+    const result = crossCorrelate(driver, outcome, { maxLagDays: 2, minPairs: 14 });
+    expect(result.best).not.toBeNull();
+    expect(result.lagsTested).toBe(1);
+  });
 });
 
 describe("timeline", () => {

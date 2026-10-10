@@ -491,6 +491,18 @@ function composeFinding(
   if (autocorrelation && autocorrelation.effectiveSampleSize < result.sampleSize * 0.6) {
     confidence.limitations.push(`Autocorrelation detected (effective n ≈ ${Math.round(autocorrelation.effectiveSampleSize)} vs ${result.sampleSize}) — sample is less independent than it looks`);
   }
+  // A lag scan's directional claim ("exposure leads outcome") rests on having
+  // compared more than one delay. When only one lag clears the sample floor,
+  // the multiplicity correction is a 1x no-op (p * 1): the scan paid nothing for
+  // having searched. The peak is retained (correlation.confidence caveats cover
+  // it generally), but the temporal ordering is not independently supported,
+  // so flag it explicitly rather than let the strongest-of-one read as evidence
+  // of direction. Guarded so it cannot attach to non-lagged or null results.
+  if (result.candidate.kind === "lagged-correlation" && result.lagsTested !== undefined && result.lagsTested < 2) {
+    confidence.limitations.push(
+      "Only one lag survived the sample floor, so the scan paid no multiple-testing penalty — the temporal ordering is not independently supported; treat the direction as suggestive, not established",
+    );
+  }
 
   // Measurement agreement, before anything about the relationship itself.
   //
