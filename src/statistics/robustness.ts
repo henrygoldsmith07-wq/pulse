@@ -30,6 +30,7 @@
  */
 
 import { assertFinite, clamp, mean, stdDev, variance } from "./descriptive.js";
+import { normalCdf, normalQuantile } from "./distributions.js";
 import { permutationTest } from "./random.js";
 import { daysBetween } from "../events/time.js";
 
@@ -123,6 +124,41 @@ export function effectiveSampleSize(
 
   const ess = clamp(n / (1 + 2 * positiveSum), 1, n);
   return { n, ess, inflation: n / ess, lag1Rho: lagCorrelation(series, 1) };
+}
+
+/**
+ * Widens a two-sided p-value for the standard error that serial dependence
+ * inflates.
+ *
+ * `effectiveSampleSize` reports `inflation = n / ess`, which its own doc calls
+ * the inflation of the naive VARIANCE of the mean. The standard error, and every
+ * statistic built on it, therefore scale by the square root — which is how the
+ * rest of this codebase uses the same quantity: `safeguards.ts` labels it
+ * `standardErrorMultiplier`, `interruptions.ts` multiplies an SE by
+ * `Math.sqrt(ess.inflation)`.
+ *
+ * Multiplying the p-value by the variance factor instead under-corrects, and
+ * under-corrects worst exactly where findings get made: at z = 2.5 with
+ * inflation 2 it yields 0.025 where the honest answer is 0.077.
+ *
+ * So the p-value goes back through the statistic: recover z from the two-sided
+ * p, shrink z by sqrt(inflation), and read the tail off the normal. That is
+ * exact for a normally-distributed statistic and a documented approximation for
+ * the t-based ones — the same standing approximation this widening path already
+ * makes.
+ *
+ * Widening only: the result is never below `p`, and an input with nothing to
+ * widen (no dependence, non-finite, a p already at 0 or 1) comes back unchanged.
+ */
+export function widenTwoSidedPForDependence(p: number, inflation: number): number {
+  if (!Number.isFinite(p) || p <= 0 || p >= 1) return p;
+  if (!Number.isFinite(inflation) || inflation <= 1) return p;
+  const z = normalQuantile(1 - p / 2);
+  // Below ~2e-16 the `1 - p/2` argument rounds to exactly 1, where the normal
+  // quantile is infinite and the tail cannot be evaluated. Fall back to the
+  // crude linear widening rather than silently leaving a tiny p unwidened.
+  if (!Number.isFinite(z) || z <= 0) return Math.min(1, p * inflation);
+  return Math.min(1, Math.max(p, 2 * (1 - normalCdf(z / Math.sqrt(inflation)))));
 }
 
 // ---------------------------------------------------------------------------
