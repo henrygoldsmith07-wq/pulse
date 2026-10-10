@@ -215,7 +215,12 @@ describe("weekly brief", () => {
   });
 
   it("includes findings created during the week", async () => {
-    const { pulse } = await createSyntheticPulse({ days: 180, seed: "brief-findings" });
+    // A year, where this fixture used to take 180 days. At 180 days this seed's
+    // only surviving finding came out of a best-of-three lag scan, and paying
+    // for the lags that scan looked at removes it — correctly, since that is
+    // what the correction is for. The sitting-level effects this seed plants are
+    // real, and a year of them stands on its own.
+    const { pulse } = await createSyntheticPulse({ days: 365, seed: "brief-findings" });
     const report = pulse.discover();
     const brief = buildWeeklyBrief({
       registry,
