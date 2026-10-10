@@ -60,6 +60,14 @@ export interface EvaluatedCandidate {
   comparison?: ComparisonResult;
   correlation?: CorrelationResult;
   lagDays?: number;
+  /**
+   * How many lags the scan actually tested (those meeting the sample floor).
+   * Exposed so the finding layer can flag the single-lag edge case: when only
+   * one lag survives, `lagScanAdjustedPValue` is a 1x no-op (p * 1) and the
+   * temporal ordering pays no multiplicity penalty, so the finding is retained
+   * but must carry a caveat rather than a directional claim.
+   */
+  lagsTested?: number;
   /** Observations behind each side, kept for confounder analysis. */
   groupA: MetricObservation[];
   groupB: MetricObservation[];
@@ -386,6 +394,7 @@ function evaluateLagged(
     ...base,
     correlation: result.best.correlation,
     lagDays: result.best.lagDays,
+    lagsTested: result.lagsTested,
     alignedDates: aligned.dates,
     alignedDriver: aligned.a,
     alignedOutcome: aligned.b,
