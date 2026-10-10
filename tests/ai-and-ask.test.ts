@@ -9,6 +9,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildAllowedNumbers, buildPrompt, guardNarrative, narrate, offlineModel, type LanguageModel } from "../src/ai/guard.js";
 import { factsFromExperiment, factsFromFinding, mergeFacts } from "../src/ai/facts.js";
+import { buildNarrativeRequest } from "../src/ui/panels/AskPanel.js";
 import { parseQuestion } from "../src/ask/intents.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
@@ -284,6 +285,30 @@ describe("Ask Pulse answers", () => {
     const first = pulse.ask("When do I revise most effectively?");
     const second = pulse.ask("When do I revise most effectively?");
     expect(second.statement).toBe(first.statement);
+  });
+
+  it("whitelists every number in the answer so the guard won't reject a verbatim rewrite", () => {
+    // This is the seam AskPanel's provenance (PR #55) depends on: the model is
+    // handed the deterministic statement to rephrase, and guardNarrative() then
+    // rejects any numeric token not in request.facts. If buildNarrativeRequest
+    // ever failed to put an answer's own numbers into the whitelist, narrate()
+    // would reject even a clean verbatim echo and silently fall back to the
+    // deterministic text — which is exactly the invisible-failure mode #55
+    // makes visible. So the invariant here is: every number the answer states
+    // must be allowed.
+    const answer = pulse.ask("Does exercise affect study accuracy?");
+    const request = buildNarrativeRequest(answer, pulse);
+    expect(request.task).toBe("explain");
+    expect(request.deterministic).toBe(answer.statement);
+    // Caveats become the non-numeric context the model must not contradict.
+    if (answer.caveats.length > 0) {
+      expect(request.context).toEqual(answer.caveats);
+    }
+    const allowed = buildAllowedNumbers(request.facts);
+    for (const match of answer.statement.matchAll(/-?\d+(?:[.,]\d+)*/g)) {
+      const canonical = String(Number(match[0].replace(/,/g, "")));
+      expect(allowed.has(canonical) || allowed.has(match[0])).toBe(true);
+    }
   });
 });
 

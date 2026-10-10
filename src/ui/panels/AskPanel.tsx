@@ -202,8 +202,14 @@ export function AskPanel({ pulse, initialQuestion = "" }: AskPanelProps): React.
  * answer is the text being rewritten ("Text to rewrite:"); the whitelisted facts
  * are every number the engine actually computed for this answer, so the model
  * can only echo what it was given.
+ *
+ * Exported so the fact-whitelist contract it depends on can be pinned without a
+ * DOM (the guard itself is covered by ai-and-ask.test.ts). This is the seam
+ * AskPanel's provenance hinges on: if the answer's own numbers are not in the
+ * whitelist, narrate() would reject a clean model rewrite and fall back to the
+ * deterministic text, which would defeat the whole point of the prose layer.
  */
-function buildNarrativeRequest(answer: Answer, _pulse: Pulse) {
+export function buildNarrativeRequest(answer: Answer, _pulse: Pulse) {
   const facts = mergeFacts(
     ...answer.findings.map((finding) => factsFromFinding(finding)),
     // Any number already present in the answer text is engine-computed, so it
