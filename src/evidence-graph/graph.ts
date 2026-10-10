@@ -263,6 +263,12 @@ export function buildEvidenceGraph(input: BuildEvidenceGraphInput): EvidenceGrap
       evidenceClass: "experiment",
       confidence: experiment.confidence,
       statement: experiment.summary,
+      // Thread the specific, human-readable verdict rationale (e.g. futility
+      // stop, underpowered, under-adhered, washout failure) so the UI can tell
+      // the user *why* — not just what the verdict was. Empty/undefined for
+      // non-experiment nodes, so observational findings never gain a verdict
+      // note they cannot earn.
+      verdictNote: experiment.reasons.length > 0 ? experiment.reasons.join("; ") : undefined,
     };
     graph.addEvidence(node);
     refIndex.set(experiment.experimentId, node);

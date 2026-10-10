@@ -32,6 +32,15 @@ export interface EvidenceNode {
   confidence: ConfidenceAssessment;
   /** Deterministic sentence stating what this evidence established. */
   statement: string;
+  /**
+   * Design-level verdict rationale, surfaced for experiment nodes only.
+   * Thread the *specific* reason the verdict was what it was (futility stop,
+   * underpowered, under-adhered, washout failure, etc.) so the user can trust
+   * or debug an inconclusive/refuted/invalid call instead of seeing only the
+   * generic summary. Undefined for non-experiment nodes so observational
+   * findings never gain a verdict note they cannot earn.
+   */
+  verdictNote?: string;
 }
 
 export type ClaimStatus = "open" | "supported" | "refuted" | "inconclusive" | "contested";
