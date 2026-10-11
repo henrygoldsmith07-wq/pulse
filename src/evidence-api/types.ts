@@ -60,6 +60,14 @@ export interface PersonalEvidenceNode {
   evidenceClass: EvidenceClass;
   confidence: PersonalEvidenceConfidence;
   statement: string;
+  /**
+   * Verdict rationale for experiment nodes (e.g. "stopped early for futility",
+   * "underpowered at N=8"). Undefined for non-experiment nodes so
+   * observational evidence never gains a verdict note it cannot earn.
+   * Surfaced through the public evidence API so claim-level assessments and
+   * Trust-panel consumers see *why* an experiment's verdict was what it was.
+   */
+  verdictNote?: string;
 }
 
 export interface PersonalEvidenceEdge {
