@@ -18,7 +18,6 @@
 import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
 import type { ClassifierClient, ClassifierResult } from "./classifier.js";
 import { CLASSIFIER_TAXONOMY_VERSION, ClassifierCache } from "./classifier.js";
-
 export type Intent =
   | "best-time"
   | "does-x-affect-y"
@@ -42,6 +41,13 @@ export interface ParsedQuestion {
   matchedTerms: string[];
   /** True when the resolved intent came from classifier.dev, not regex. */
   classifierFallback?: boolean;
+  /**
+   * How the classifier call went, set only when the classifier was actually
+   * consulted (the deterministic fast path never sets it). Without this, a
+   * timeout or a 500 would be indistinguishable from "the question was
+   * unclear", which misattributes a service failure to the user's phrasing.
+   */
+  classifierOutcome?: ClassifierResult["outcome"];
 }
 
 interface IntentRule {
@@ -191,11 +197,19 @@ export async function resolveIntent(
   cache.set(raw, result);
 
   // A low-confidence or unknown label leaves the deterministic parse alone.
+  // The outcome travels with it so the caller can tell "the question was
+  // unclear" apart from "the router was unreachable" — both end here.
   if (result.intent === "unknown" || result.intent === deterministic.intent) {
-    return deterministic;
+    return { ...deterministic, classifierOutcome: result.outcome };
   }
 
-  return { ...deterministic, intent: result.intent, parseConfidence: result.confidence, classifierFallback: true };
+  return {
+    ...deterministic,
+    intent: result.intent,
+    parseConfidence: result.confidence,
+    classifierFallback: true,
+    classifierOutcome: result.outcome,
+  };
 }
 
 /**
