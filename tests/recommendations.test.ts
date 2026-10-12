@@ -429,6 +429,36 @@ describe("recommendation outcome learning", () => {
     expect(adapted!.factors.evidenceConfidence).toBeCloseTo(base!.factors.evidenceConfidence, 10);
   });
 
+  it("names the channel that adapted a suggestion's ranking, and stays silent when none did", () => {
+    const [base] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+    });
+    // No tracker at all: nothing adapted it, so no note is added.
+    expect(base!.caveats.join(" ")).not.toMatch(/re-ordered this suggestion/i);
+
+    const tracker = new RecommendationValueTracker(clock, undefined, registry);
+    tracker.recommended(base!.id, base!);
+    tracker.recordAdherence(base!.id, false, "missed");
+    tracker.recordAdherence(base!.id, false, "missed");
+    tracker.recordAdherence(base!.id, false, "missed");
+
+    const [adapted] = rankRecommendations([finding()], [], {
+      registry,
+      now: clock,
+      today: "2025-07-01",
+      value: tracker,
+    });
+    const text = adapted!.caveats.join(" ");
+    expect(text).toMatch(/re-ordered this suggestion/i);
+    expect(text).toMatch(/whether you followed through on it/i);
+    // The note must not overclaim: adapting a ranking is not evidence it works.
+    expect(text).toMatch(/not evidence that it works/i);
+    // Only the channel that actually moved it is named.
+    expect(text).not.toMatch(/a controlled experiment you ran/i);
+  });
+
   it("uses a neutral prior so one feedback only moves ranking modestly", () => {
     const [base] = rankRecommendations([finding()], [], { registry, now: clock, today: "2025-07-01" });
     const tracker = new RecommendationValueTracker(clock);

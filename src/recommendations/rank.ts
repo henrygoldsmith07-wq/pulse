@@ -22,7 +22,7 @@ import type { EvidenceRef, Finding, NextActionKind } from "../discovery/finding.
 import type { ExperimentResult } from "../experiments/analysis.js";
 import { actionIsPermitted, downgradeAction, evidenceRung, type EvidenceRung } from "./ladder.js";
 import type { FeedbackStore } from "./feedback.js";
-import type { RecommendationValueTracker } from "./value.js";
+import type { RecommendationValueTracker, LearningPolicy } from "./value.js";
 import { daysBetween } from "../events/time.js";
 
 export type RecommendationSource = "finding" | "experiment" | "data-quality";
@@ -331,7 +331,49 @@ function applyOutcomeLearning(
   const caveats = learning.contradictory
     ? [...recommendation.caveats, "Earlier outcome reports were mixed, so Pulse has reduced confidence in this action."]
     : recommendation.caveats;
-  return { ...recommendation, factors, caveats, score: scoreOf(factors) };
+  // `channelsUsed` records which evidence channels moved this score, and was
+  // previously computed and dropped on the floor. Without it the only visible
+  // explanation for a changed ranking is the binary `contradictory` caveat, so
+  // a user whose own feedback or follow-up measurements adapted the list could
+  // not see what the adaptation had learned from. The honest reading is the
+  // same one the LearningPolicy doc gives: each channel tunes a different
+  // thing, and none of them is a cause.
+  const learningNote = learningChannelsNote(learning.channelsUsed);
+  return {
+    ...recommendation,
+    factors,
+    caveats: learningNote ? [...caveats, learningNote] : caveats,
+    score: scoreOf(factors),
+  };
+}
+
+/**
+ * One sentence naming what adapted this recommendation's ranking, or null when
+ * no channel moved it. Written per channel rather than as a generic "Pulse
+ * learned from your history", because the whole point is that the channels are
+ * different in kind: your rating of a suggestion, whether you followed it, what
+ * you measured afterwards, and what a controlled experiment found are not the
+ * same evidence, and collapsing them would be the exact conflation
+ * `RecommendationValueTracker` exists to prevent.
+ */
+function learningChannelsNote(channels: LearningPolicy["channelsUsed"]): string | null {
+  if (channels.length === 0) return null;
+  const parts: string[] = [];
+  if (channels.includes("feedback")) {
+    parts.push("how you have rated suggestions like this");
+  }
+  if (channels.includes("adherence")) {
+    parts.push("whether you followed through on it");
+  }
+  if (channels.includes("observational-outcome")) {
+    parts.push("what you measured after trying it");
+  }
+  if (channels.includes("experiment")) {
+    parts.push("a controlled experiment you ran");
+  }
+  const list =
+    parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return `Pulse re-ordered this suggestion from ${list}. Those signals tune how useful and feasible it looks; they are not evidence that it works.`;
 }
 
 /**
