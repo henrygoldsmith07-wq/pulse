@@ -40,6 +40,13 @@ export interface Answer {
   /** True when Pulse declined to answer. */
   declined: boolean;
   parse: ParsedQuestion;
+  /**
+   * How the classifier call went when one was attempted, carried verbatim from
+   * the parse so the UI can tell a service failure (timeout/error/malformed)
+   * apart from a genuine "unclear question" miss. Undefined when no classifier
+   * was consulted.
+   */
+  classifierOutcome?: ParsedQuestion["classifierOutcome"];
 }
 
 export interface AskContext {
@@ -83,7 +90,16 @@ export async function askWithClassifier(question: string, context: AskContext): 
 
 /** Everything after intent resolution: the switch, and nothing classifier-aware. */
 function answerFromParse(question: string, context: AskContext, parse: ParsedQuestion): Answer {
-  const base = { question, intent: parse.intent, findings: [], evidence: [], caveats: [], declined: false, parse };
+  const base: Base = {
+    question,
+    intent: parse.intent,
+    findings: [],
+    evidence: [],
+    caveats: [],
+    declined: false,
+    parse,
+    ...(parse.classifierOutcome !== undefined ? { classifierOutcome: parse.classifierOutcome } : {}),
+  };
 
   switch (parse.intent) {
     case "best-time":
@@ -103,6 +119,28 @@ function answerFromParse(question: string, context: AskContext, parse: ParsedQue
     case "metric-summary":
       return answerMetricSummary(context, parse, base);
     default:
+      // The regex missed and the classifier did not resolve it. Those are two
+      // different facts and the statement must not collapse them: blaming the
+      // question when the router timed out is exactly the kind of quiet
+      // misattribution the rest of Pulse refuses to make.
+      if (base.classifierOutcome === "timeout") {
+        return {
+          ...base,
+          statement:
+            "Pulse could not reach its question router in time, so it cannot tell what this question is asking. The text was kept on this device — rephrase it naming a metric (for example \"when do I revise most effectively?\") and ask again.",
+          declined: true,
+          caveats: [DECLINE_CAVEAT],
+        };
+      }
+      if (base.classifierOutcome === "error" || base.classifierOutcome === "malformed") {
+        return {
+          ...base,
+          statement:
+            "Pulse's question router did not return a usable answer, so it cannot tell what this question is asking. Nothing was decided about your data — rephrase naming a metric and ask again.",
+          declined: true,
+          caveats: [DECLINE_CAVEAT],
+        };
+      }
       return {
         ...base,
         statement:

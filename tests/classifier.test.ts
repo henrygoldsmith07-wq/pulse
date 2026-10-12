@@ -375,6 +375,39 @@ describe("resolveIntent with a classifier - deterministic fast path preserved", 
     const parsed = await resolveIntent(question, registry, client, cache);
     expect(parsed.intent).toBe("unknown");
     expect(parsed.classifierFallback).toBeFalsy();
+    // A below-threshold label is a genuine miss, not a failure. The UI must
+    // be able to tell those apart, so the outcome travels with the parse.
+    expect(parsed.classifierOutcome).toBe("miss");
+  });
+
+  it("records a timeout as the classifier outcome, not as an unclear question", async () => {
+    const question = "unresolvable timeout " + Date.now();
+    const client = createClassifierClient({
+      url: "https://classifier.dev/v1/intents",
+      fetchImpl: hangingFetch(),
+      timeoutMs: 30,
+    });
+    const parsed = await resolveIntent(question, registry, client, cache);
+    expect(parsed.intent).toBe("unknown");
+    // The user must be told the router was unreachable, not that their
+    // phrasing was wrong. Without this field both read identically.
+    expect(parsed.classifierOutcome).toBe("timeout");
+  });
+
+  it("records a transport error as the classifier outcome", async () => {
+    const question = "unresolvable error " + Date.now();
+    const { client } = makeClient([{ status: 500, body: VALID_RESPONSE("best-time", 0.95) }]);
+    const parsed = await resolveIntent(question, registry, client, cache);
+    expect(parsed.intent).toBe("unknown");
+    expect(parsed.classifierOutcome).toBe("error");
+  });
+
+  it("does not invent a classifier outcome on the deterministic fast path", async () => {
+    const parsed = await resolveIntent("When do I revise most effectively?", registry, undefined, cache);
+    expect(parsed.intent).toBe("best-time");
+    // undefined means "no classifier was consulted" — critical so the UI never
+    // claims a service failure that did not happen.
+    expect(parsed.classifierOutcome).toBeUndefined();
   });
 
   it("never routes an invented label into a real intent", async () => {

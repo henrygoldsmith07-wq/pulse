@@ -11,6 +11,8 @@ import { buildAllowedNumbers, buildPrompt, guardNarrative, narrate, offlineModel
 import { factsFromExperiment, factsFromFinding, mergeFacts } from "../src/ai/facts.js";
 import { buildNarrativeRequest } from "../src/ui/panels/AskPanel.js";
 import { parseQuestion } from "../src/ask/intents.js";
+import { askWithClassifier } from "../src/ask/answer.js";
+import type { ClassifierClient } from "../src/ask/classifier.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
 import type { Pulse } from "../src/pulse.js";
@@ -309,6 +311,46 @@ describe("Ask Pulse answers", () => {
       const canonical = String(Number(match[0].replace(/,/g, "")));
       expect(allowed.has(canonical) || allowed.has(match[0])).toBe(true);
     }
+  });
+
+  it("never blames the question when the classifier service itself failed", async () => {
+    // A regex-miss is indistinguishable from a router timeout at the switch,
+    // so the decline statement must not say "I could not tell what that
+    // question is asking" when the real cause was an unreachable classifier.
+    const timeoutClassifier: ClassifierClient = {
+      async classify() {
+        return { intent: "unknown", confidence: 0, taxonomyVersion: "pulse-intents-v1", outcome: "timeout" };
+      },
+      telemetry: () => {},
+    };
+    const answer = await askWithClassifier("unresolvable cabinet " + Date.now(), {
+      events: [],
+      registry,
+      findings: [],
+      classifier: timeoutClassifier,
+    });
+    expect(answer.declined).toBe(true);
+    expect(answer.statement).toMatch(/could not reach its question router/i);
+    expect(answer.statement).not.toMatch(/could not tell what that question is asking/i);
+  });
+
+  it("blames the question when the classifier simply did not recognise it", async () => {
+    // The honest counterpart: a genuine miss IS the question's fault, and the
+    // message must say so rather than inventing a service failure.
+    const missClassifier: ClassifierClient = {
+      async classify() {
+        return { intent: "unknown", confidence: 0, taxonomyVersion: "pulse-intents-v1", outcome: "miss" };
+      },
+      telemetry: () => {},
+    };
+    const answer = await askWithClassifier("unresolvable cabinet " + Date.now(), {
+      events: [],
+      registry,
+      findings: [],
+      classifier: missClassifier,
+    });
+    expect(answer.declined).toBe(true);
+    expect(answer.statement).toMatch(/could not tell what that question is asking/i);
   });
 });
 
