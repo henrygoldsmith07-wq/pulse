@@ -120,13 +120,17 @@ export function AskPanel({ pulse, initialQuestion = "" }: AskPanelProps): React.
       );
     }
     // usedModel === false after being attempted: the model output was rejected.
-    const rejected = provenance.violations.map((v) => v.token).join(", ");
+    // Surface the *reason*, not just the offending token — the guard
+    // distinguishes "the model invented a number" from "the model claimed
+    // causation," and hiding that makes the deterministic fallback untrustworthy
+    // (see guard.ts GuardViolation.reason). The token+reason is also on the
+    // aria-label so screen-reader users hear the same diagnosis sighted users see.
+    const flagged = provenance.violations
+      .map((v) => `${v.token}: ${v.reason}`)
+      .join(", ");
     return (
       <p className="warn">
-        Pulse tried to rephrase this with AI and the honesty guard rejected it{" "}
-        <span aria-label={provenance.violations.map((v) => `${v.token}: ${v.reason}`).join("; ")}>
-          {rejected ? `(flagged: ${rejected})` : "(flagged)"}
-        </span>
+        Pulse tried to rephrase this with AI and the honesty guard rejected it <span aria-label={flagged}>({flagged})</span>
         — showing the verified engine answer.
       </p>
     );

@@ -21,7 +21,12 @@ export interface NumericFact {
 
 export interface GuardViolation {
   token: string;
-  reason: "not-in-facts" | "fabricated-precision";
+  /** Why this token was rejected. `not-in-facts` = a number the engine did not
+   * produce (fabricated); `fabricated-precision` = excessive rounding/places the
+   * engine didn't commit to; `causal-overclaim` = model language asserting
+   * causation from observational evidence, which is categorically disallowed
+   * regardless of whether any number is involved. */
+  reason: "not-in-facts" | "fabricated-precision" | "causal-overclaim";
 }
 
 export interface GuardResult {
@@ -169,7 +174,7 @@ export async function narrate(request: NarrativeRequest, model?: LanguageModel):
     return {
       text: request.deterministic,
       usedModel: false,
-      violations: [{ token: "causal-language", reason: "fabricated-precision" }],
+      violations: [{ token: "causal-language", reason: "causal-overclaim" }],
     };
   }
 

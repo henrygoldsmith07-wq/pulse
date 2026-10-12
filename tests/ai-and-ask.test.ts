@@ -64,6 +64,7 @@ describe("the numeric guard", () => {
     const result = guardNarrative("Accuracy was 23.4% higher across 42 sessions.", facts);
     expect(result.ok).toBe(false);
     expect(result.violations[0]!.token).toBe("23.4");
+    expect(result.violations[0]!.reason).toBe("not-in-facts");
   });
 
   it("rejects a subtly wrong restatement of a real number", () => {
@@ -99,6 +100,10 @@ describe("the numeric guard", () => {
     );
     expect(result.usedModel).toBe(false);
     expect(result.violations[0]!.token).toBe("causal-language");
+    // The reason is a distinct category from number fabrication: a causal
+    // overclaim is rejected because the evidence is observational, not
+    // because any number is wrong.
+    expect(result.violations[0]!.reason).toBe("causal-overclaim");
   });
 
   it("uses the model's text when it stays inside the facts", async () => {
