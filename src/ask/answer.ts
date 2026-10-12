@@ -19,7 +19,7 @@ import { compareGroups } from "../statistics/comparisons.js";
 import type { Finding } from "../discovery/finding.js";
 import type { Recommendation } from "../recommendations/rank.js";
 import type { Hypothesis } from "../hypotheses/tracker.js";
-import { parseQuestion, resolveIntent, type Intent, type ParsedQuestion } from "./intents.js";
+import { parseQuestion, resolveIntent, REGEX_CONFIDENCE_THRESHOLD, type Intent, type ParsedQuestion } from "./intents.js";
 import type { ClassifierClient } from "./classifier.js";
 
 export interface AnswerEvidence {
@@ -101,6 +101,14 @@ function answerFromParse(question: string, context: AskContext, parse: ParsedQue
     ...(parse.classifierOutcome !== undefined ? { classifierOutcome: parse.classifierOutcome } : {}),
   };
 
+  // Each branch builds its own caveats array, so the parse-inference note is
+  // merged here, at the single exit, rather than into `base` — putting it in
+  // `base` would let every branch that sets `caveats` drop it silently.
+  return withInferenceNote(answerSwitch(question, context, parse, base), parse);
+}
+
+function answerSwitch(question: string, context: AskContext, parse: ParsedQuestion, base: Base): Answer {
+  void question;
   switch (parse.intent) {
     case "best-time":
       return answerBestTime(context, parse, base);
@@ -152,6 +160,42 @@ function answerFromParse(question: string, context: AskContext, parse: ParsedQue
 }
 
 type Base = Omit<Answer, "statement">;
+
+/**
+ * Makes the parse's confidence legible, which `ParsedQuestion.parseConfidence`
+ * documents as a promise the UI never kept.
+ *
+ * A score at or above `REGEX_CONFIDENCE_THRESHOLD` means a rule matched the
+ * question's phrasing clearly. Below it, the route was *inferred* — from the
+ * metrics named in the question rather than from anything the user actually
+ * asked. Answers reached that way were presented with exactly the same visual
+ * confidence as a clean match, so the user had no way to tell "you asked me
+ * this" from "I worked out what you probably meant".
+ *
+ * The note is only added when something was actually inferred, and it records
+ * what was inferred rather than a vague "low confidence" disclaimer: the
+ * inferences themselves are sound, they are just not the user's words.
+ */
+function withInferenceNote(answer: Answer, parse: ParsedQuestion): Answer {
+  // No classifier path and no fast path is described here: a classifier-routed
+  // answer is already flagged `classifierFallback`, and the fallback only ever
+  // replaces an `unknown`, which never reaches an analysis anyway.
+  const inferred =
+    !parse.classifierFallback &&
+    answer.intent !== "unknown" &&
+    parse.parseConfidence > 0 &&
+    parse.parseConfidence < REGEX_CONFIDENCE_THRESHOLD;
+
+  if (!inferred) return answer;
+
+  return {
+    ...answer,
+    caveats: [
+      ...answer.caveats,
+      `Pulse worked out this question's meaning from the metrics you named rather than from how you asked it, so the framing here is its interpretation.`,
+    ],
+  };
+}
 
 function decline(base: Base, reason: string): Answer {
   return { ...base, statement: reason, declined: true, caveats: [DECLINE_CAVEAT] };

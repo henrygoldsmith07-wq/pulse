@@ -359,6 +359,49 @@ describe("Ask Pulse answers", () => {
   });
 });
 
+/**
+ * The parse's confidence was documented as "low values are surfaced to the
+ * user" and never actually surfaced. These pins make that true: a route
+ * reached by inference must say so, and a route reached by a clear match must
+ * not carry a disclaimer it has not earned.
+ */
+describe("parse confidence is surfaced", () => {
+  const INFERENCE_NOTE = /worked out this question's meaning from the metrics you named/i;
+
+  it("says so when the route was inferred from a named metric", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "ask-suite" });
+    pulse.discover();
+    // A bare metric name matches no question rule; the parser infers
+    // "summarise this metric" from the metric itself (confidence 0.5).
+    const parsed = parseQuestion("accuracy", registry);
+    expect(parsed.intent).toBe("metric-summary");
+    expect(parsed.parseConfidence).toBeLessThan(0.7);
+
+    const answer = pulse.ask("accuracy");
+    expect(answer.intent).toBe("metric-summary");
+    expect(answer.caveats.join(" ")).toMatch(INFERENCE_NOTE);
+  });
+
+  it("adds no disclaimer when a rule matched the question clearly", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "ask-suite" });
+    pulse.discover();
+    const answer = pulse.ask("When do I revise most effectively?");
+    expect(answer.intent).toBe("best-time");
+    expect(answer.parse.parseConfidence).toBeGreaterThanOrEqual(0.7);
+    expect(answer.caveats.join(" ")).not.toMatch(INFERENCE_NOTE);
+  });
+
+  it("never claims an inference on a decline", async () => {
+    // A decline is already honest about why it declined; adding "Pulse worked
+    // out this question's meaning" on top of "I do not understand" would be
+    // contradictory noise.
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "ask-suite" });
+    const answer = pulse.ask("What is the airspeed velocity of an unladen swallow?");
+    expect(answer.declined).toBe(true);
+    expect(answer.caveats.join(" ")).not.toMatch(INFERENCE_NOTE);
+  });
+});
+
 describe("ask never leaks sensitive data", () => {
   it("excludes Reflect from answers unless it was granted", async () => {
     const { pulse } = await createSyntheticPulse({ days: 120, seed: "sensitive-ask", includeReflect: true });
