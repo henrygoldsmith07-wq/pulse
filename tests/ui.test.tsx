@@ -262,9 +262,16 @@ describe("the app shell", () => {
       "Full measurement lineage",
       "Reliability profiles",
       "Research measurement loop",
+      "Pulse's report card on itself",
     ]) {
       expect(screen.getByRole("heading", { name: heading })).toBeTruthy();
     }
+
+    // The self-assessment surface must render the honest default rather than
+    // an empty section: with too little evidence every subsystem is ungraded,
+    // and that "not yet earned" state has to be visible, not implied.
+    expect(screen.getAllByText(/Not enough evidence|Strong|Moderate/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Not yet earned|Earned/).length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText("Ask Pulse"), { target: { value: "What changed this week?" } });
     fireEvent.click(screen.getByRole("button", { name: "Open Ask Pulse" }));

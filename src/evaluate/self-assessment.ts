@@ -193,13 +193,19 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
     const overall = grades.length ? worstGrade(grades) : "insufficient-evidence";
 
     const allowed = recommendationLedgerValid && (recsGrade === "strong" || recsGrade === "moderate") && predictionsGrade !== "weak" && !entry.predictions.invalid;
+    // Wording matters here. This gate records whether Pulse has *earned* the
+    // standing to advise about a subsystem; it is deliberately NOT wired into
+    // `recommendations()` as a suppression filter, because `allowed` requires
+    // >= 5 measured outcomes, and outcomes can only accrue if advice was issued
+    // in the first place — enforcing it would deadlock a new user at zero
+    // advice forever. Say what is true: advice here is unproven, not withheld.
     const reason = !allowed
       ? !recommendationLedgerValid || entry.predictions.invalid
-        ? `Invalid evidence detected for ${name}; recommendations are held back.`
+        ? `Invalid evidence detected for ${name}; Pulse cannot vouch for its own advice here.`
         : recsGrade === "insufficient-evidence"
-          ? `Only ${recs.completed} measured outcome(s) — below the evidence floor for recommending about ${name}.`
+          ? `Only ${recs.completed} measured outcome(s) — below the floor Pulse requires before it calls advice about ${name} proven.`
           : predictionsGrade === "weak"
-            ? `Own ${name} predictions are weak (MAE ${(mae ?? 0).toFixed(2)}) — holding recommendations until they improve.`
+            ? `Own ${name} predictions are weak (MAE ${(mae ?? 0).toFixed(2)}) — advice here is unproven until they improve.`
             : `Outcome quality in ${name} is ${recsGrade}.`
       : `Demonstrated outcomes support advising about ${name}.`;
 
@@ -229,6 +235,6 @@ export function selfAssess(pulse: Pulse): SelfAssessment {
 
   const graded = subsystems.filter((s) => s.overall !== "insufficient-evidence");
   const weakest = [...graded].sort((a, b) => GRADE_RANK[a.overall] - GRADE_RANK[b.overall])[0];
-  const reading = graded.length === 0 ? "No subsystem has enough measured outcomes to grade yet." : weakest ? `Weakest subsystem: ${weakest.subsystem} (${weakest.overall}). ${weakest.canRecommend.allowed ? "" : "Recommendations there are held back until the numbers improve."}` : "All subsystems are grading strong.";
+  const reading = graded.length === 0 ? "No subsystem has enough measured outcomes to grade yet." : weakest ? `Weakest subsystem: ${weakest.subsystem} (${weakest.overall}). ${weakest.canRecommend.allowed ? "" : "Pulse treats advice there as unproven until the numbers improve."}` : "All subsystems are grading strong.";
   return { generatedAt, totals, subsystems, reading };
 }

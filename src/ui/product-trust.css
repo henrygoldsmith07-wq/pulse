@@ -312,6 +312,19 @@
 .study-metric strong { font-size: 1rem; }
 .study-note { font-size: 0.78rem; margin: 0.8rem 0 0; }
 
+/* Pulse's report card on itself. The table is the one place a user can audit
+   whether the engine has earned the right to advise them, so it stays legible
+   on narrow screens by scrolling rather than collapsing into ambiguity. */
+.self-assessment > .muted { margin: 0 0 0.8rem; }
+.self-assessment__table { border-collapse: collapse; font-size: 0.82rem; margin-top: 1rem; width: 100%; }
+.self-assessment__table caption { font-size: 0.75rem; margin-bottom: 0.5rem; text-align: left; }
+.self-assessment__table th,
+.self-assessment__table td { border-bottom: 1px solid var(--line); padding: 0.45rem 0.6rem; text-align: left; vertical-align: top; }
+.self-assessment__table thead th { color: var(--muted); font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.self-assessment__table tbody th { font-weight: 700; text-transform: capitalize; }
+.self-assessment__table td small { display: block; margin-top: 0.3rem; }
+.self-assessment__scroll { overflow-x: auto; }
+
 .connector-dashboard { margin-bottom: 1.3rem; }
 .connector-dashboard h2 { margin-top: 0.2rem; }
 .connector-health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }

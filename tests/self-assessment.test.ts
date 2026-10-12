@@ -64,6 +64,28 @@ describe("self-assessment over a live engine", () => {
     expect(report.reading).toMatch(/to grade yet|Weakest subsystem/i);
   });
 
+  it("never claims advice is withheld, because the gate does not withhold it", async () => {
+    // canRecommend requires >= 5 measured outcomes, and outcomes can only
+    // accrue once recommendations have been issued. Enforcing it as a
+    // suppression filter would deadlock a new user at zero advice forever, so
+    // it is deliberately a statement of standing, not a filter. The wording
+    // must match that: Pulse may say its advice is unproven, never that it is
+    // holding advice back.
+    // Seed "deadlock-probe" is used because it deterministically yields
+    // recommendations while every gate stays closed (0 measured outcomes).
+    const harness = await createSyntheticPulse({ days: 180, seed: "deadlock-probe" });
+    harness.pulse.discover();
+    const report = harness.pulse.selfAssessment();
+    const text = [report.reading, ...report.subsystems.map((s) => s.canRecommend.reason)].join(" ");
+    expect(text).not.toMatch(/held back|holding recommendations/i);
+
+    // And prove the gate is genuinely not wired into issuance: with every
+    // gate closed (0 measured outcomes), recommendations still come out.
+    expect(report.totals.recommendationsCompleted).toBe(0);
+    expect(report.subsystems.every((s) => !s.canRecommend.allowed)).toBe(true);
+    expect(harness.pulse.recommendations().length).toBeGreaterThan(0);
+  });
+
   it("grades planted prediction accuracy per subsystem and gates recommendations", async () => {
     const harness = await createSyntheticPulse({ days: 180, seed: "self-grading" });
     harness.pulse.discover();

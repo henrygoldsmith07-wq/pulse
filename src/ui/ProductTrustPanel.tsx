@@ -12,6 +12,7 @@ import type { RecommendationResponse } from "../recommendations/value.js";
 import type { DiscoveryReport } from "../discovery/engine.js";
 import type { DiscoveryInboxItem } from "../discovery/inbox.js";
 import type { TodayBrief, TodayMatter } from "../reports/today.js";
+import type { SelfAssessment } from "../evaluate/self-assessment.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
 
@@ -70,6 +71,10 @@ export function ProductTrustPanel({
   const results = useMemo(() => pulse.experimentResultsList(), [pulse, revision]);
   const measurement = useMemo(() => pulse.events()[0], [pulse, revision]);
   const collections = useMemo(() => pulse.insightCollections.list(), [pulse, revision]);
+  // Pulse's report card on itself. This is the surface that lets a user check
+  // whether the engine has earned the right to advise them, subsystem by
+  // subsystem, instead of having to take the advice on faith.
+  const selfAssessment = useMemo(() => pulse.selfAssessment(), [pulse, revision]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
   const primaryFinding = findings.find((finding) => finding.replicationStatus !== "contradicted") ?? findings[0];
@@ -282,6 +287,10 @@ export function ProductTrustPanel({
           <ReliabilityList label="Devices" profiles={profiles.devices.slice(0, 3)} />
         </TrustSection>
 
+        <TrustSection title="Pulse's report card on itself" kicker="Where it has earned the right to advise you — and where it hasn't">
+          <SelfAssessmentCard report={selfAssessment} />
+        </TrustSection>
+
         <TrustSection title="Research measurement loop" kicker="Instrumented now; live-user results stay honest">
           <div className="study-grid"><StudyMetric label="Longitudinal user study" value={`${pulse.events().length} events`} detail="Synthetic benchmark ready; no live-user claim" /><StudyMetric label="False-positive measurement" value={discovery.familySize ? `${discovery.expectedFalseDiscoveries.toFixed(1)} expected` : "Awaiting scan"} detail={`${discovery.familySize} comparisons in this scan`} /><StudyMetric label="Recommendation utility" value={funnel.measured ? `${Math.round(funnel.helpRate * 100)}% helped` : "Awaiting outcomes"} detail={`${funnel.measured} measured`} /><StudyMetric label="Experiment completion" value={designs.length ? `${Math.round(experimentCompletion * 100)}%` : "Not started"} detail={`${results.length} of ${designs.length} runs analysed`} /></div>
           <p className="muted study-note">These measures are deliberately visible so a real longitudinal study can report false positives, useful recommendations and completed experiments without turning synthetic data into product evidence.</p>
@@ -385,6 +394,69 @@ function EvidenceDisclosure({ finding, onFeedback }: { finding: Finding; onFeedb
 
 function TrustSection({ title, kicker, children }: { title: string; kicker: string; children: React.ReactNode }): React.JSX.Element {
   return <section className="trust-section"><div className="section-heading"><div><p className="eyebrow">{kicker}</p><h3>{title}</h3></div></div>{children}</section>;
+}
+
+/**
+ * Pulse's grades for itself. `insufficient-evidence` is the honest default and
+ * is shown as plainly as a strong grade — the point of the surface is that a
+ * user can see the engine withhold confidence from itself, so an ungraded
+ * subsystem must never read as a pass.
+ */
+function SelfAssessmentCard({ report }: { report: SelfAssessment }): React.JSX.Element {
+  const gradeLabel: Record<string, string> = {
+    strong: "Strong",
+    moderate: "Moderate",
+    weak: "Weak",
+    "insufficient-evidence": "Not enough evidence",
+  };
+  const totals = report.totals;
+  return (
+    <div className="self-assessment">
+      <p className="muted">{report.reading}</p>
+      <div className="study-grid">
+        <StudyMetric label="Predictions resolved" value={String(totals.predictionsResolved)} detail={totals.predictionMae === null ? "No error estimate yet" : `MAE ${totals.predictionMae.toFixed(2)}`} />
+        <StudyMetric label="Calibration" value={totals.calibrationScore === null ? "—" : `${Math.round(totals.calibrationScore * 100)}%`} detail="How well stated certainty matched outcomes" />
+        <StudyMetric label="Insights replicated" value={totals.insightReplicationRate === null ? "—" : `${Math.round(totals.insightReplicationRate * 100)}%`} detail={`${Math.round((totals.insightReversalRate ?? 0) * 100)}% later reversed`} />
+        <StudyMetric label="Experiments completed" value={String(totals.experimentsCompleted)} detail={`${totals.experimentsSupported} supported · ${totals.experimentsRefuted} refuted`} />
+      </div>
+      {report.subsystems.length ? (
+        <div className="self-assessment__scroll">
+        <table className="self-assessment__table">
+          <caption className="muted">Grades are per subsystem and fail closed: below the evidence floor Pulse reports that it cannot yet judge itself rather than guessing.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Subsystem</th>
+              <th scope="col">Predictions</th>
+              <th scope="col">Advice outcomes</th>
+              <th scope="col">Insight stability</th>
+              <th scope="col">Experiments</th>
+              <th scope="col">Right to advise</th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.subsystems.map((subsystem) => (
+              <tr key={subsystem.subsystem}>
+                <th scope="row">{subsystem.subsystem}</th>
+                <td>{gradeLabel[subsystem.predictions.grade] ?? subsystem.predictions.grade}</td>
+                <td>{gradeLabel[subsystem.recommendations.grade] ?? subsystem.recommendations.grade}</td>
+                <td>{gradeLabel[subsystem.insights.grade] ?? subsystem.insights.grade}</td>
+                <td>{gradeLabel[subsystem.experiments.grade] ?? subsystem.experiments.grade}</td>
+                <td>
+                  <span className={subsystem.canRecommend.allowed ? "pill pill--confidence-high" : "pill"}>
+                    {subsystem.canRecommend.allowed ? "Earned" : "Not yet earned"}
+                  </span>
+                  <small className="muted">{subsystem.canRecommend.reason}</small>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        </div>
+      ) : (
+        <p className="empty-inline">No subsystem has recorded enough to grade yet. Until then Pulse treats its own advice as unproven.</p>
+      )}
+    </div>
+  );
 }
 
 function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {
