@@ -155,6 +155,13 @@ export interface DiscoveryReport {
    */
   essWidenedCandidates: number;
   expectedFalseDiscoveries: number;
+  /**
+   * The effect-size floor this scan enforced. Exposed so the scan's own
+   * sensitivity report (`reports/sensitivity.ts`) can compare what the data
+   * could detect against what the scan claims to care about, instead of the
+   * two statements being written down separately and drifting apart.
+   */
+  effectFloor: number;
 }
 
 export function discoverRelationships(
@@ -343,6 +350,7 @@ export function discoverRelationships(
     fdrMethod,
     essWidenedCandidates,
     expectedFalseDiscoveries,
+    effectFloor: minEffect,
   };
 }
 

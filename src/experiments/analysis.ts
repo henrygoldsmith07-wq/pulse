@@ -18,7 +18,8 @@
 
 import type { PulseEvent } from "../events/schema.js";
 import { daysBetween, localDate } from "../events/time.js";
-import type { DeviationReport } from "./governance.js";
+import type { DeviationEntry, DeviationReport } from "./governance.js";
+import { deriveDeviations } from "./governance.js";
 import { observationsFor, type MetricObservation } from "../metrics/compute.js";
 import type { MetricRegistry } from "../metrics/registry.js";
 import { mannWhitneyU, pairedTTest, welchTTest, wilcoxonSignedRank, type ComparisonResult } from "../statistics/comparisons.js";
@@ -138,6 +139,16 @@ export interface ExperimentResult {
   achievedPower: number;
   /** Protocol deviations recorded against the run, summarised for display. Attached by the Pulse facade, not computed here. */
   governance?: DeviationReport;
+  /**
+   * Protocol deviations provable from the schedule and the sessions alone —
+   * missed assigned days, sessions outside the window, sessions on a
+   * no-condition day. Computed here because this is the only place holding the
+   * assignments, the sessions and the analysed window together. The facade
+   * merges these with anything the person reported before building
+   * `governance`, so a run with no complaints can no longer be described as a
+   * run with nothing to report.
+   */
+  deviations?: DeviationEntry[];
 }
 
 export interface AnalysisOptions {
@@ -226,6 +237,25 @@ export function analyseExperiment(
     outOfWindowSessions: outOfWindow,
   };
 
+  // What the schedule itself proves about protocol discipline. Recorded here
+  // because this is the only place that holds the assignments, the sessions
+  // and the window at once; the facade merges it with anything the person
+  // reported before building the report, so a run nobody complained about can
+  // no longer read as a run with nothing to report.
+  const observedAssignmentDates = new Set(
+    inWindow.map((observation) => assignmentDateForOutcome(design, observation.localDate)),
+  );
+  const derivedDeviations = deriveDeviations({
+    designId: design.id,
+    assignedDates: [...conditionDates],
+    observedDates: [...observedAssignmentDates],
+    outOfWindowDates: allObservations
+      .filter((observation) => !inWindow.includes(observation))
+      .map((observation) => assignmentDateForOutcome(design, observation.localDate)),
+    nullConditionDates: [...baselineDates, ...washoutDates],
+    asOf: today,
+  });
+
   const blocks = summariseBlocks(groupA, groupB, effectiveAssignments, design);
   const reasons: string[] = [];
 
@@ -246,10 +276,10 @@ export function analyseExperiment(
   // happen as designed, so it is invalid before any comparison is attempted.
   const minAdherence = options.minAdherence ?? 0.4;
   if (options.stopping && options.stopping.rule !== "futility") {
-    return invalidResult(design, options, adherence, blocks, baseline, washout, options.stopping.reason, now());
+    return invalidResult(design, options, adherence, blocks, baseline, washout, options.stopping.reason, now(), derivedDeviations);
   }
   if (groupA.length === 0 || groupB.length === 0) {
-    return invalidResult(design, options, adherence, blocks, baseline, washout, "One of the conditions has no sessions at all.", now());
+    return invalidResult(design, options, adherence, blocks, baseline, washout, "One of the conditions has no sessions at all.", now(), derivedDeviations);
   }
   if (adherence.adherence < minAdherence) {
     return invalidResult(
@@ -261,6 +291,7 @@ export function analyseExperiment(
       washout,
       `Only ${Math.round(adherence.adherence * 100)}% of assigned days had a session, below the ${Math.round(minAdherence * 100)}% needed for the result to mean anything.`,
       now(),
+      derivedDeviations,
     );
   }
 
@@ -458,6 +489,7 @@ export function analyseExperiment(
         : (causalityCaveat("experiment") ?? ""),
     blocks,
     achievedPower,
+    deviations: derivedDeviations,
   };
 }
 
@@ -470,6 +502,7 @@ function invalidResult(
   washout: WashoutReport | null,
   reason: string,
   nowMs: number,
+  deviations: readonly DeviationEntry[] = [],
 ): ExperimentResult {
   return {
     experimentId: design.id,
@@ -501,6 +534,7 @@ function invalidResult(
     causalityNote: "No causal claim can be made from a run that did not follow its design.",
     blocks,
     achievedPower: 0,
+    deviations: [...deviations],
   };
 }
 

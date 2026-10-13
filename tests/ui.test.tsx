@@ -263,6 +263,7 @@ describe("the app shell", () => {
       "Reliability profiles",
       "Research measurement loop",
       "Pulse's report card on itself",
+      "What this data could have shown",
     ]) {
       expect(screen.getByRole("heading", { name: heading })).toBeTruthy();
     }
@@ -272,6 +273,10 @@ describe("the app shell", () => {
     // and that "not yet earned" state has to be visible, not implied.
     expect(screen.getAllByText(/Not enough evidence|Strong|Moderate/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Not yet earned|Earned/).length).toBeGreaterThan(0);
+
+    // A null result and a blind scan must not look the same. This surface has
+    // to state what the data could detect, not only that nothing was found.
+    expect(screen.getAllByText(/Detectable effect|Not yet/).length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText("Ask Pulse"), { target: { value: "What changed this week?" } });
     fireEvent.click(screen.getByRole("button", { name: "Open Ask Pulse" }));

@@ -13,6 +13,7 @@ import type { DiscoveryReport } from "../discovery/engine.js";
 import type { DiscoveryInboxItem } from "../discovery/inbox.js";
 import type { TodayBrief, TodayMatter } from "../reports/today.js";
 import type { SelfAssessment } from "../evaluate/self-assessment.js";
+import type { ScanSensitivity } from "../reports/sensitivity.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
 
@@ -75,6 +76,10 @@ export function ProductTrustPanel({
   // whether the engine has earned the right to advise them, subsystem by
   // subsystem, instead of having to take the advice on faith.
   const selfAssessment = useMemo(() => pulse.selfAssessment(), [pulse, revision]);
+  // A true negative and a blind scan look identical, so the panel states what
+  // this dataset could actually have detected. Without it, an honest "nothing
+  // survived correction" is indistinguishable from a broken engine.
+  const sensitivity = useMemo(() => pulse.scanSensitivity(), [pulse, revision]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
   const primaryFinding = findings.find((finding) => finding.replicationStatus !== "contradicted") ?? findings[0];
@@ -291,6 +296,10 @@ export function ProductTrustPanel({
           <SelfAssessmentCard report={selfAssessment} />
         </TrustSection>
 
+        <TrustSection title="What this data could have shown" kicker="Telling 'no effect' apart from 'not yet visible'">
+          <ScanSensitivityCard report={sensitivity} />
+        </TrustSection>
+
         <TrustSection title="Research measurement loop" kicker="Instrumented now; live-user results stay honest">
           <div className="study-grid"><StudyMetric label="Longitudinal user study" value={`${pulse.events().length} events`} detail="Synthetic benchmark ready; no live-user claim" /><StudyMetric label="False-positive measurement" value={discovery.familySize ? `${discovery.expectedFalseDiscoveries.toFixed(1)} expected` : "Awaiting scan"} detail={`${discovery.familySize} comparisons in this scan`} /><StudyMetric label="Recommendation utility" value={funnel.measured ? `${Math.round(funnel.helpRate * 100)}% helped` : "Awaiting outcomes"} detail={`${funnel.measured} measured`} /><StudyMetric label="Experiment completion" value={designs.length ? `${Math.round(experimentCompletion * 100)}%` : "Not started"} detail={`${results.length} of ${designs.length} runs analysed`} /></div>
           <p className="muted study-note">These measures are deliberately visible so a real longitudinal study can report false positives, useful recommendations and completed experiments without turning synthetic data into product evidence.</p>
@@ -459,8 +468,69 @@ function SelfAssessmentCard({ report }: { report: SelfAssessment }): React.JSX.E
   );
 }
 
-function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {
-  return <div className="reliability-list"><h4>{label}</h4>{profiles.length ? profiles.map((profile) => <div className="reliability-row" key={`${profile.kind}-${profile.id}`}><div><strong>{profile.name}</strong><span className="muted">{profile.eventCount} events · {profile.status}</span></div>{profile.score === null ? <span className="pill">Unrated</span> : <span className="reliability-score">{Math.round(profile.score * 100)}%</span>}</div>) : <p className="empty-inline">No profiles available yet.</p>}</div>;
+/**
+ * What the last scan could actually have found.
+ *
+ * The single most dangerous ambiguity in an honest analytics product: "I
+ * checked and there is no effect" and "I could never have seen one" both
+ * render as an empty list. This card states the smallest effect each outcome's
+ * data could have detected at the scan's own floor, so a null result can be
+ * read as informative rather than as the engine failing silently.
+ *
+ * The power shown is a best case — it assumes the days split evenly between
+ * the two sides of a comparison, and the copy says so rather than quoting it
+ * as an achieved figure.
+ */
+function ScanSensitivityCard({ report }: { report: ScanSensitivity }): React.JSX.Element {
+  if (report.outcomes.length === 0) {
+    return <p className="empty-inline">No outcome metric has any data yet, so there is nothing to size up. Connect a source or import a file and this will say what the data can detect.</p>;
+  }
+  return (
+    <div className="sensitivity">
+      <p className="muted">{report.reading}</p>
+      <div className="self-assessment__scroll">
+        <table className="self-assessment__table">
+          <caption className="muted">
+            Detectable effect is the smallest standardised difference ({report.power * 100}% power) this many days could
+            find, assuming the days split evenly across the two sides — a best case, so a real split detects less.
+            Pulse publishes nothing below {report.effectFloor} SD.
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Outcome</th>
+              <th scope="col">Days</th>
+              <th scope="col">Detectable effect</th>
+              <th scope="col">Can see the floor?</th>
+              <th scope="col">More days needed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.outcomes.map((outcome) => (
+              <tr key={outcome.metricId}>
+                <th scope="row">{outcome.metricName}</th>
+                <td>{outcome.observedDays}</td>
+                <td>{Number.isFinite(outcome.detectableEffect) ? `${outcome.detectableEffect.toFixed(2)} SD` : "—"}</td>
+                <td>
+                  <span className={outcome.canDetectFloor ? "pill pill--confidence-high" : "pill"}>
+                    {outcome.canDetectFloor ? "Yes" : "Not yet"}
+                  </span>
+                </td>
+                <td>{outcome.canDetectFloor ? "—" : `~${outcome.daysNeededForFloor}`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted sensitivity__note">
+        {report.blindOutcomeIds.length === 0
+          ? "Every outcome here is measured well enough that a null result means something."
+          : `On ${report.blindOutcomeIds.length} outcome${report.blindOutcomeIds.length === 1 ? "" : "s"}, a null result means "not yet visible" rather than "no effect" — keep collecting, and Pulse will say when that changes.`}
+      </p>
+    </div>
+  );
+}
+
+function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {  return <div className="reliability-list"><h4>{label}</h4>{profiles.length ? profiles.map((profile) => <div className="reliability-row" key={`${profile.kind}-${profile.id}`}><div><strong>{profile.name}</strong><span className="muted">{profile.eventCount} events · {profile.status}</span></div>{profile.score === null ? <span className="pill">Unrated</span> : <span className="reliability-score">{Math.round(profile.score * 100)}%</span>}</div>) : <p className="empty-inline">No profiles available yet.</p>}</div>;
 }
 
 function StudyMetric({ label, value, detail }: { label: string; value: string; detail: string }): React.JSX.Element {

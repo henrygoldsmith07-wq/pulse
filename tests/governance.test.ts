@@ -19,11 +19,13 @@ import {
   adherenceTrajectory,
   assertUnchanged,
   blockedRandomisation,
+  deriveDeviations,
   designFingerprint,
   deviationReport,
   detectCarryover,
   detectContamination,
   lockDesign,
+  mergeDeviationEntries,
   validateRandomisation,
 } from "../src/experiments/governance.js";
 import { createRng } from "../src/statistics/random.js";
@@ -211,7 +213,7 @@ describe("deviationReport", () => {
   it("calls a clean run clean, counts assigned days only, isolates designs", () => {
     const ledger = new DeviationLedger();
     ledger.record({ designId: "exp-other", date: "2025-07-02", kind: "condition-mismatch" });
-    const report = deviationReport(ledger, baseDesign(), schedule);
+    const report = deviationReport(ledger.list(), baseDesign(), schedule);
     expect(report.total).toBe(0);
     expect(report.flag).toBe("clean");
     expect(report.worstKind).toBeNull();
@@ -226,7 +228,7 @@ describe("deviationReport", () => {
     for (const kind of ["session-outside-window", "missed-assigned", "missed-assigned"] as const) {
       ledger.record({ designId: "exp-gov", date: "2025-07-02", kind });
     }
-    const report = deviationReport(ledger, baseDesign(), schedule);
+    const report = deviationReport(ledger.list(), baseDesign(), schedule);
     expect(report.total).toBe(DEVIATION_FLAG_NOTABLE);
     expect(report.flag).toBe("notable");
     expect(report.worstKind).toBe("missed-assigned");
@@ -238,7 +240,7 @@ describe("deviationReport", () => {
     const ledger = new DeviationLedger();
     ledger.record({ designId: "exp-gov", date: "2025-07-02", kind: "missed-assigned" });
     ledger.record({ designId: "exp-gov", date: "2025-07-03", kind: "condition-mismatch" });
-    expect(deviationReport(ledger, baseDesign(), schedule).worstKind).toBe("condition-mismatch");
+    expect(deviationReport(ledger.list(), baseDesign(), schedule).worstKind).toBe("condition-mismatch");
   });
 
   it("flags compromised at six; keeps one or two inside tolerance but counted", () => {
@@ -246,16 +248,120 @@ describe("deviationReport", () => {
     for (let day = 1; day <= DEVIATION_FLAG_COMPROMISED; day += 1) {
       six.record({ designId: "exp-gov", date: `2025-07-0${day}`, kind: "missed-assigned" });
     }
-    const report = deviationReport(six, baseDesign(), schedule);
+    const report = deviationReport(six.list(), baseDesign(), schedule);
     expect(report.flag).toBe("compromised");
     expect(report.reading).toMatch(/treat the contrast as compromised/);
 
     const band = new DeviationLedger();
     band.record({ designId: "exp-gov", date: "2025-07-02", kind: "missed-assigned" });
-    const tolerated = deviationReport(band, baseDesign(), schedule);
+    const tolerated = deviationReport(band.list(), baseDesign(), schedule);
     expect(tolerated.flag).toBe("clean");
     expect(tolerated.reading).toMatch(/logged 1 deviation/);
     expect(tolerated.reading).toMatch(/read them before trusting the effect size/);
+  });
+});
+
+describe("deriveDeviations", () => {
+  it("derives a missed assigned day from the schedule, with no human input", () => {
+    // The whole point: a run nobody complained about must not read as a run
+    // with nothing to report.
+    const derived = deriveDeviations({
+      designId: "exp-gov",
+      assignedDates: ["2025-07-01", "2025-07-02", "2025-07-03"],
+      observedDates: ["2025-07-01", "2025-07-03"],
+      outOfWindowDates: [],
+      nullConditionDates: [],
+      asOf: "2025-07-03",
+    });
+    expect(derived).toHaveLength(1);
+    expect(derived[0]!.kind).toBe("missed-assigned");
+    expect(derived[0]!.date).toBe("2025-07-02");
+    expect(derived[0]!.designId).toBe("exp-gov");
+  });
+
+  it("never invents a missed day for an assigned day still in the future", () => {
+    // A run in progress has assigned days ahead of it. Counting those as
+    // missed would manufacture failure out of a calendar.
+    const derived = deriveDeviations({
+      designId: "exp-gov",
+      assignedDates: ["2025-07-01", "2025-07-02", "2025-07-03"],
+      observedDates: ["2025-07-01"],
+      outOfWindowDates: [],
+      nullConditionDates: [],
+      asOf: "2025-07-01",
+    });
+    expect(derived).toHaveLength(0);
+  });
+
+  it("derives out-of-window sessions and sessions on a no-condition day", () => {
+    const derived = deriveDeviations({
+      designId: "exp-gov",
+      assignedDates: ["2025-07-01"],
+      observedDates: ["2025-07-01", "2025-07-05"],
+      outOfWindowDates: ["2025-06-30"],
+      nullConditionDates: ["2025-07-05"],
+      asOf: "2025-07-06",
+    });
+    expect(derived.map((entry) => entry.kind).sort()).toEqual(["null-condition-session", "session-outside-window"]);
+  });
+
+  it("never derives condition-mismatch, which no metric observation can see", () => {
+    // Inferring it would be inventing the evidence the report exists to weigh.
+    const derived = deriveDeviations({
+      designId: "exp-gov",
+      assignedDates: ["2025-07-01", "2025-07-02"],
+      observedDates: ["2025-07-01", "2025-07-02"],
+      outOfWindowDates: [],
+      nullConditionDates: [],
+      asOf: "2025-07-02",
+    });
+    expect(derived).toHaveLength(0);
+    expect(derived.some((entry) => entry.kind === "condition-mismatch")).toBe(false);
+  });
+
+  it("is deterministic and orders same-day entries by severity", () => {
+    const input = {
+      designId: "exp-gov",
+      assignedDates: ["2025-07-01"],
+      observedDates: ["2025-07-01"],
+      outOfWindowDates: ["2025-07-01"],
+      nullConditionDates: ["2025-07-01"],
+      asOf: "2025-07-02",
+    };
+    const first = deriveDeviations(input);
+    const second = deriveDeviations(input);
+    expect(first).toEqual(second);
+    // condition-mismatch is not derivable, so null-condition outranks outside-window.
+    expect(first.map((entry) => entry.kind)).toEqual(["null-condition-session", "session-outside-window"]);
+    expect(first.map((entry) => entry.seq)).toEqual([1, 2]);
+  });
+});
+
+describe("mergeDeviationEntries", () => {
+  it("keeps the reported entry when the machine derives the same day and kind", () => {
+    // The human's detail is strictly more informative, and a duplicate would
+    // inflate the severity count without adding evidence.
+    const reported = [
+      { designId: "exp-gov", date: "2025-07-02", kind: "missed-assigned" as const, detail: "I was travelling", seq: 1 },
+    ];
+    const derived = [
+      { designId: "exp-gov", date: "2025-07-02", kind: "missed-assigned" as const, detail: "No session recorded on an assigned day.", seq: 1 },
+    ];
+    const merged = mergeDeviationEntries(reported, derived);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.detail).toBe("I was travelling");
+  });
+
+  it("adds derived entries the person did not report, and keeps both otherwise", () => {
+    const reported = [
+      { designId: "exp-gov", date: "2025-07-02", kind: "condition-mismatch" as const, detail: "wrong arm", seq: 1 },
+    ];
+    const derived = [
+      { designId: "exp-gov", date: "2025-07-02", kind: "missed-assigned" as const, detail: "derived", seq: 1 },
+    ];
+    const merged = mergeDeviationEntries(reported, derived);
+    expect(merged).toHaveLength(2);
+    expect(merged.map((entry) => entry.kind).sort()).toEqual(["condition-mismatch", "missed-assigned"]);
   });
 });
 

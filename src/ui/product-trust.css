@@ -325,6 +325,11 @@
 .self-assessment__table td small { display: block; margin-top: 0.3rem; }
 .self-assessment__scroll { overflow-x: auto; }
 
+/* The scan-sensitivity table reuses the report-card table styling so the two
+   honesty surfaces read as one system; only the trailing note needs its own
+   rule. */
+.sensitivity__note { margin: 0.7rem 0 0; }
+
 .connector-dashboard { margin-bottom: 1.3rem; }
 .connector-dashboard h2 { margin-top: 0.2rem; }
 .connector-health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }

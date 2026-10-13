@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Pulse â€” the engine faÃ§ade.
  *
  * Wires the core loop together:
@@ -52,6 +52,7 @@ import {
 import {
   assertUnchanged,
   deviationReport,
+  mergeDeviationEntries,
   type DeviationEntry,
 } from "./experiments/governance.js";
 import { metaAnalyse, type MetaAnalysis, type MetaRun } from "./experiments/meta.js";
@@ -77,6 +78,7 @@ import { ForqOutcomeLedger, type ForqOutcomeAdapter } from "./forq/ledger.js";
 import { forqOutcomeReport, type ForqOutcomeReport } from "./forq/insights.js";
 import { computeRelationshipConfidence } from "./confidence/layers.js";
 import { selfAssess, type SelfAssessment } from "./evaluate/self-assessment.js";
+import { assessScanSensitivity, type ScanSensitivity } from "./reports/sensitivity.js";
 import { evaluateOutcomeFromStore } from "./recommendations/evaluate.js";
 import { StudyRunner, chainAnalysis, type StudyAdapter, type StudyStatus } from "./study/runner.js";
 import { protocolFingerprint, STUDY_PROTOCOL, type ProtocolDoc } from "./study/protocol.js";
@@ -966,9 +968,18 @@ export class Pulse {
       now: this.now,
     });
     // The deviation reading travels with the result so the UI can show the
-    // run's discipline next to its effect â€” a verdict is not just the number.
+    // run's discipline next to its effect — a verdict is not just the number.
+    // It merges what the analysis proved from the schedule (missed days,
+    // out-of-window sessions, sessions on no-condition days) with what the
+    // person reported (a condition followed on the wrong day, which no metric
+    // observation can see). Reporting only the human entries let a run with no
+    // complaints describe itself as a run with no deviations.
+    const mergedDeviations = mergeDeviationEntries(
+      this.experimentLayer.deviations.list(design.id),
+      result.deviations ?? [],
+    );
     result.governance = deviationReport(
-      this.experimentLayer.deviations,
+      mergedDeviations,
       design,
       extendedAssignments(design, result.effectiveEndDate ?? design.endDate),
     );
@@ -1355,6 +1366,23 @@ export class Pulse {
    */
   selfAssessment(): SelfAssessment {
     return selfAssess(this);
+  }
+
+  /**
+   * What the last scan could actually have found.
+   *
+   * A true negative and a blind scan look identical to a user, and that is the
+   * most dangerous ambiguity this product has: it enforces an effect-size
+   * floor, corrects across a family of questions and holds data out for
+   * replication, so on a few weeks of data the honest output is often
+   * "nothing" — which is also what a broken product shows. This states, per
+   * outcome, the smallest effect the available days could have detected, so
+   * "no effect found" can be told apart from "no effect was visible".
+   */
+  scanSensitivity(): ScanSensitivity {
+    return assessScanSensitivity(this.store.all(), this.registry, {
+      effectFloor: this.discover().effectFloor,
+    });
   }
 
   /**
