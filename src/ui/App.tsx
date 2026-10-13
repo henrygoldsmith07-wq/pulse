@@ -887,9 +887,24 @@ function ExperimentsPanel({
     () => pulse.hypotheses.list().filter((hypothesis) => hypothesis.status !== "abandoned"),
     [pulse, revision],
   );
+  // One run is one observation of a question. Where a question has been run
+  // more than once, the pooled answer — and whether the runs even belong in
+  // the same sentence — is the thing worth showing.
+  const metaAnalyses = useMemo(
+    () =>
+      hypotheses
+        .map((hypothesis) => ({ hypothesis, meta: pulse.metaAnalysis(hypothesis.id) }))
+        .filter((entry): entry is { hypothesis: (typeof hypotheses)[number]; meta: NonNullable<ReturnType<Pulse["metaAnalysis"]>> } => entry.meta !== null),
+    [hypotheses, pulse],
+  );
   /* eslint-enable react-hooks/exhaustive-deps */
   const [selectedHypothesisId, setSelectedHypothesisId] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  // Why a replication was refused, shown where the user asked for it. The
+  // engine refuses an unanalysed run, a run with no observed effect to size
+  // from, and a clash with another live run on the same metric — each of which
+  // is a real answer that must not vanish into a silent click.
+  const [replicationError, setReplicationError] = useState<string | null>(null);
   const selectedHypothesis = hypotheses.find((hypothesis) => hypothesis.id === (selectedHypothesisId || hypotheses[0]?.id));
   const selectedTemplate = templates.find((template) => template.id === (selectedTemplateId || templates[0]?.id));
   const resultById = new Map(results.map((result) => [result.experimentId, result]));
@@ -898,6 +913,13 @@ function ExperimentsPanel({
   return (
     <section role="tabpanel" id="panel-experiments" aria-labelledby="tab-experiments" tabIndex={-1}>
       <h2>Personal experiments</h2>
+      {replicationError ? (
+        <div className="calendar__conflict" role="alert">
+          <p>
+            <strong>Replication not started:</strong> {replicationError}
+          </p>
+        </div>
+      ) : null}
       {calendar.entries.length > 0 ? (
         <div className="card">
           <p>
@@ -961,8 +983,55 @@ function ExperimentsPanel({
         </div>
       ) : null}
 
-      <section className="card" aria-labelledby="experiment-templates-heading">
-        <h3 id="experiment-templates-heading">Experiment templates</h3>
+      {metaAnalyses.length > 0 ? (
+        <section className="card" aria-labelledby="meta-analysis-heading">
+          <h3 id="meta-analysis-heading">Across repeated runs</h3>
+          <p className="muted">
+            A question is settled by how several runs of it agree. These pool the completed runs that share a
+            hypothesis, and refuse to average runs that disagree.
+          </p>
+          {metaAnalyses.map(({ hypothesis, meta }) => (
+            <article key={hypothesis.id} className="meta-analysis">
+              <h4>{hypothesis.outcomeMetricId}</h4>
+              <p>{meta.reading}</p>
+              <dl className="finding__stats">
+                <div>
+                  <dt>Runs pooled</dt>
+                  <dd>{meta.k}</dd>
+                </div>
+                <div>
+                  <dt>Pooled effect</dt>
+                  <dd>{meta.pooledEffect.toFixed(2)} SD</dd>
+                </div>
+                <div>
+                  <dt>95% interval</dt>
+                  <dd>
+                    {meta.ci95.low.toFixed(2)} to {meta.ci95.high.toFixed(2)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Agreement (I²)</dt>
+                  <dd>{Math.round(meta.i2 * 100)}%</dd>
+                </div>
+              </dl>
+              {meta.skipped.length > 0 ? (
+                <details>
+                  <summary>{meta.skipped.length} run(s) could not be pooled</summary>
+                  <ul>
+                    {meta.skipped.map((skip) => (
+                      <li key={skip.experimentId} className="muted">
+                        {skip.experimentId}: {skip.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+            </article>
+          ))}
+        </section>
+      ) : null}
+
+      <section className="card" aria-labelledby="experiment-templates-heading">        <h3 id="experiment-templates-heading">Experiment templates</h3>
         <p>
           Choose a tested structure for a hypothesis. Pulse records the template and version on the design so the run
           stays reproducible and auditable.
@@ -1107,6 +1176,50 @@ function ExperimentsPanel({
                       <li key={reason}>{reason}</li>
                     ))}
                   </ul>
+                  {/*
+                    How well the run followed its own protocol, stated next to
+                    the effect rather than left in an export. A verdict is not
+                    just the number, and a run that drifted is a different claim
+                    from a clean one even at the same effect size.
+                  */}
+                  {result.governance ? (
+                    <p className={`governance governance--${result.governance.flag}`}>
+                      <strong>Protocol:</strong> {result.governance.reading}
+                      {result.governance.total > 0 ? (
+                        <span className="muted">
+                          {" "}
+                          ({Object.entries(result.governance.counts)
+                            .filter(([, count]) => count > 0)
+                            .map(([kind, count]) => `${count} × ${kind.replace(/-/g, " ")}`)
+                            .join(", ")})
+                        </span>
+                      ) : null}
+                    </p>
+                  ) : null}
+                  {/*
+                    Replication (P1 #13). A single run is one observation of a
+                    question; the sample is re-derived from the effect this run
+                    actually observed, so a strong result needs fewer sessions
+                    and a weak one many more.
+                  */}
+                  <div className="actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          pulse.replicateExperiment(design.id, { startDate });
+                          setReplicationError(null);
+                        } catch (error) {
+                          setReplicationError(
+                            error instanceof Error ? error.message : "Could not replicate this run.",
+                          );
+                        }
+                        onChange();
+                      }}
+                    >
+                      Replicate this run
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <button
