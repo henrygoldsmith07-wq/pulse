@@ -20,6 +20,7 @@ import { afterPaint, renderBootFailure } from "../src/ui/boot.js";
 import { createHabitSameOriginConnector } from "../src/connectors/habit.js";
 import { createRapportSameOriginConnector } from "../src/connectors/rapport.js";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
+import { addDays } from "../src/events/time.js";
 import type { Pulse } from "../src/pulse.js";
 import type { Finding } from "../src/discovery/finding.js";
 import type { Hypothesis } from "../src/hypotheses/tracker.js";
@@ -352,6 +353,32 @@ describe("the app shell", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Hypothesis library" }));
     expect(screen.getByRole("tab", { name: "Hypothesis library" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { name: "Personal causal hypothesis library" })).toBeTruthy();
+    cleanup();
+  });
+
+  it("surfaces a pre-registered stop decision on the calendar", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "ui-stopping" });
+    pulse.discover();
+    const hypothesis = pulse.proposeHypotheses()[0]!;
+    // An adherence floor real data cannot meet, on a run that has started and
+    // not finished: the rule must fire and the reason must reach the screen.
+    pulse.designExperiment(hypothesis.id, {
+      startDate: addDays(pulse.calendar().today, -20),
+      sessionsPerWeek: 4,
+      stopping: { adherence: { minAdherence: 0.99 } },
+    });
+
+    // Whatever the rules decide, the calendar and the module must agree — the
+    // defect this guards is the facade never evaluating them at all.
+    const entry = pulse.calendar().entries[0]!;
+    expect(entry.stopping).not.toBeNull();
+    expect(entry.stopping!.rule).toBe("adherence");
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Test/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Experiments" }));
+    expect(screen.getByText(/Stopped early by a pre-registered rule/)).toBeTruthy();
+    expect(screen.getByText(/adherence/i)).toBeTruthy();
     cleanup();
   });
 

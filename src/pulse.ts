@@ -43,12 +43,14 @@ import {
 import type { Finding } from "./discovery/finding.js";
 import { HypothesisTracker, type Hypothesis } from "./hypotheses/tracker.js";
 import {
+  assignmentDateForOutcome,
   designExperiment,
   extendedAssignments,
   replicateDesign,
   type DesignOptions,
   type ExperimentDesign,
 } from "./experiments/design.js";
+import { observationsFor } from "./metrics/compute.js";
 import {
   assertUnchanged,
   deviationReport,
@@ -65,6 +67,7 @@ import {
 import { analyseExperiment, type ExperimentResult } from "./experiments/analysis.js";
 import { ExperimentLayer, type ExperimentStoreAdapter } from "./experiments/layer.js";
 import {
+  adaptiveEndDate,
   buildCalendar,
   ExperimentConflictError,
   findSameMetricOverlaps,
@@ -72,6 +75,7 @@ import {
   MutuallyExclusiveConflictError,
   type ExperimentCalendar,
 } from "./experiments/calendar.js";
+import { evaluateStopping, type StopDecision } from "./experiments/stopping.js";
 import { rankRecommendations, type Recommendation } from "./recommendations/rank.js";
 import { CalibrationLedger, type CalibrationAdapter } from "./history/calibration.js";
 import { ForqOutcomeLedger, type ForqOutcomeAdapter } from "./forq/ledger.js";
@@ -1122,8 +1126,50 @@ export class Pulse {
 
   // --- EXPERIMENT CALENDAR -------------------------------------------------
 
+  /**
+   * The experiment calendar.
+   *
+   * Two things are computed here rather than by the caller, because both need
+   * the live event store and this is the only place that has it:
+   *
+   * - **Adaptive end dates (P1 #4).** A scheduled end is a guess about how fast
+   *   the person records sessions. The projection re-derives the end from the
+   *   observed rate, so a slow run extends (never early, hard-capped) instead
+   *   of quietly ending short of its planned sample.
+   * - **Live stopping decisions (P1 #5).** A pre-registered rule can prove a
+   *   run cannot answer its question — conditional power below the futility
+   *   floor, projected adherence below the floor with no recovery left, or the
+   *   worst source's quality collapsed. Evaluating them here is what stops a
+   *   doomed run burning its remaining length collecting data that never could
+   *   have answered anything.
+   *
+   * Nothing is spontaneous: only rules stored on the design at registration are
+   * consulted, so a rule that appears after the run started has no voice.
+   */
   calendar(): ExperimentCalendar {
-    return buildCalendar(this.listDesigns(), this.experimentResultsList(), localDate(this.now(), this.timezone));
+    const today = localDate(this.now(), this.timezone);
+    const events = this.store.all();
+    const results = this.experimentResultsList();
+    const analysed = new Set(results.map((result) => result.experimentId));
+
+    const projectedEnds = new Map<string, string>();
+    const stoppingByDesign = new Map<string, StopDecision>();
+
+    for (const design of this.listDesigns()) {
+      // A finished run is the analysis's job, not a projection's: re-projecting
+      // an analysed design would rewrite history.
+      if (analysed.has(design.id)) continue;
+      const definition = this.registry.require(design.targetMetricId);
+      const observationDates = observationsFor(events, definition).map((observation) =>
+        assignmentDateForOutcome(design, observation.localDate),
+      );
+      projectedEnds.set(design.id, adaptiveEndDate(design, observationDates, today));
+
+      const stop = evaluateStopping(design, events, { registry: this.registry, today, timezone: this.timezone, nowMs: this.now() });
+      if (stop) stoppingByDesign.set(design.id, stop);
+    }
+
+    return buildCalendar(this.listDesigns(), results, today, projectedEnds, stoppingByDesign);
   }
 
   // --- LEARN ------------------------------------------------------------

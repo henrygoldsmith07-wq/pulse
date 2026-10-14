@@ -948,6 +948,34 @@ function ExperimentsPanel({
               </ul>
             </div>
           ) : null}
+          {calendar.entries.some((entry) => entry.stopping) ? (
+            /*
+              A pre-registered rule has proven this run cannot answer its
+              question. The reason is what makes it actionable: a futility stop
+              is inconclusive (never refuted), an adherence stop names the days
+              that were missed, and a quality stop names the source that went
+              quiet. Without this the run would burn its remaining length
+              collecting data that could never have answered anything.
+            */
+            <div className="calendar__conflict" role="alert">
+              <p>
+                <strong>Stopped early by a pre-registered rule:</strong>
+              </p>
+              <ul>
+                {calendar.entries
+                  .filter((entry) => entry.stopping)
+                  .map((entry) => (
+                    <li key={entry.design.id}>
+                      <strong>{entry.design.title}</strong> — {entry.stopping!.reason}
+                      {entry.stopping!.rule === "futility"
+                        ? " Inconclusive, not refuted: this run did not find the effect, and it could not have."
+                        : null}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ) : null}
+
           {calendar.active.some((entry) => entry.todayCondition) ? (
             <ul>
               {calendar.active
