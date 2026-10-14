@@ -3,8 +3,7 @@ import type { Pulse } from "../pulse.js";
 import type { Finding } from "../discovery/finding.js";
 import { ReplicationLedger } from "../discovery/replication.js";
 import { buildReplicationSchedule } from "../discovery/replication-schedule.js";
-import { detectInvalidExperimentDays, MISSING_DATA_REASONS, type MissingDataReason } from "../experiments/data-quality.js";
-import type { InsightCollection } from "../history/insight-collections.js";
+import { detectInvalidExperimentDays, MISSING_DATA_REASONS, type MissingDataReason } from "../experiments/data-quality.js";import type { InsightCollection } from "../history/insight-collections.js";
 import { buildReliabilityProfiles, type ReliabilityProfile } from "../quality/profiles.js";
 import type { SourceQuality } from "../quality/score.js";
 import type { Recommendation } from "../recommendations/rank.js";
@@ -31,6 +30,12 @@ export interface ProductTrustPanelProps {
   onRecommendationOutcome: (recommendationId: string, helped: boolean) => void;
   onDesignExperiment: (finding: Finding) => void;
   onOpenAsk: () => void;
+  /**
+   * Records why a day has no measurement. Persisted as a protocol deviation
+   * when the reason means the design was not followed, which is the one
+   * deviation no machine can derive — see `deviationKindForReason`.
+   */
+  onClassifyMissingDay: (designId: string, date: string, reason: MissingDataReason) => void;
   onChange: () => void;
 }
 
@@ -48,6 +53,7 @@ export function ProductTrustPanel({
   onRecommendationOutcome,
   onDesignExperiment,
   onOpenAsk,
+  onClassifyMissingDay,
   onChange,
 }: ProductTrustPanelProps): React.JSX.Element {
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
@@ -283,7 +289,7 @@ export function ProductTrustPanel({
           {designs.length ? designs.slice(0, 2).map((design) => {
             const invalid = invalidDays.filter((day) => day.title === design.title);
             const result = results.find((candidate) => candidate.experimentId === design.id);
-            return <div className="experiment-row" key={design.id}><div className="section-heading"><div><strong>{design.title}</strong><span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span></div><span className="pill">{result?.verdict ?? "running"}</span></div>{invalid.slice(0, 2).map((day) => <div className="invalid-day" key={day.date}><span>{day.date} · condition {day.condition}</span><select aria-label={`Reason for missing data on ${day.date}`} value={classifiedDays[day.date] ?? day.defaultClassification} onChange={(event) => setClassifiedDays((current) => ({ ...current, [day.date]: event.target.value as MissingDataReason }))}>{MISSING_DATA_REASONS.map((reason) => <option key={reason.id} value={reason.id}>{reason.label}</option>)}</select></div>)}</div>;
+            return <div className="experiment-row" key={design.id}><div className="section-heading"><div><strong>{design.title}</strong><span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span></div><span className="pill">{result?.verdict ?? "running"}</span></div>{invalid.slice(0, 2).map((day) => <div className="invalid-day" key={day.date}><span>{day.date} · condition {day.condition}</span><select aria-label={`Reason for missing data on ${day.date}`} value={classifiedDays[day.date] ?? day.defaultClassification} onChange={(event) => { const reason = event.target.value as MissingDataReason; setClassifiedDays((current) => ({ ...current, [day.date]: reason })); onClassifyMissingDay(design.id, day.date, reason); }}>{MISSING_DATA_REASONS.map((reason) => <option key={reason.id} value={reason.id}>{reason.label}</option>)}</select></div>)}</div>;
           }) : <p className="empty-inline">Start an experiment to detect invalid days before analysis.</p>}
         </TrustSection>
 

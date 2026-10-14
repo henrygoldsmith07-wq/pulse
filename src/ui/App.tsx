@@ -38,6 +38,7 @@ import { assessReadiness } from "../reports/readiness.js";
 import { AskPanel } from "./panels/AskPanel.js";
 import { SourcesPanel } from "./panels/SourcesPanel.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
+import { deviationDetailForReason, deviationKindForReason, type MissingDataReason } from "../experiments/data-quality.js";
 
 // "evidence" is the evidence graph; the searchable trail of findings and
 // declined questions is its own tab so neither view has to give way.
@@ -293,6 +294,34 @@ export function App({ pulse }: AppProps): React.JSX.Element {
     setTab("evidence");
   }, []);
 
+  /**
+   * Records why an assigned day has no measurement.
+   *
+   * The dropdown that asks this question used to write to local component state
+   * and nothing else, so the answer was discarded the moment the panel
+   * unmounted. It now reaches the deviation ledger for the reasons that mean the
+   * protocol was not followed. That matters because a condition followed on the
+   * wrong day is the one deviation no metric observation can reveal — the
+   * governance report can only count it if the person says so, which makes this
+   * the path that report's own caveat depends on.
+   *
+   * Reasons that are the pipeline's fault rather than the person's
+   * (`device-off`, `connector-gap`) are deliberately not recorded as
+   * deviations: `stopping.ts` scores those on the data-quality dimension, and
+   * blaming adherence for a broken connector would penalise the user for
+   * something they did not do.
+   */
+  const onClassifyMissingDay = useCallback(
+    (designId: string, date: string, reason: MissingDataReason) => {
+      const kind = deviationKindForReason(reason);
+      if (kind) {
+        pulse.recordDeviation({ designId, date, kind, detail: deviationDetailForReason(reason) });
+      }
+      refresh();
+    },
+    [pulse, refresh],
+  );
+
   // Once the evidence view has rendered the targeted record, bring it into
   // view. The effect runs after commit, when the anchor exists in the DOM.
   useEffect(() => {
@@ -513,6 +542,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
               onRecommendationOutcome={onRecommendationOutcome}
               onDesignExperiment={onDesignExperiment}
               onOpenAsk={() => openAsk()}
+              onClassifyMissingDay={onClassifyMissingDay}
               onChange={refresh}
             />
             <h2>This week</h2>

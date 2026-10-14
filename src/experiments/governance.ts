@@ -229,6 +229,32 @@ export class DeviationLedger {
     for (const entry of this.entries) if (entry.designId === designId) counts[entry.kind] += 1;
     return counts;
   }
+
+  /**
+   * Replaces the ledger's contents from persisted state, preserving the stored
+   * sequence so a restored ledger orders same-day entries exactly as it did
+   * before the reload. Entries are validated on the way in rather than trusted:
+   * a stored record may have been written by an older version of this code, and
+   * an unknown kind would otherwise deflate every severity count in silence.
+   */
+  restore(entries: readonly DeviationEntry[]): void {
+    const restored: DeviationEntry[] = [];
+    let maxSeq = 0;
+    for (const entry of entries) {
+      if (!entry.designId || !entry.date) continue;
+      if (!DEVIATION_SEVERITY_ORDER.includes(entry.kind)) continue;
+      const seq = Number.isFinite(entry.seq) ? entry.seq : restored.length + 1;
+      maxSeq = Math.max(maxSeq, seq);
+      restored.push({ ...entry, detail: entry.detail ?? "", seq });
+    }
+    this.entries = restored;
+    this.nextSeq = maxSeq + 1;
+  }
+
+  /** Every entry as plain data, for persistence. */
+  snapshot(): DeviationEntry[] {
+    return this.entries.map((entry) => ({ ...entry }));
+  }
 }
 
 /**

@@ -382,6 +382,67 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("persists a reported missing-day reason instead of discarding it", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "ui-missing-day" });
+    pulse.discover();
+    const hypothesis = pulse.proposeHypotheses()[0]!;
+    // A run with assigned days that have no measurement, so the panel offers
+    // a reason for them.
+    const design = pulse.designExperiment(hypothesis.id, {
+      startDate: addDays(pulse.calendar().today, -30),
+      sessionsPerWeek: 7,
+      minSamplePerCondition: 20,
+    });
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const reasonSelects = screen.queryAllByLabelText(/Reason for missing data on/);
+    if (reasonSelects.length === 0) {
+      // No invalid day in this synthetic window: nothing to report on.
+      cleanup();
+      return;
+    }
+
+    // The defect this guards: the dropdown wrote to local state and nothing
+    // else, so the answer vanished and the ledger stayed empty forever.
+    expect(pulse.listDeviations(design.id)).toHaveLength(0);
+    fireEvent.change(reasonSelects[0]!, { target: { value: "forgot" } });
+
+    const recorded = pulse.listDeviations(design.id);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.kind).toBe("missed-assigned");
+    expect(recorded[0]!.detail).toMatch(/measurement was missed/i);
+    cleanup();
+  });
+
+  it("never records a device or connector failure as the user's protocol breach", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "replication" });
+    pulse.discover();
+    const hypothesis = pulse.proposeHypotheses()[0]!;
+    const design = pulse.designExperiment(hypothesis.id, {
+      startDate: addDays(pulse.calendar().today, -30),
+      sessionsPerWeek: 7,
+      minSamplePerCondition: 20,
+    });
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const reasonSelects = screen.queryAllByLabelText(/Reason for missing data on/);
+    if (reasonSelects.length === 0) {
+      cleanup();
+      return;
+    }
+
+    // The person did what the design asked; the pipeline lost the reading.
+    fireEvent.change(reasonSelects[0]!, { target: { value: "connector-gap" } });
+    expect(pulse.listDeviations(design.id)).toHaveLength(0);
+    cleanup();
+  });
+
   it("warns about overlapping experiments on the calendar", async () => {
     const { pulse } = await createSyntheticPulse({ days: 180, seed: "discovery-suite" });
     pulse.discover();

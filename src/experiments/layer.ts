@@ -36,6 +36,14 @@ import {
 export interface ExperimentSnapshot {
   designs: ExperimentDesign[];
   results: ExperimentResult[];
+  /**
+   * Protocol deviations reported against runs. Persisted because the report
+   * they feed outlives any single session: `condition-mismatch` is the one
+   * deviation no machine can derive, so a report that forgot what the person
+   * said would silently reset that count to zero on every reload. Optional so
+   * a snapshot written by an earlier version still loads.
+   */
+  deviations?: DeviationEntry[];
 }
 
 /**
@@ -89,6 +97,9 @@ export class ExperimentLayer {
     if (!stored) return;
     for (const design of stored.designs) this.designs.set(design.id, design);
     for (const result of stored.results) this.results.set(result.experimentId, result);
+    // Validated inside the ledger, so a malformed or older record is dropped
+    // rather than trusted into the severity counts.
+    this.deviations.restore(stored.deviations ?? []);
   }
 
   /** Queues a write of the whole experiment layer. Resolves when it lands. */
@@ -96,6 +107,7 @@ export class ExperimentLayer {
     const snapshot: ExperimentSnapshot = {
       designs: [...this.designs.values()],
       results: [...this.results.values()],
+      deviations: this.deviations.snapshot(),
     };
     this.writeQueue = this.writeQueue
       .then(async () => {
@@ -126,13 +138,13 @@ export class ExperimentLayer {
     return this.results.get(experimentId);
   }
 
-  /**
-   * Verdicts in the order they were produced, oldest first.
-   *
-   * Ascending like `listDesigns`, and for the same reason: both read as a
-   * chronology. The UI indexes these by experiment id rather than consuming the
-   * order directly, so this is a contract for callers, not a rendering rule.
-   */
+  /**
+   * Verdicts in the order they were produced, oldest first.
+   *
+   * Ascending like `listDesigns`, and for the same reason: both read as a
+   * chronology. The UI indexes these by experiment id rather than consuming the
+   * order directly, so this is a contract for callers, not a rendering rule.
+   */
   listResults(): ExperimentResult[] {
     return [...this.results.values()].sort((a, b) => a.analysedAt.localeCompare(b.analysedAt));
   }
@@ -170,7 +182,11 @@ export class ExperimentLayer {
   }
 
   recordDeviation(input: { designId: string; date: string; kind: DeviationEntry["kind"]; detail?: string }): DeviationEntry {
-    return this.deviations.record(input);
+    const entry = this.deviations.record(input);
+    // Deviations feed the governance note on the next verdict, which may be
+    // days later — and may be after a reload. Queue the write with the record.
+    void this.persist();
+    return entry;
   }
 
   listDeviations(designId?: string): DeviationEntry[] {
