@@ -298,6 +298,14 @@
 .lineage dd { margin: 0; overflow-wrap: anywhere; }
 .lineage code { font-size: 0.72rem; }
 
+/* The finding's full provenance chain: metric, source, connector, the actual
+   source record IDs, ingest times, units, algorithm version. Two columns on
+   wide screens, one on narrow, with anywhere-wrapping so a long record hash
+   cannot force the card to scroll sideways. */
+.finding__provenance { border-top: 1px solid var(--line); display: grid; gap: 0.5rem 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0.7rem 0 0; padding-top: 0.6rem; }
+.finding__provenance dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
+.finding__provenance dd { font-size: 0.8rem; margin: 0; overflow-wrap: anywhere; }
+
 .invalid-day { font-size: 0.8rem; gap: 0.5rem; }
 .invalid-day select { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; color: var(--fg); font: inherit; max-width: 12rem; padding: 0.25rem; }
 .experiment-row { align-items: stretch; display: block; }
@@ -404,6 +412,7 @@
   .universal-ask { border-radius: 10px; }
   .universal-ask label { display: none; }
   .lineage { grid-template-columns: 1fr; }
+  .finding__provenance { grid-template-columns: 1fr; }
   .invalid-day { align-items: flex-start; flex-direction: column; }
   .invalid-day select { max-width: none; width: 100%; }
 }

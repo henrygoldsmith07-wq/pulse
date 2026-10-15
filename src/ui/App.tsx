@@ -39,6 +39,7 @@ import { AskPanel } from "./panels/AskPanel.js";
 import { SourcesPanel } from "./panels/SourcesPanel.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
 import { deviationDetailForReason, deviationKindForReason, type MissingDataReason } from "../experiments/data-quality.js";
+import type { ProvenanceExplanation } from "../provenance/explain.js";
 
 // "evidence" is the evidence graph; the searchable trail of findings and
 // declined questions is its own tab so neither view has to give way.
@@ -320,6 +321,29 @@ export function App({ pulse }: AppProps): React.JSX.Element {
       refresh();
     },
     [pulse, refresh],
+  );
+
+  /**
+   * The full provenance chain for a finding, built on demand.
+   *
+   * `pulse.explainFinding` answers the product's own tagline — "evidence about
+   * you, with its working shown" — down to the source record IDs, connector
+   * versions, ingest times and the algorithm version. It had no caller in the
+   * UI at all, so the disclosure that promised it showed a four-line summary
+   * instead. It is built when the disclosure is first opened rather than up
+   * front, because it filters the whole event store per finding and a page of
+   * findings would pay that cost for a panel nobody asked to see.
+   */
+  const [provenance, setProvenance] = useState<Record<string, ProvenanceExplanation>>({});
+  const onRequestProvenance = useCallback(
+    (findingId: string) => {
+      setProvenance((current) => {
+        if (current[findingId]) return current;
+        const explanation = pulse.explainFinding(findingId);
+        return explanation ? { ...current, [findingId]: explanation } : current;
+      });
+    },
+    [pulse],
   );
 
   // Once the evidence view has rendered the targeted record, bring it into
@@ -604,6 +628,8 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                   finding={finding}
                   onFeedback={onFeedback}
                   onDesignExperiment={onDesignExperiment}
+                  provenance={provenance[finding.id] ?? null}
+                  onRequestProvenance={onRequestProvenance}
                   highlight={
                     focusRequest !== null && focusRequest.destination === "insights" && focusRequest.findingId === finding.id
                   }

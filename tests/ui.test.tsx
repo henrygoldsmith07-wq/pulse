@@ -443,6 +443,39 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("shows the full provenance chain when a finding asks why it is being shown", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "replication" });
+    pulse.discover();
+    const findings = pulse.findings();
+    if (findings.length === 0) {
+      cleanup();
+      return;
+    }
+    const finding = findings[0]!;
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const card = screen
+      .getAllByRole("article")
+      .find((entry) => entry.classList.contains("finding") && entry.textContent?.includes(finding.title))!;
+    expect(card).toBeDefined();
+
+    // The defect this guards: `explainFinding` had no caller in the UI, so the
+    // "Why am I seeing this?" disclosure rendered only its summary and the
+    // chain it promised never appeared.
+    const summary = within(card).getByText("Why am I seeing this?");
+    fireEvent.click(summary);
+
+    // The chain resolves to the connector version that actually read the data.
+    const expected = pulse.explainFinding(finding.id)!;
+    expect(expected.steps.length).toBeGreaterThan(0);
+    expect(within(card).getByText("Algorithm / version")).toBeTruthy();
+    expect(within(card).getByText(expected.steps.find((step) => step.label === "Connector")!.detail)).toBeTruthy();
+    cleanup();
+  });
+
   it("warns about overlapping experiments on the calendar", async () => {
     const { pulse } = await createSyntheticPulse({ days: 180, seed: "discovery-suite" });
     pulse.discover();

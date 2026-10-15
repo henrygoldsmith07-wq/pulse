@@ -14,6 +14,7 @@
 
 import type { Finding, ReplicationStatus } from "../discovery/finding.js";
 import { uncertaintySummary, type ConfidenceLevel } from "../statistics/confidence.js";
+import type { ProvenanceExplanation } from "../provenance/explain.js";
 
 const EVIDENCE_LABEL: Record<Finding["evidenceClass"], string> = {
   observation: "Observation",
@@ -46,6 +47,14 @@ export interface FindingCardProps {
   onDesignExperiment?: (finding: Finding) => void;
   /** When true the card flashes briefly — used when a search hit jumps here. */
   highlight?: boolean;
+  /**
+   * The full provenance chain for this finding, when it has been requested.
+   * Absent until the "Why am I seeing this?" disclosure is opened, because
+   * building it filters the whole event store.
+   */
+  provenance?: ProvenanceExplanation | null;
+  /** Asks the owner to build the provenance chain; fired on first open only. */
+  onRequestProvenance?: (findingId: string) => void;
 }
 
 export function FindingCard({
@@ -53,6 +62,8 @@ export function FindingCard({
   onFeedback,
   onDesignExperiment,
   highlight = false,
+  provenance = null,
+  onRequestProvenance,
 }: FindingCardProps): React.JSX.Element {
   const uncontrolled = finding.confounders.filter((confounder) => confounder.status === "uncontrolled");
   const headingId = `finding-title-${finding.id}`;
@@ -196,8 +207,21 @@ export function FindingCard({
         ) : null}
       </details>
 
+      {/*
+        The summary carries the request, not the `details` element: the `toggle`
+        event does not fire on every synthetic click path, and a panel that
+        only works in a real browser is a panel that cannot be tested. Clicking
+        the summary is what opens it anyway.
+      */}
       <details className="finding__detail">
-        <summary>Why am I seeing this?</summary>
+        <summary
+          onClick={() => onRequestProvenance?.(finding.id)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") onRequestProvenance?.(finding.id);
+          }}
+        >
+          Why am I seeing this?
+        </summary>
         <p className="muted">
           Samples: {finding.sampleDescription} · Effect magnitude: {finding.effect.magnitude} · Consistency:{" "}
           {finding.counterfactual ? finding.counterfactual.verdict : "unknown"} · Evidence: {finding.evidenceClass} · Confidence {finding.confidence.level}
@@ -206,6 +230,24 @@ export function FindingCard({
         <p className="muted">
           Samples are distinct sittings (2-hour bands), not raw rows. Missing days are not counted as zero. Proprietary vendor scores (Readiness, Body Battery) are never pooled.
         </p>
+        {/*
+          The full provenance chain — metric, source, connector, the actual
+          source record IDs, ingest time, units, transformation, algorithm
+          version, freshness and the confidence reasoning. It is requested only
+          when this disclosure is first opened, because building it filters the
+          whole event store and a page of findings would otherwise pay that cost
+          for a panel nobody had asked to see.
+        */}
+        {provenance ? (
+          <dl className="finding__provenance">
+            {provenance.steps.map((step) => (
+              <div key={`${step.label}:${step.detail}`}>
+                <dt>{step.label}</dt>
+                <dd>{step.detail}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
       </details>
 
       {finding.nextAction ? (
