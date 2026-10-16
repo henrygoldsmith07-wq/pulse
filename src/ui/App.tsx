@@ -23,7 +23,7 @@ import type { RejectedClaim } from "../search/evidence-search.js";
 import type { RecommendationResponse } from "../recommendations/value.js";
 import { relationshipSubject } from "../discovery/relationship.js";
 import { derivePeriods } from "../experiments/design.js";
-import { FindingCard, REPLICATION_LABEL } from "./FindingCard.js";
+import { FindingCard, REPLICATION_LABEL, type CardLayers } from "./FindingCard.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 import { LibraryPanel } from "./LibraryPanel.js";
 import { ProductTrustPanel, type FeedbackAction } from "./ProductTrustPanel.js";
@@ -113,6 +113,14 @@ function secondaryLabel(id: TabId): string {
 export interface AppProps {
   pulse: Pulse;
 }
+
+/**
+ * The window the layered-confidence breakdown measures coverage over. Stated
+ * on the panel rather than left implicit, because a coverage percentage with no
+ * period attached is not a fact about anything. Mirrors the engine's own
+ * default in `confidence/layers.ts`.
+ */
+const CONFIDENCE_LAYER_WINDOW_DAYS = 56;
 
 export function App({ pulse }: AppProps): React.JSX.Element {
   const [tab, setTab] = useState<TabId>("today");
@@ -341,6 +349,36 @@ export function App({ pulse }: AppProps): React.JSX.Element {
         if (current[findingId]) return current;
         const explanation = pulse.explainFinding(findingId);
         return explanation ? { ...current, [findingId]: explanation } : current;
+      });
+    },
+    [pulse],
+  );
+
+  /**
+   * The per-layer confidence breakdown for a finding's relationship.
+   *
+   * `pulse.relationshipConfidence` answers "where does the doubt actually
+   * live?" — it scores source quality, event reliability, metric coverage,
+   * timestamp alignment, the statistics, confounder control and replication
+   * separately, each from the subsystem that owns it, instead of collapsing
+   * them into one blended "moderate". It had no caller in the UI, so the
+   * disclosure titled "How this confidence was reached" listed the reasons and
+   * never showed which layer was the weak link — the one actionable part.
+   *
+   * A relationship needs two metrics. A method-split finding (one outcome, no
+   * exposure) has nothing to decompose, so no panel is built for it rather
+   * than decomposing against a fabricated second metric.
+   */
+  const [layers, setLayers] = useState<Record<string, CardLayers>>({});
+  const onRequestLayers = useCallback(
+    (findingId: string) => {
+      const finding = pulse.findings().find((candidate) => candidate.id === findingId);
+      if (!finding || finding.metricIds.length < 2) return;
+      const [outcomeMetricId, exposureMetricId] = finding.metricIds as [string, string];
+      setLayers((current) => {
+        if (current[findingId]) return current;
+        const report = pulse.relationshipConfidence({ outcomeMetricId, exposureMetricId });
+        return { ...current, [findingId]: { report, windowDays: CONFIDENCE_LAYER_WINDOW_DAYS } };
       });
     },
     [pulse],
@@ -630,6 +668,8 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                   onDesignExperiment={onDesignExperiment}
                   provenance={provenance[finding.id] ?? null}
                   onRequestProvenance={onRequestProvenance}
+                  layers={layers[finding.id] ?? null}
+                  onRequestLayers={onRequestLayers}
                   highlight={
                     focusRequest !== null && focusRequest.destination === "insights" && focusRequest.findingId === finding.id
                   }

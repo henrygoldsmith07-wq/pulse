@@ -306,6 +306,19 @@
 .finding__provenance dt { color: var(--muted); font-size: 0.7rem; font-weight: 700; text-transform: uppercase; }
 .finding__provenance dd { font-size: 0.8rem; margin: 0; overflow-wrap: anywhere; }
 
+/* Where the doubt lives. The weakest layer is marked, because it is the only
+   actionable cell in the table — everything else is context for it. */
+.confidence-layers { margin-top: 0.7rem; }
+.confidence-layers__table { border-collapse: collapse; font-size: 0.8rem; margin-top: 0.5rem; width: 100%; }
+.confidence-layers__table caption { font-size: 0.72rem; margin-bottom: 0.4rem; text-align: left; }
+.confidence-layers__table th,
+.confidence-layers__table td { border-bottom: 1px solid var(--line); padding: 0.4rem 0.55rem; text-align: left; vertical-align: top; }
+.confidence-layers__table thead th { color: var(--muted); font-size: 0.68rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.confidence-layers__table tbody th { font-weight: 700; white-space: nowrap; }
+.confidence-layers__table td span { display: block; }
+.confidence-layers__weakest th { color: var(--warn); }
+.confidence-layers__weakest td { border-left: 3px solid var(--warn); }
+
 .invalid-day { font-size: 0.8rem; gap: 0.5rem; }
 .invalid-day select { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; color: var(--fg); font: inherit; max-width: 12rem; padding: 0.25rem; }
 .experiment-row { align-items: stretch; display: block; }

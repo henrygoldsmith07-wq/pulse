@@ -15,6 +15,7 @@
 import type { Finding, ReplicationStatus } from "../discovery/finding.js";
 import { uncertaintySummary, type ConfidenceLevel } from "../statistics/confidence.js";
 import type { ProvenanceExplanation } from "../provenance/explain.js";
+import type { LayeredConfidence } from "../confidence/layers.js";
 
 const EVIDENCE_LABEL: Record<Finding["evidenceClass"], string> = {
   observation: "Observation",
@@ -55,6 +56,24 @@ export interface FindingCardProps {
   provenance?: ProvenanceExplanation | null;
   /** Asks the owner to build the provenance chain; fired on first open only. */
   onRequestProvenance?: (findingId: string) => void;
+  /**
+   * The per-layer confidence breakdown for this relationship, when requested.
+   * Absent until "How this confidence was reached" is opened, for the same
+   * reason: it reads the whole event store.
+   */
+  layers?: CardLayers | null;
+  /** Asks the owner to build the layered breakdown; fired on first open only. */
+  onRequestLayers?: (findingId: string) => void;
+}
+
+/**
+ * The layered confidence as the card needs it: the report plus the window it
+ * was measured over, which the caption states so the percentages are not
+ * floating without a period.
+ */
+export interface CardLayers {
+  report: LayeredConfidence;
+  windowDays: number;
 }
 
 export function FindingCard({
@@ -64,6 +83,8 @@ export function FindingCard({
   highlight = false,
   provenance = null,
   onRequestProvenance,
+  layers = null,
+  onRequestLayers,
 }: FindingCardProps): React.JSX.Element {
   const uncontrolled = finding.confounders.filter((confounder) => confounder.status === "uncontrolled");
   const headingId = `finding-title-${finding.id}`;
@@ -186,8 +207,25 @@ export function FindingCard({
         )}
       </details>
 
+      {/*
+        The summary carries the request, not the `details` element: the `toggle`
+        event does not fire on every synthetic click path, and a panel that only
+        works in a real browser is a panel that cannot be tested. Clicking the
+        summary is what opens it anyway.
+
+        This one asks for the layered breakdown on first open rather than up
+        front: it reads the whole event store per relationship, and a page of
+        findings would pay that cost for a panel nobody had asked to see.
+      */}
       <details className="finding__detail">
-        <summary>How this confidence was reached</summary>
+        <summary
+          onClick={() => onRequestLayers?.(finding.id)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") onRequestLayers?.(finding.id);
+          }}
+        >
+          How this confidence was reached
+        </summary>
         <ul>
           {finding.confidence.reasons.map((reason) => (
             <li key={reason}>{reason}</li>
@@ -204,6 +242,49 @@ export function FindingCard({
               ))}
             </ul>
           </>
+        ) : null}
+        {/*
+          Where the doubt actually lives. One blended "moderate confidence"
+          hides whether the weakness is the data, the measurement, the
+          statistics or the replication — and only one of those is worth acting
+          on. Each layer is scored by the subsystem that owns it, and a layer
+          that cannot be assessed is shown as unassessable rather than as 50%.
+        */}
+        {layers ? (
+          <div className="confidence-layers">
+            <p className="muted">{layers.report.reading}</p>
+            <table className="confidence-layers__table">
+              <caption className="muted">
+                Each layer is scored by the subsystem that owns it, over the last{" "}
+                {layers.windowDays} days. A layer with no evidence says so instead of scoring zero.
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Layer</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Basis</th>
+                </tr>
+              </thead>
+              <tbody>
+                {layers.report.layers.map((layer) => (
+                  <tr
+                    key={layer.id}
+                    className={layers.report.weakest?.id === layer.id ? "confidence-layers__weakest" : undefined}
+                  >
+                    <th scope="row">{layer.label}</th>
+                    <td>{layer.score === null ? "Not assessable" : `${Math.round(layer.score * 100)}%`}</td>
+                    <td>
+                      {layer.basis.map((line) => (
+                        <span key={line} className="muted">
+                          {line}
+                        </span>
+                      ))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : null}
       </details>
 

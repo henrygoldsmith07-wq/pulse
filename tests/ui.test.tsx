@@ -476,6 +476,44 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("shows where the doubt lives when a finding explains its confidence", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "replication" });
+    pulse.discover();
+    // A relationship needs two metrics to decompose; a method-split finding has
+    // nothing to break down.
+    const finding = pulse.findings().find((candidate) => candidate.metricIds.length >= 2);
+    if (!finding) {
+      cleanup();
+      return;
+    }
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const card = screen
+      .getAllByRole("article")
+      .find((entry) => entry.classList.contains("finding") && entry.textContent?.includes(finding.title))!;
+    expect(card).toBeDefined();
+
+    // The defect this guards: `relationshipConfidence` had no caller in the UI,
+    // so this disclosure listed reasons and never showed which layer was weak.
+    const summary = within(card).getByText("How this confidence was reached");
+    fireEvent.click(summary);
+
+    // Every layer the engine scores is rendered, named by its owning subsystem.
+    const expected = pulse.relationshipConfidence({
+      outcomeMetricId: finding.metricIds[0]!,
+      exposureMetricId: finding.metricIds[1]!,
+    });
+    expect(expected.layers.length).toBeGreaterThan(0);
+    expect(within(card).getByText("Statistical relationship")).toBeTruthy();
+    expect(within(card).getByText("Metric coverage")).toBeTruthy();
+    // An unassessable layer must say so rather than render as a zero.
+    expect(within(card).getAllByText(/Not assessable|[0-9]+%/).length).toBeGreaterThan(0);
+    cleanup();
+  });
+
   it("warns about overlapping experiments on the calendar", async () => {
     const { pulse } = await createSyntheticPulse({ days: 180, seed: "discovery-suite" });
     pulse.discover();
