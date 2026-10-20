@@ -328,6 +328,40 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("shows the study's pre-registration — what was promised before the data arrived", () => {
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    // The engine pre-registered a protocol months ago. If the product cannot
+    // show it, the claim "this is a study" is unfalsifiable for the user.
+    const protocol = pulse.studyProtocol();
+    const status = pulse.studyStatus();
+
+    expect(screen.getByRole("heading", { name: "Pre-registered study protocol" })).toBeTruthy();
+    expect(screen.getByText(new RegExp(protocol.title))).toBeTruthy();
+    expect(screen.getByText(new RegExp(`pre-registered ${protocol.preregisteredAt.slice(0, 10)}`))).toBeTruthy();
+
+    // The current phase, its goal, and the measurements it must produce.
+    expect(screen.getByText(new RegExp(`Phase ${status.phase.phase}: ${status.phase.name}`))).toBeTruthy();
+    expect(screen.getByText(status.phase.goal)).toBeTruthy();
+    for (const measurement of status.phase.measurements) {
+      expect(screen.getByText(measurement.question)).toBeTruthy();
+      expect(screen.getByText(measurement.source)).toBeTruthy();
+    }
+
+    // The checkpoint calendar is pre-registered too, so nobody picks convenient
+    // moments later. Match the whole calendar, not a bare day number — the
+    // "next due on day N" line would match a loose pattern too.
+    expect(
+      screen.getByText(new RegExp(`day ${protocol.checkpoints[0]}( ✓)? · day ${protocol.checkpoints[1]}`)),
+    ).toBeTruthy();
+
+    // And the cascade screening result, in the engine's own words.
+    expect(screen.getByText(status.chain.reading)).toBeTruthy();
+    cleanup();
+  });
+
   it("shows where the data gets thin on demand — gaps first, never eagerly", () => {
     render(<App pulse={pulse} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));

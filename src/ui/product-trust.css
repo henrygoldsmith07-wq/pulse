@@ -333,6 +333,17 @@
 .study-metric strong { font-size: 1rem; }
 .study-note { font-size: 0.78rem; margin: 0.8rem 0 0; }
 
+/* The pre-registration itself. Each measurement names the subsystem that owns
+   it, so the checklist reads as an audit trail rather than a promise. */
+.study-protocol { display: grid; gap: 0.4rem; }
+.study-protocol h4 { color: var(--muted); font-size: 0.72rem; letter-spacing: 0.08em; margin: 0.5rem 0 0.2rem; text-transform: uppercase; }
+.study-protocol p { margin: 0; }
+.study-protocol code { font-size: 0.75rem; }
+.study-phase { border-left: 2px solid var(--accent); display: grid; gap: 0.15rem; padding-left: 0.55rem; }
+.study-checklist { display: grid; gap: 0.3rem; list-style: none; margin: 0; padding: 0; }
+.study-checklist li { border-left: 1px solid var(--line); display: grid; gap: 0.1rem; font-size: 0.82rem; padding-left: 0.55rem; }
+.study-checklist li span:last-child { font-size: 0.75rem; }
+
 /* Pulse's report card on itself. The table is the one place a user can audit
    whether the engine has earned the right to advise them, so it stays legible
    on narrow screens by scrolling rather than collapsing into ambiguity. */

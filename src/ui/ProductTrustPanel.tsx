@@ -14,6 +14,8 @@ import type { TodayBrief, TodayMatter } from "../reports/today.js";
 import type { SelfAssessment } from "../evaluate/self-assessment.js";
 import type { ScanSensitivity } from "../reports/sensitivity.js";
 import type { LongitudinalDiagnostics } from "../quality/longitudinal.js";
+import type { ProtocolDoc } from "../study/protocol.js";
+import type { StudyStatus } from "../study/runner.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
 
@@ -84,6 +86,12 @@ export function ProductTrustPanel({
   // whether the engine has earned the right to advise them, subsystem by
   // subsystem, instead of having to take the advice on faith.
   const selfAssessment = useMemo(() => pulse.selfAssessment(), [pulse, revision]);
+  // The study's own pre-registration. These are cheap reads — the protocol
+  // is a constant and the status reads cached findings — so they need no
+  // disclosure gate the way the event-store scan above does.
+  const studyStatus = useMemo(() => pulse.studyStatus(), [pulse, revision]);
+  const studyProtocol = useMemo(() => pulse.studyProtocol(), [pulse, revision]);
+  const studyFingerprint = useMemo(() => pulse.studyFingerprint(), [pulse, revision]);
   // Longitudinal reliability: gaps, device changes, delayed syncs, sampling
   // shifts, timezone travel, unit anomalies. The store holds every event, so
   // this is computed only when the user opens the card — hence the gate
@@ -325,8 +333,12 @@ export function ProductTrustPanel({
         </TrustSection>
 
         <TrustSection title="Research measurement loop" kicker="Instrumented now; live-user results stay honest">
-          <div className="study-grid"><StudyMetric label="Longitudinal user study" value={`${pulse.events().length} events`} detail="Synthetic benchmark ready; no live-user claim" /><StudyMetric label="False-positive measurement" value={discovery.familySize ? `${discovery.expectedFalseDiscoveries.toFixed(1)} expected` : "Awaiting scan"} detail={`${discovery.familySize} comparisons in this scan`} /><StudyMetric label="Recommendation utility" value={funnel.measured ? `${Math.round(funnel.helpRate * 100)}% helped` : "Awaiting outcomes"} detail={`${funnel.measured} measured`} /><StudyMetric label="Experiment completion" value={designs.length ? `${Math.round(experimentCompletion * 100)}%` : "Not started"} detail={`${results.length} of ${designs.length} runs analysed`} /></div>
+          <div className="study-grid"><StudyMetric label="Longitudinal user study" value={studyStatus.enrolled ? `Phase ${studyStatus.phase.phase} · ${studyStatus.phase.name}` : "Not enrolled"} detail={studyStatus.enrolled ? `Day ${studyStatus.day}${studyStatus.nextCheckpoint === null ? " · final checkpoint passed" : ` · next checkpoint day ${studyStatus.nextCheckpoint}`}` : "The protocol is pre-registered; no observations frozen yet"} /><StudyMetric label="False-positive measurement" value={discovery.familySize ? `${discovery.expectedFalseDiscoveries.toFixed(1)} expected` : "Awaiting scan"} detail={`${discovery.familySize} comparisons in this scan`} /><StudyMetric label="Recommendation utility" value={funnel.measured ? `${Math.round(funnel.helpRate * 100)}% helped` : "Awaiting outcomes"} detail={`${funnel.measured} measured`} /><StudyMetric label="Experiment completion" value={designs.length ? `${Math.round(experimentCompletion * 100)}%` : "Not started"} detail={`${results.length} of ${designs.length} runs analysed`} /></div>
           <p className="muted study-note">These measures are deliberately visible so a real longitudinal study can report false positives, useful recommendations and completed experiments without turning synthetic data into product evidence.</p>
+        </TrustSection>
+
+        <TrustSection title="Pre-registered study protocol" kicker="What was written down before the data arrived">
+          <StudyProtocolCard protocol={studyProtocol} status={studyStatus} fingerprint={studyFingerprint} />
         </TrustSection>
       </div>
     </section>
@@ -599,4 +611,79 @@ function LongitudinalCard({ report }: { report: LongitudinalDiagnostics | null }
 
 function StudyMetric({ label, value, detail }: { label: string; value: string; detail: string }): React.JSX.Element {
   return <div className="study-metric"><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>;
+}
+
+/**
+ * The study's own pre-registration, on screen.
+ *
+ * Data only becomes a *study* if what will be measured was written down
+ * before the data arrived — and the user cannot hold the product to that
+ * promise unless the promise is visible. The phase checklist names the
+ * subsystem that owns each measurement, so "is this actually being measured?"
+ * has a checkable answer rather than a promise. The seal is the tamper mark
+ * over that write-down: if the measurement rules ever change, the fingerprint
+ * changes, and the user sees that the observations they are reading were
+ * frozen under a different protocol.
+ */
+function StudyProtocolCard({
+  protocol,
+  status,
+  fingerprint,
+}: {
+  protocol: ProtocolDoc;
+  status: StudyStatus;
+  fingerprint: string;
+}): React.JSX.Element {
+  const phase = status.phase;
+  const frozen = new Set(status.checkpointsFrozen);
+  return (
+    <div className="study-protocol">
+      <p className="muted">
+        {protocol.title} · pre-registered {protocol.preregisteredAt.slice(0, 10)} · seal <code>{fingerprint.slice(0, 12)}</code>
+      </p>
+
+      {status.protocolChanged ? (
+        <p className="warn">The protocol changed after observations were frozen — what you are reading may not be the study that was pre-registered.</p>
+      ) : null}
+
+      <div className="study-phase">
+        <strong>Phase {phase.phase}: {phase.name}</strong>
+        <span className="muted">days {phase.fromDay}–{phase.toDay}</span>
+        <p className="muted">{phase.goal}</p>
+      </div>
+
+      <h4>What this phase must measure</h4>
+      <ul className="study-checklist">
+        {phase.measurements.map((measurement) => (
+          <li key={measurement.question}>
+            <span>{measurement.question}</span>
+            <span className="muted">{measurement.source}</span>
+          </li>
+        ))}
+      </ul>
+
+      <h4>Checkpoint calendar</h4>
+      <p className="muted">
+        {protocol.checkpoints.map((day) => (frozen.has(day) ? `day ${day} ✓` : `day ${day}`)).join(" · ")}
+      </p>
+      <p className="muted">
+        {status.checkpointsFrozen.length} of {status.checkpointsDue.length} due checkpoints frozen
+        {status.nextCheckpoint === null ? " · no further checkpoint scheduled" : ` · next due on day ${status.nextCheckpoint}`}
+      </p>
+
+      <h4>Cascade screening</h4>
+      <p className="muted">{status.chain.chain.join(" → ")}</p>
+      <p className="muted">{status.chain.reading}</p>
+      {status.chain.links.length ? (
+        <ul className="study-checklist">
+          {status.chain.links.map((link) => (
+            <li key={`${link.from}-${link.to}`}>
+              <span>{link.from} → {link.to}</span>
+              <span className="muted">{link.detail}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }

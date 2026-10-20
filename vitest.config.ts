@@ -36,6 +36,12 @@ export default defineConfig({
           environment: "node",
           include: ["tests/**/*.test.ts"],
           testTimeout: 30_000,
+          // The same busy-machine problem applies to setup: the UI suite's
+          // `beforeAll` builds a 180-day synthetic person, which can outrun
+          // the 10s default on a loaded machine. A hook that timed out is a
+          // false red for the same reason a saturated worker is — so the
+          // hook gets the same budget the test itself gets.
+          hookTimeout: 30_000,
         },
       },
       {
@@ -47,6 +53,7 @@ export default defineConfig({
           environment: "jsdom",
           include: ["tests/**/*.test.tsx"],
           testTimeout: 30_000,
+          hookTimeout: 30_000,
         },
       },
     ],
