@@ -23,7 +23,7 @@ import type { RejectedClaim } from "../search/evidence-search.js";
 import type { RecommendationResponse } from "../recommendations/value.js";
 import { relationshipSubject } from "../discovery/relationship.js";
 import { derivePeriods } from "../experiments/design.js";
-import { FindingCard, REPLICATION_LABEL } from "./FindingCard.js";
+import { FindingCard, REPLICATION_LABEL, type CardLayers } from "./FindingCard.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 import { LibraryPanel } from "./LibraryPanel.js";
 import { ProductTrustPanel, type FeedbackAction } from "./ProductTrustPanel.js";
@@ -38,6 +38,8 @@ import { assessReadiness } from "../reports/readiness.js";
 import { AskPanel } from "./panels/AskPanel.js";
 import { SourcesPanel } from "./panels/SourcesPanel.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
+import { deviationDetailForReason, deviationKindForReason, type MissingDataReason } from "../experiments/data-quality.js";
+import type { ProvenanceExplanation } from "../provenance/explain.js";
 
 // "evidence" is the evidence graph; the searchable trail of findings and
 // declined questions is its own tab so neither view has to give way.
@@ -111,6 +113,14 @@ function secondaryLabel(id: TabId): string {
 export interface AppProps {
   pulse: Pulse;
 }
+
+/**
+ * The window the layered-confidence breakdown measures coverage over. Stated
+ * on the panel rather than left implicit, because a coverage percentage with no
+ * period attached is not a fact about anything. Mirrors the engine's own
+ * default in `confidence/layers.ts`.
+ */
+const CONFIDENCE_LAYER_WINDOW_DAYS = 56;
 
 export function App({ pulse }: AppProps): React.JSX.Element {
   const [tab, setTab] = useState<TabId>("today");
@@ -292,6 +302,87 @@ export function App({ pulse }: AppProps): React.JSX.Element {
     setPendingContradiction(recordId);
     setTab("evidence");
   }, []);
+
+  /**
+   * Records why an assigned day has no measurement.
+   *
+   * The dropdown that asks this question used to write to local component state
+   * and nothing else, so the answer was discarded the moment the panel
+   * unmounted. It now reaches the deviation ledger for the reasons that mean the
+   * protocol was not followed. That matters because a condition followed on the
+   * wrong day is the one deviation no metric observation can reveal — the
+   * governance report can only count it if the person says so, which makes this
+   * the path that report's own caveat depends on.
+   *
+   * Reasons that are the pipeline's fault rather than the person's
+   * (`device-off`, `connector-gap`) are deliberately not recorded as
+   * deviations: `stopping.ts` scores those on the data-quality dimension, and
+   * blaming adherence for a broken connector would penalise the user for
+   * something they did not do.
+   */
+  const onClassifyMissingDay = useCallback(
+    (designId: string, date: string, reason: MissingDataReason) => {
+      const kind = deviationKindForReason(reason);
+      if (kind) {
+        pulse.recordDeviation({ designId, date, kind, detail: deviationDetailForReason(reason) });
+      }
+      refresh();
+    },
+    [pulse, refresh],
+  );
+
+  /**
+   * The full provenance chain for a finding, built on demand.
+   *
+   * `pulse.explainFinding` answers the product's own tagline — "evidence about
+   * you, with its working shown" — down to the source record IDs, connector
+   * versions, ingest times and the algorithm version. It had no caller in the
+   * UI at all, so the disclosure that promised it showed a four-line summary
+   * instead. It is built when the disclosure is first opened rather than up
+   * front, because it filters the whole event store per finding and a page of
+   * findings would pay that cost for a panel nobody asked to see.
+   */
+  const [provenance, setProvenance] = useState<Record<string, ProvenanceExplanation>>({});
+  const onRequestProvenance = useCallback(
+    (findingId: string) => {
+      setProvenance((current) => {
+        if (current[findingId]) return current;
+        const explanation = pulse.explainFinding(findingId);
+        return explanation ? { ...current, [findingId]: explanation } : current;
+      });
+    },
+    [pulse],
+  );
+
+  /**
+   * The per-layer confidence breakdown for a finding's relationship.
+   *
+   * `pulse.relationshipConfidence` answers "where does the doubt actually
+   * live?" — it scores source quality, event reliability, metric coverage,
+   * timestamp alignment, the statistics, confounder control and replication
+   * separately, each from the subsystem that owns it, instead of collapsing
+   * them into one blended "moderate". It had no caller in the UI, so the
+   * disclosure titled "How this confidence was reached" listed the reasons and
+   * never showed which layer was the weak link — the one actionable part.
+   *
+   * A relationship needs two metrics. A method-split finding (one outcome, no
+   * exposure) has nothing to decompose, so no panel is built for it rather
+   * than decomposing against a fabricated second metric.
+   */
+  const [layers, setLayers] = useState<Record<string, CardLayers>>({});
+  const onRequestLayers = useCallback(
+    (findingId: string) => {
+      const finding = pulse.findings().find((candidate) => candidate.id === findingId);
+      if (!finding || finding.metricIds.length < 2) return;
+      const [outcomeMetricId, exposureMetricId] = finding.metricIds as [string, string];
+      setLayers((current) => {
+        if (current[findingId]) return current;
+        const report = pulse.relationshipConfidence({ outcomeMetricId, exposureMetricId });
+        return { ...current, [findingId]: { report, windowDays: CONFIDENCE_LAYER_WINDOW_DAYS } };
+      });
+    },
+    [pulse],
+  );
 
   // Once the evidence view has rendered the targeted record, bring it into
   // view. The effect runs after commit, when the anchor exists in the DOM.
@@ -513,6 +604,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
               onRecommendationOutcome={onRecommendationOutcome}
               onDesignExperiment={onDesignExperiment}
               onOpenAsk={() => openAsk()}
+              onClassifyMissingDay={onClassifyMissingDay}
               onChange={refresh}
             />
             <h2>This week</h2>
@@ -574,6 +666,10 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                   finding={finding}
                   onFeedback={onFeedback}
                   onDesignExperiment={onDesignExperiment}
+                  provenance={provenance[finding.id] ?? null}
+                  onRequestProvenance={onRequestProvenance}
+                  layers={layers[finding.id] ?? null}
+                  onRequestLayers={onRequestLayers}
                   highlight={
                     focusRequest !== null && focusRequest.destination === "insights" && focusRequest.findingId === finding.id
                   }
@@ -887,9 +983,24 @@ function ExperimentsPanel({
     () => pulse.hypotheses.list().filter((hypothesis) => hypothesis.status !== "abandoned"),
     [pulse, revision],
   );
+  // One run is one observation of a question. Where a question has been run
+  // more than once, the pooled answer — and whether the runs even belong in
+  // the same sentence — is the thing worth showing.
+  const metaAnalyses = useMemo(
+    () =>
+      hypotheses
+        .map((hypothesis) => ({ hypothesis, meta: pulse.metaAnalysis(hypothesis.id) }))
+        .filter((entry): entry is { hypothesis: (typeof hypotheses)[number]; meta: NonNullable<ReturnType<Pulse["metaAnalysis"]>> } => entry.meta !== null),
+    [hypotheses, pulse],
+  );
   /* eslint-enable react-hooks/exhaustive-deps */
   const [selectedHypothesisId, setSelectedHypothesisId] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  // Why a replication was refused, shown where the user asked for it. The
+  // engine refuses an unanalysed run, a run with no observed effect to size
+  // from, and a clash with another live run on the same metric — each of which
+  // is a real answer that must not vanish into a silent click.
+  const [replicationError, setReplicationError] = useState<string | null>(null);
   const selectedHypothesis = hypotheses.find((hypothesis) => hypothesis.id === (selectedHypothesisId || hypotheses[0]?.id));
   const selectedTemplate = templates.find((template) => template.id === (selectedTemplateId || templates[0]?.id));
   const resultById = new Map(results.map((result) => [result.experimentId, result]));
@@ -898,6 +1009,13 @@ function ExperimentsPanel({
   return (
     <section role="tabpanel" id="panel-experiments" aria-labelledby="tab-experiments" tabIndex={-1}>
       <h2>Personal experiments</h2>
+      {replicationError ? (
+        <div className="calendar__conflict" role="alert">
+          <p>
+            <strong>Replication not started:</strong> {replicationError}
+          </p>
+        </div>
+      ) : null}
       {calendar.entries.length > 0 ? (
         <div className="card">
           <p>
@@ -926,6 +1044,34 @@ function ExperimentsPanel({
               </ul>
             </div>
           ) : null}
+          {calendar.entries.some((entry) => entry.stopping) ? (
+            /*
+              A pre-registered rule has proven this run cannot answer its
+              question. The reason is what makes it actionable: a futility stop
+              is inconclusive (never refuted), an adherence stop names the days
+              that were missed, and a quality stop names the source that went
+              quiet. Without this the run would burn its remaining length
+              collecting data that could never have answered anything.
+            */
+            <div className="calendar__conflict" role="alert">
+              <p>
+                <strong>Stopped early by a pre-registered rule:</strong>
+              </p>
+              <ul>
+                {calendar.entries
+                  .filter((entry) => entry.stopping)
+                  .map((entry) => (
+                    <li key={entry.design.id}>
+                      <strong>{entry.design.title}</strong> — {entry.stopping!.reason}
+                      {entry.stopping!.rule === "futility"
+                        ? " Inconclusive, not refuted: this run did not find the effect, and it could not have."
+                        : null}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ) : null}
+
           {calendar.active.some((entry) => entry.todayCondition) ? (
             <ul>
               {calendar.active
@@ -961,8 +1107,55 @@ function ExperimentsPanel({
         </div>
       ) : null}
 
-      <section className="card" aria-labelledby="experiment-templates-heading">
-        <h3 id="experiment-templates-heading">Experiment templates</h3>
+      {metaAnalyses.length > 0 ? (
+        <section className="card" aria-labelledby="meta-analysis-heading">
+          <h3 id="meta-analysis-heading">Across repeated runs</h3>
+          <p className="muted">
+            A question is settled by how several runs of it agree. These pool the completed runs that share a
+            hypothesis, and refuse to average runs that disagree.
+          </p>
+          {metaAnalyses.map(({ hypothesis, meta }) => (
+            <article key={hypothesis.id} className="meta-analysis">
+              <h4>{hypothesis.outcomeMetricId}</h4>
+              <p>{meta.reading}</p>
+              <dl className="finding__stats">
+                <div>
+                  <dt>Runs pooled</dt>
+                  <dd>{meta.k}</dd>
+                </div>
+                <div>
+                  <dt>Pooled effect</dt>
+                  <dd>{meta.pooledEffect.toFixed(2)} SD</dd>
+                </div>
+                <div>
+                  <dt>95% interval</dt>
+                  <dd>
+                    {meta.ci95.low.toFixed(2)} to {meta.ci95.high.toFixed(2)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Agreement (I²)</dt>
+                  <dd>{Math.round(meta.i2 * 100)}%</dd>
+                </div>
+              </dl>
+              {meta.skipped.length > 0 ? (
+                <details>
+                  <summary>{meta.skipped.length} run(s) could not be pooled</summary>
+                  <ul>
+                    {meta.skipped.map((skip) => (
+                      <li key={skip.experimentId} className="muted">
+                        {skip.experimentId}: {skip.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+            </article>
+          ))}
+        </section>
+      ) : null}
+
+      <section className="card" aria-labelledby="experiment-templates-heading">        <h3 id="experiment-templates-heading">Experiment templates</h3>
         <p>
           Choose a tested structure for a hypothesis. Pulse records the template and version on the design so the run
           stays reproducible and auditable.
@@ -1107,6 +1300,50 @@ function ExperimentsPanel({
                       <li key={reason}>{reason}</li>
                     ))}
                   </ul>
+                  {/*
+                    How well the run followed its own protocol, stated next to
+                    the effect rather than left in an export. A verdict is not
+                    just the number, and a run that drifted is a different claim
+                    from a clean one even at the same effect size.
+                  */}
+                  {result.governance ? (
+                    <p className={`governance governance--${result.governance.flag}`}>
+                      <strong>Protocol:</strong> {result.governance.reading}
+                      {result.governance.total > 0 ? (
+                        <span className="muted">
+                          {" "}
+                          ({Object.entries(result.governance.counts)
+                            .filter(([, count]) => count > 0)
+                            .map(([kind, count]) => `${count} × ${kind.replace(/-/g, " ")}`)
+                            .join(", ")})
+                        </span>
+                      ) : null}
+                    </p>
+                  ) : null}
+                  {/*
+                    Replication (P1 #13). A single run is one observation of a
+                    question; the sample is re-derived from the effect this run
+                    actually observed, so a strong result needs fewer sessions
+                    and a weak one many more.
+                  */}
+                  <div className="actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          pulse.replicateExperiment(design.id, { startDate });
+                          setReplicationError(null);
+                        } catch (error) {
+                          setReplicationError(
+                            error instanceof Error ? error.message : "Could not replicate this run.",
+                          );
+                        }
+                        onChange();
+                      }}
+                    >
+                      Replicate this run
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <button

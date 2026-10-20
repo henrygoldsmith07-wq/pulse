@@ -20,6 +20,7 @@ import { afterPaint, renderBootFailure } from "../src/ui/boot.js";
 import { createHabitSameOriginConnector } from "../src/connectors/habit.js";
 import { createRapportSameOriginConnector } from "../src/connectors/rapport.js";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
+import { addDays } from "../src/events/time.js";
 import type { Pulse } from "../src/pulse.js";
 import type { Finding } from "../src/discovery/finding.js";
 import type { Hypothesis } from "../src/hypotheses/tracker.js";
@@ -262,9 +263,21 @@ describe("the app shell", () => {
       "Full measurement lineage",
       "Reliability profiles",
       "Research measurement loop",
+      "Pulse's report card on itself",
+      "What this data could have shown",
     ]) {
       expect(screen.getByRole("heading", { name: heading })).toBeTruthy();
     }
+
+    // The self-assessment surface must render the honest default rather than
+    // an empty section: with too little evidence every subsystem is ungraded,
+    // and that "not yet earned" state has to be visible, not implied.
+    expect(screen.getAllByText(/Not enough evidence|Strong|Moderate/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Not yet earned|Earned/).length).toBeGreaterThan(0);
+
+    // A null result and a blind scan must not look the same. This surface has
+    // to state what the data could detect, not only that nothing was found.
+    expect(screen.getAllByText(/Detectable effect|Not yet/).length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByLabelText("Ask Pulse"), { target: { value: "What changed this week?" } });
     fireEvent.click(screen.getByRole("button", { name: "Open Ask Pulse" }));
@@ -340,6 +353,164 @@ describe("the app shell", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Hypothesis library" }));
     expect(screen.getByRole("tab", { name: "Hypothesis library" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("heading", { name: "Personal causal hypothesis library" })).toBeTruthy();
+    cleanup();
+  });
+
+  it("surfaces a pre-registered stop decision on the calendar", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "ui-stopping" });
+    pulse.discover();
+    const hypothesis = pulse.proposeHypotheses()[0]!;
+    // An adherence floor real data cannot meet, on a run that has started and
+    // not finished: the rule must fire and the reason must reach the screen.
+    pulse.designExperiment(hypothesis.id, {
+      startDate: addDays(pulse.calendar().today, -20),
+      sessionsPerWeek: 4,
+      stopping: { adherence: { minAdherence: 0.99 } },
+    });
+
+    // Whatever the rules decide, the calendar and the module must agree — the
+    // defect this guards is the facade never evaluating them at all.
+    const entry = pulse.calendar().entries[0]!;
+    expect(entry.stopping).not.toBeNull();
+    expect(entry.stopping!.rule).toBe("adherence");
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Test/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Experiments" }));
+    expect(screen.getByText(/Stopped early by a pre-registered rule/)).toBeTruthy();
+    expect(screen.getByText(/adherence/i)).toBeTruthy();
+    cleanup();
+  });
+
+  it("persists a reported missing-day reason instead of discarding it", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "ui-missing-day" });
+    pulse.discover();
+    const hypothesis = pulse.proposeHypotheses()[0]!;
+    // A run with assigned days that have no measurement, so the panel offers
+    // a reason for them.
+    const design = pulse.designExperiment(hypothesis.id, {
+      startDate: addDays(pulse.calendar().today, -30),
+      sessionsPerWeek: 7,
+      minSamplePerCondition: 20,
+    });
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const reasonSelects = screen.queryAllByLabelText(/Reason for missing data on/);
+    if (reasonSelects.length === 0) {
+      // No invalid day in this synthetic window: nothing to report on.
+      cleanup();
+      return;
+    }
+
+    // The defect this guards: the dropdown wrote to local state and nothing
+    // else, so the answer vanished and the ledger stayed empty forever.
+    expect(pulse.listDeviations(design.id)).toHaveLength(0);
+    fireEvent.change(reasonSelects[0]!, { target: { value: "forgot" } });
+
+    const recorded = pulse.listDeviations(design.id);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.kind).toBe("missed-assigned");
+    expect(recorded[0]!.detail).toMatch(/measurement was missed/i);
+    cleanup();
+  });
+
+  it("never records a device or connector failure as the user's protocol breach", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "replication" });
+    pulse.discover();
+    const hypothesis = pulse.proposeHypotheses()[0]!;
+    const design = pulse.designExperiment(hypothesis.id, {
+      startDate: addDays(pulse.calendar().today, -30),
+      sessionsPerWeek: 7,
+      minSamplePerCondition: 20,
+    });
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const reasonSelects = screen.queryAllByLabelText(/Reason for missing data on/);
+    if (reasonSelects.length === 0) {
+      cleanup();
+      return;
+    }
+
+    // The person did what the design asked; the pipeline lost the reading.
+    fireEvent.change(reasonSelects[0]!, { target: { value: "connector-gap" } });
+    expect(pulse.listDeviations(design.id)).toHaveLength(0);
+    cleanup();
+  });
+
+  it("shows the full provenance chain when a finding asks why it is being shown", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "replication" });
+    pulse.discover();
+    const findings = pulse.findings();
+    if (findings.length === 0) {
+      cleanup();
+      return;
+    }
+    const finding = findings[0]!;
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const card = screen
+      .getAllByRole("article")
+      .find((entry) => entry.classList.contains("finding") && entry.textContent?.includes(finding.title))!;
+    expect(card).toBeDefined();
+
+    // The defect this guards: `explainFinding` had no caller in the UI, so the
+    // "Why am I seeing this?" disclosure rendered only its summary and the
+    // chain it promised never appeared.
+    const summary = within(card).getByText("Why am I seeing this?");
+    fireEvent.click(summary);
+
+    // The chain resolves to the connector version that actually read the data.
+    const expected = pulse.explainFinding(finding.id)!;
+    expect(expected.steps.length).toBeGreaterThan(0);
+    expect(within(card).getByText("Algorithm / version")).toBeTruthy();
+    expect(within(card).getByText(expected.steps.find((step) => step.label === "Connector")!.detail)).toBeTruthy();
+    cleanup();
+  });
+
+  it("shows where the doubt lives when a finding explains its confidence", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "replication" });
+    pulse.discover();
+    // A relationship needs two metrics to decompose; a method-split finding has
+    // nothing to break down.
+    const finding = pulse.findings().find((candidate) => candidate.metricIds.length >= 2);
+    if (!finding) {
+      cleanup();
+      return;
+    }
+
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const card = screen
+      .getAllByRole("article")
+      .find((entry) => entry.classList.contains("finding") && entry.textContent?.includes(finding.title))!;
+    expect(card).toBeDefined();
+
+    // The defect this guards: `relationshipConfidence` had no caller in the UI,
+    // so this disclosure listed reasons and never showed which layer was weak.
+    const summary = within(card).getByText("How this confidence was reached");
+    fireEvent.click(summary);
+
+    // Every layer the engine scores is rendered, named by its owning subsystem.
+    const expected = pulse.relationshipConfidence({
+      outcomeMetricId: finding.metricIds[0]!,
+      exposureMetricId: finding.metricIds[1]!,
+    });
+    expect(expected.layers.length).toBeGreaterThan(0);
+    expect(within(card).getByText("Statistical relationship")).toBeTruthy();
+    expect(within(card).getByText("Metric coverage")).toBeTruthy();
+    // An unassessable layer must say so rather than render as a zero.
+    expect(within(card).getAllByText(/Not assessable|[0-9]+%/).length).toBeGreaterThan(0);
     cleanup();
   });
 

@@ -229,15 +229,131 @@ export class DeviationLedger {
     for (const entry of this.entries) if (entry.designId === designId) counts[entry.kind] += 1;
     return counts;
   }
+
+  /**
+   * Replaces the ledger's contents from persisted state, preserving the stored
+   * sequence so a restored ledger orders same-day entries exactly as it did
+   * before the reload. Entries are validated on the way in rather than trusted:
+   * a stored record may have been written by an older version of this code, and
+   * an unknown kind would otherwise deflate every severity count in silence.
+   */
+  restore(entries: readonly DeviationEntry[]): void {
+    const restored: DeviationEntry[] = [];
+    let maxSeq = 0;
+    for (const entry of entries) {
+      if (!entry.designId || !entry.date) continue;
+      if (!DEVIATION_SEVERITY_ORDER.includes(entry.kind)) continue;
+      const seq = Number.isFinite(entry.seq) ? entry.seq : restored.length + 1;
+      maxSeq = Math.max(maxSeq, seq);
+      restored.push({ ...entry, detail: entry.detail ?? "", seq });
+    }
+    this.entries = restored;
+    this.nextSeq = maxSeq + 1;
+  }
+
+  /** Every entry as plain data, for persistence. */
+  snapshot(): DeviationEntry[] {
+    return this.entries.map((entry) => ({ ...entry }));
+  }
+}
+
+/**
+ * Input for deriving the deviations a machine can see for itself. Everything a
+ * human has to volunteer (a condition mismatch, "I did the wrong thing") is
+ * absent by construction — those are only ever `DeviationLedger` entries.
+ */
+export interface DerivationInput {
+  designId: string;
+  /** Every date the design assigns a condition, in the analysed window. */
+  assignedDates: readonly string[];
+  /** Assignment dates that received at least one session. */
+  observedDates: readonly string[];
+  /** Assignment dates for sessions recorded outside the analysed window. */
+  outOfWindowDates: readonly string[];
+  /** Dates the design assigns no condition at all — baseline and washout. */
+  nullConditionDates: readonly string[];
+  /**
+   * The day the analysis is being taken. An assigned day still in the future
+   * has not been missed yet, so it is never counted as one.
+   */
+  asOf: string;
+}
+
+/**
+ * Derives the deviations that are provable from the schedule and the sessions
+ * alone, with no user input.
+ *
+ * This exists because the deviation report otherwise reads a ledger that only
+ * a human writes to, and a run nobody complained about therefore reported
+ * "ran clean" — a claim about discipline that was really a claim about the
+ * absence of complaints. Three of the four kinds are observable: an assigned
+ * day with no session is `missed-assigned`, a session whose assignment day
+ * falls outside the window is `session-outside-window`, and a session landing
+ * on a baseline or washout day is `null-condition-session`.
+ *
+ * `condition-mismatch` is deliberately NOT derived. The metric observations do
+ * not carry which condition the person actually followed, so inferring a
+ * mismatch would be inventing the very evidence this report is supposed to
+ * weigh. It stays a human-reported entry.
+ */
+export function deriveDeviations(input: DerivationInput): DeviationEntry[] {
+  const observed = new Set(input.observedDates);
+  const nullDays = new Set(input.nullConditionDates);
+  const entries: Omit<DeviationEntry, "seq">[] = [];
+
+  // Only days that have actually happened can have been missed. Comparing
+  // against a future end date would invent failures for days not yet lived.
+  for (const date of [...new Set(input.assignedDates)].sort()) {
+    if (date > input.asOf) continue;
+    if (!observed.has(date)) {
+      entries.push({ designId: input.designId, date, kind: "missed-assigned", detail: "No session recorded on an assigned day." });
+    }
+  }
+
+  for (const date of [...new Set(input.outOfWindowDates)].sort()) {
+    entries.push({ designId: input.designId, date, kind: "session-outside-window", detail: "Session recorded outside the analysed window." });
+  }
+
+  for (const date of [...new Set(input.observedDates)].sort()) {
+    if (nullDays.has(date)) {
+      entries.push({ designId: input.designId, date, kind: "null-condition-session", detail: "Session recorded on a baseline or washout day, which assigns no condition." });
+    }
+  }
+
+  return entries
+    .sort((a, b) => a.date.localeCompare(b.date) || DEVIATION_SEVERITY_ORDER.indexOf(a.kind) - DEVIATION_SEVERITY_ORDER.indexOf(b.kind))
+    .map((entry, index) => ({ ...entry, seq: index + 1 }));
+}
+
+/**
+ * Combines what a person reported with what the data proves, keeping one entry
+ * per (date, kind). The reported entry wins a collision because it carries the
+ * human's own detail — a duplicate machine line would inflate the severity
+ * count without adding anything.
+ */
+export function mergeDeviationEntries(
+  recorded: readonly DeviationEntry[],
+  derived: readonly DeviationEntry[],
+): DeviationEntry[] {
+  const seen = new Set(recorded.map((entry) => `${entry.designId}|${entry.date}|${entry.kind}`));
+  const merged = [...recorded];
+  for (const entry of derived) {
+    const key = `${entry.designId}|${entry.date}|${entry.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(entry);
+  }
+  return merged;
 }
 
 /** Summarises one design's deviations against its schedule; the reading is the honest sentence a UI shows verbatim. Absolute counts rather than rates: over a run of a few weeks "three bad days" means roughly the same thing everywhere, while a rate threshold would quietly excuse a lot on a long run. */
 export function deviationReport(
-  ledger: DeviationLedger,
+  entries: readonly DeviationEntry[],
   design: Pick<ExperimentDesign, "id" | "title">,
   schedule: readonly Assignment[],
 ): DeviationReport {
-  const counts = ledger.countByKind(design.id);
+  const counts = Object.fromEntries(DEVIATION_SEVERITY_ORDER.map((kind) => [kind, 0])) as Record<DeviationKind, number>;
+  for (const entry of entries) if (entry.designId === design.id) counts[entry.kind] += 1;
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
   const worstKind = DEVIATION_SEVERITY_ORDER.find((kind) => counts[kind] > 0) ?? null;
   const assignedDays = schedule.filter((assignment) => assignment.condition !== null).length;
@@ -246,7 +362,7 @@ export function deviationReport(
 
   const reading =
     total === 0
-      ? `"${design.title}" ran clean: no protocol deviations across ${assignedDays} assigned days.`
+      ? `"${design.title}" ran clean: no protocol deviations across ${assignedDays} assigned days. Missed days, out-of-window sessions and sessions on no-condition days are checked from the schedule itself; a condition followed on the wrong day is only counted if it was reported.`
       : flag === "compromised"
         ? `"${design.title}" logged ${total} deviations across ${assignedDays} assigned days, worst kind ${worstKind} — treat the contrast as compromised until these are explained.`
         : `"${design.title}" logged ${total} deviation${total === 1 ? "" : "s"} across ${assignedDays} assigned days, worst kind ${worstKind} — readable, but read them before trusting the effect size.`;

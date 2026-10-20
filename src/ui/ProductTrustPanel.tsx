@@ -3,8 +3,7 @@ import type { Pulse } from "../pulse.js";
 import type { Finding } from "../discovery/finding.js";
 import { ReplicationLedger } from "../discovery/replication.js";
 import { buildReplicationSchedule } from "../discovery/replication-schedule.js";
-import { detectInvalidExperimentDays, MISSING_DATA_REASONS, type MissingDataReason } from "../experiments/data-quality.js";
-import type { InsightCollection } from "../history/insight-collections.js";
+import { detectInvalidExperimentDays, MISSING_DATA_REASONS, type MissingDataReason } from "../experiments/data-quality.js";import type { InsightCollection } from "../history/insight-collections.js";
 import { buildReliabilityProfiles, type ReliabilityProfile } from "../quality/profiles.js";
 import type { SourceQuality } from "../quality/score.js";
 import type { Recommendation } from "../recommendations/rank.js";
@@ -12,6 +11,8 @@ import type { RecommendationResponse } from "../recommendations/value.js";
 import type { DiscoveryReport } from "../discovery/engine.js";
 import type { DiscoveryInboxItem } from "../discovery/inbox.js";
 import type { TodayBrief, TodayMatter } from "../reports/today.js";
+import type { SelfAssessment } from "../evaluate/self-assessment.js";
+import type { ScanSensitivity } from "../reports/sensitivity.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
 
@@ -29,6 +30,12 @@ export interface ProductTrustPanelProps {
   onRecommendationOutcome: (recommendationId: string, helped: boolean) => void;
   onDesignExperiment: (finding: Finding) => void;
   onOpenAsk: () => void;
+  /**
+   * Records why a day has no measurement. Persisted as a protocol deviation
+   * when the reason means the design was not followed, which is the one
+   * deviation no machine can derive — see `deviationKindForReason`.
+   */
+  onClassifyMissingDay: (designId: string, date: string, reason: MissingDataReason) => void;
   onChange: () => void;
 }
 
@@ -46,6 +53,7 @@ export function ProductTrustPanel({
   onRecommendationOutcome,
   onDesignExperiment,
   onOpenAsk,
+  onClassifyMissingDay,
   onChange,
 }: ProductTrustPanelProps): React.JSX.Element {
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
@@ -70,6 +78,14 @@ export function ProductTrustPanel({
   const results = useMemo(() => pulse.experimentResultsList(), [pulse, revision]);
   const measurement = useMemo(() => pulse.events()[0], [pulse, revision]);
   const collections = useMemo(() => pulse.insightCollections.list(), [pulse, revision]);
+  // Pulse's report card on itself. This is the surface that lets a user check
+  // whether the engine has earned the right to advise them, subsystem by
+  // subsystem, instead of having to take the advice on faith.
+  const selfAssessment = useMemo(() => pulse.selfAssessment(), [pulse, revision]);
+  // A true negative and a blind scan look identical, so the panel states what
+  // this dataset could actually have detected. Without it, an honest "nothing
+  // survived correction" is indistinguishable from a broken engine.
+  const sensitivity = useMemo(() => pulse.scanSensitivity(), [pulse, revision]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
   const primaryFinding = findings.find((finding) => finding.replicationStatus !== "contradicted") ?? findings[0];
@@ -273,13 +289,21 @@ export function ProductTrustPanel({
           {designs.length ? designs.slice(0, 2).map((design) => {
             const invalid = invalidDays.filter((day) => day.title === design.title);
             const result = results.find((candidate) => candidate.experimentId === design.id);
-            return <div className="experiment-row" key={design.id}><div className="section-heading"><div><strong>{design.title}</strong><span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span></div><span className="pill">{result?.verdict ?? "running"}</span></div>{invalid.slice(0, 2).map((day) => <div className="invalid-day" key={day.date}><span>{day.date} · condition {day.condition}</span><select aria-label={`Reason for missing data on ${day.date}`} value={classifiedDays[day.date] ?? day.defaultClassification} onChange={(event) => setClassifiedDays((current) => ({ ...current, [day.date]: event.target.value as MissingDataReason }))}>{MISSING_DATA_REASONS.map((reason) => <option key={reason.id} value={reason.id}>{reason.label}</option>)}</select></div>)}</div>;
+            return <div className="experiment-row" key={design.id}><div className="section-heading"><div><strong>{design.title}</strong><span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span></div><span className="pill">{result?.verdict ?? "running"}</span></div>{invalid.slice(0, 2).map((day) => <div className="invalid-day" key={day.date}><span>{day.date} · condition {day.condition}</span><select aria-label={`Reason for missing data on ${day.date}`} value={classifiedDays[day.date] ?? day.defaultClassification} onChange={(event) => { const reason = event.target.value as MissingDataReason; setClassifiedDays((current) => ({ ...current, [day.date]: reason })); onClassifyMissingDay(design.id, day.date, reason); }}>{MISSING_DATA_REASONS.map((reason) => <option key={reason.id} value={reason.id}>{reason.label}</option>)}</select></div>)}</div>;
           }) : <p className="empty-inline">Start an experiment to detect invalid days before analysis.</p>}
         </TrustSection>
 
         <TrustSection title="Reliability profiles" kicker="Quality is explained by source and device">
           <ReliabilityList label="Sources" profiles={profiles.sources.slice(0, 3)} />
           <ReliabilityList label="Devices" profiles={profiles.devices.slice(0, 3)} />
+        </TrustSection>
+
+        <TrustSection title="Pulse's report card on itself" kicker="Where it has earned the right to advise you — and where it hasn't">
+          <SelfAssessmentCard report={selfAssessment} />
+        </TrustSection>
+
+        <TrustSection title="What this data could have shown" kicker="Telling 'no effect' apart from 'not yet visible'">
+          <ScanSensitivityCard report={sensitivity} />
         </TrustSection>
 
         <TrustSection title="Research measurement loop" kicker="Instrumented now; live-user results stay honest">
@@ -387,8 +411,132 @@ function TrustSection({ title, kicker, children }: { title: string; kicker: stri
   return <section className="trust-section"><div className="section-heading"><div><p className="eyebrow">{kicker}</p><h3>{title}</h3></div></div>{children}</section>;
 }
 
-function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {
-  return <div className="reliability-list"><h4>{label}</h4>{profiles.length ? profiles.map((profile) => <div className="reliability-row" key={`${profile.kind}-${profile.id}`}><div><strong>{profile.name}</strong><span className="muted">{profile.eventCount} events · {profile.status}</span></div>{profile.score === null ? <span className="pill">Unrated</span> : <span className="reliability-score">{Math.round(profile.score * 100)}%</span>}</div>) : <p className="empty-inline">No profiles available yet.</p>}</div>;
+/**
+ * Pulse's grades for itself. `insufficient-evidence` is the honest default and
+ * is shown as plainly as a strong grade — the point of the surface is that a
+ * user can see the engine withhold confidence from itself, so an ungraded
+ * subsystem must never read as a pass.
+ */
+function SelfAssessmentCard({ report }: { report: SelfAssessment }): React.JSX.Element {
+  const gradeLabel: Record<string, string> = {
+    strong: "Strong",
+    moderate: "Moderate",
+    weak: "Weak",
+    "insufficient-evidence": "Not enough evidence",
+  };
+  const totals = report.totals;
+  return (
+    <div className="self-assessment">
+      <p className="muted">{report.reading}</p>
+      <div className="study-grid">
+        <StudyMetric label="Predictions resolved" value={String(totals.predictionsResolved)} detail={totals.predictionMae === null ? "No error estimate yet" : `MAE ${totals.predictionMae.toFixed(2)}`} />
+        <StudyMetric label="Calibration" value={totals.calibrationScore === null ? "—" : `${Math.round(totals.calibrationScore * 100)}%`} detail="How well stated certainty matched outcomes" />
+        <StudyMetric label="Insights replicated" value={totals.insightReplicationRate === null ? "—" : `${Math.round(totals.insightReplicationRate * 100)}%`} detail={`${Math.round((totals.insightReversalRate ?? 0) * 100)}% later reversed`} />
+        <StudyMetric label="Experiments completed" value={String(totals.experimentsCompleted)} detail={`${totals.experimentsSupported} supported · ${totals.experimentsRefuted} refuted`} />
+      </div>
+      {report.subsystems.length ? (
+        <div className="self-assessment__scroll">
+        <table className="self-assessment__table">
+          <caption className="muted">Grades are per subsystem and fail closed: below the evidence floor Pulse reports that it cannot yet judge itself rather than guessing.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Subsystem</th>
+              <th scope="col">Predictions</th>
+              <th scope="col">Advice outcomes</th>
+              <th scope="col">Insight stability</th>
+              <th scope="col">Experiments</th>
+              <th scope="col">Right to advise</th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.subsystems.map((subsystem) => (
+              <tr key={subsystem.subsystem}>
+                <th scope="row">{subsystem.subsystem}</th>
+                <td>{gradeLabel[subsystem.predictions.grade] ?? subsystem.predictions.grade}</td>
+                <td>{gradeLabel[subsystem.recommendations.grade] ?? subsystem.recommendations.grade}</td>
+                <td>{gradeLabel[subsystem.insights.grade] ?? subsystem.insights.grade}</td>
+                <td>{gradeLabel[subsystem.experiments.grade] ?? subsystem.experiments.grade}</td>
+                <td>
+                  <span className={subsystem.canRecommend.allowed ? "pill pill--confidence-high" : "pill"}>
+                    {subsystem.canRecommend.allowed ? "Earned" : "Not yet earned"}
+                  </span>
+                  <small className="muted">{subsystem.canRecommend.reason}</small>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        </div>
+      ) : (
+        <p className="empty-inline">No subsystem has recorded enough to grade yet. Until then Pulse treats its own advice as unproven.</p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * What the last scan could actually have found.
+ *
+ * The single most dangerous ambiguity in an honest analytics product: "I
+ * checked and there is no effect" and "I could never have seen one" both
+ * render as an empty list. This card states the smallest effect each outcome's
+ * data could have detected at the scan's own floor, so a null result can be
+ * read as informative rather than as the engine failing silently.
+ *
+ * The power shown is a best case — it assumes the days split evenly between
+ * the two sides of a comparison, and the copy says so rather than quoting it
+ * as an achieved figure.
+ */
+function ScanSensitivityCard({ report }: { report: ScanSensitivity }): React.JSX.Element {
+  if (report.outcomes.length === 0) {
+    return <p className="empty-inline">No outcome metric has any data yet, so there is nothing to size up. Connect a source or import a file and this will say what the data can detect.</p>;
+  }
+  return (
+    <div className="sensitivity">
+      <p className="muted">{report.reading}</p>
+      <div className="self-assessment__scroll">
+        <table className="self-assessment__table">
+          <caption className="muted">
+            Detectable effect is the smallest standardised difference ({report.power * 100}% power) this many days could
+            find, assuming the days split evenly across the two sides — a best case, so a real split detects less.
+            Pulse publishes nothing below {report.effectFloor} SD.
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Outcome</th>
+              <th scope="col">Days</th>
+              <th scope="col">Detectable effect</th>
+              <th scope="col">Can see the floor?</th>
+              <th scope="col">More days needed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.outcomes.map((outcome) => (
+              <tr key={outcome.metricId}>
+                <th scope="row">{outcome.metricName}</th>
+                <td>{outcome.observedDays}</td>
+                <td>{Number.isFinite(outcome.detectableEffect) ? `${outcome.detectableEffect.toFixed(2)} SD` : "—"}</td>
+                <td>
+                  <span className={outcome.canDetectFloor ? "pill pill--confidence-high" : "pill"}>
+                    {outcome.canDetectFloor ? "Yes" : "Not yet"}
+                  </span>
+                </td>
+                <td>{outcome.canDetectFloor ? "—" : `~${outcome.daysNeededForFloor}`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted sensitivity__note">
+        {report.blindOutcomeIds.length === 0
+          ? "Every outcome here is measured well enough that a null result means something."
+          : `On ${report.blindOutcomeIds.length} outcome${report.blindOutcomeIds.length === 1 ? "" : "s"}, a null result means "not yet visible" rather than "no effect" — keep collecting, and Pulse will say when that changes.`}
+      </p>
+    </div>
+  );
+}
+
+function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {  return <div className="reliability-list"><h4>{label}</h4>{profiles.length ? profiles.map((profile) => <div className="reliability-row" key={`${profile.kind}-${profile.id}`}><div><strong>{profile.name}</strong><span className="muted">{profile.eventCount} events · {profile.status}</span></div>{profile.score === null ? <span className="pill">Unrated</span> : <span className="reliability-score">{Math.round(profile.score * 100)}%</span>}</div>) : <p className="empty-inline">No profiles available yet.</p>}</div>;
 }
 
 function StudyMetric({ label, value, detail }: { label: string; value: string; detail: string }): React.JSX.Element {

@@ -14,6 +14,39 @@ export const MISSING_DATA_REASONS = [
 
 export type MissingDataReason = (typeof MISSING_DATA_REASONS)[number]["id"];
 
+/**
+ * Which missing-data reasons mean the protocol was not followed, and which are
+ * the pipeline's fault.
+ *
+ * The distinction is load-bearing, because conflating the two makes the
+ * governance report useless in both directions. `travel` and `illness` are days
+ * the person reports as not comparable to the rest — the routine changed, so
+ * the contrast does not mean what it was designed to mean. `forgot` is the
+ * person not carrying out the assignment.
+ *
+ * `device-off` and `connector-gap` are deliberately excluded: the person did
+ * what the design asked and the measurement was lost anyway. That is a
+ * data-quality failure, and `stopping.ts` already scores it on its own
+ * dimension — blaming adherence for it would penalise the user for a broken
+ * pipeline. `other` is excluded because a label that says nothing supports no
+ * inference, and inferring anyway is exactly the dishonesty this guards.
+ */
+const DEVIATION_REASONS: Readonly<Record<string, "missed-assigned">> = {
+  travel: "missed-assigned",
+  illness: "missed-assigned",
+  forgot: "missed-assigned",
+};
+
+/** The deviation kind a reported reason implies, or null when it implies none. */
+export function deviationKindForReason(reason: MissingDataReason): "missed-assigned" | null {
+  return DEVIATION_REASONS[reason] ?? null;
+}
+
+/** The plain-language detail stored on the ledger entry, so the export explains itself. */
+export function deviationDetailForReason(reason: MissingDataReason): string {
+  return MISSING_DATA_REASONS.find((entry) => entry.id === reason)?.detail ?? "A reason was recorded by the user.";
+}
+
 export interface InvalidExperimentDay {
   date: string;
   condition: Assignment["condition"];

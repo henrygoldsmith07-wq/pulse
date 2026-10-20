@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Pulse â€” the engine faÃ§ade.
  *
  * Wires the core loop together:
@@ -43,15 +43,18 @@ import {
 import type { Finding } from "./discovery/finding.js";
 import { HypothesisTracker, type Hypothesis } from "./hypotheses/tracker.js";
 import {
+  assignmentDateForOutcome,
   designExperiment,
   extendedAssignments,
   replicateDesign,
   type DesignOptions,
   type ExperimentDesign,
 } from "./experiments/design.js";
+import { observationsFor } from "./metrics/compute.js";
 import {
   assertUnchanged,
   deviationReport,
+  mergeDeviationEntries,
   type DeviationEntry,
 } from "./experiments/governance.js";
 import { metaAnalyse, type MetaAnalysis, type MetaRun } from "./experiments/meta.js";
@@ -64,6 +67,7 @@ import {
 import { analyseExperiment, type ExperimentResult } from "./experiments/analysis.js";
 import { ExperimentLayer, type ExperimentStoreAdapter } from "./experiments/layer.js";
 import {
+  adaptiveEndDate,
   buildCalendar,
   ExperimentConflictError,
   findSameMetricOverlaps,
@@ -71,12 +75,14 @@ import {
   MutuallyExclusiveConflictError,
   type ExperimentCalendar,
 } from "./experiments/calendar.js";
+import { evaluateStopping, type StopDecision } from "./experiments/stopping.js";
 import { rankRecommendations, type Recommendation } from "./recommendations/rank.js";
 import { CalibrationLedger, type CalibrationAdapter } from "./history/calibration.js";
 import { ForqOutcomeLedger, type ForqOutcomeAdapter } from "./forq/ledger.js";
 import { forqOutcomeReport, type ForqOutcomeReport } from "./forq/insights.js";
 import { computeRelationshipConfidence } from "./confidence/layers.js";
 import { selfAssess, type SelfAssessment } from "./evaluate/self-assessment.js";
+import { assessScanSensitivity, type ScanSensitivity } from "./reports/sensitivity.js";
 import { evaluateOutcomeFromStore } from "./recommendations/evaluate.js";
 import { StudyRunner, chainAnalysis, type StudyAdapter, type StudyStatus } from "./study/runner.js";
 import { protocolFingerprint, STUDY_PROTOCOL, type ProtocolDoc } from "./study/protocol.js";
@@ -966,9 +972,18 @@ export class Pulse {
       now: this.now,
     });
     // The deviation reading travels with the result so the UI can show the
-    // run's discipline next to its effect â€” a verdict is not just the number.
+    // run's discipline next to its effect — a verdict is not just the number.
+    // It merges what the analysis proved from the schedule (missed days,
+    // out-of-window sessions, sessions on no-condition days) with what the
+    // person reported (a condition followed on the wrong day, which no metric
+    // observation can see). Reporting only the human entries let a run with no
+    // complaints describe itself as a run with no deviations.
+    const mergedDeviations = mergeDeviationEntries(
+      this.experimentLayer.deviations.list(design.id),
+      result.deviations ?? [],
+    );
     result.governance = deviationReport(
-      this.experimentLayer.deviations,
+      mergedDeviations,
       design,
       extendedAssignments(design, result.effectiveEndDate ?? design.endDate),
     );
@@ -1111,8 +1126,50 @@ export class Pulse {
 
   // --- EXPERIMENT CALENDAR -------------------------------------------------
 
+  /**
+   * The experiment calendar.
+   *
+   * Two things are computed here rather than by the caller, because both need
+   * the live event store and this is the only place that has it:
+   *
+   * - **Adaptive end dates (P1 #4).** A scheduled end is a guess about how fast
+   *   the person records sessions. The projection re-derives the end from the
+   *   observed rate, so a slow run extends (never early, hard-capped) instead
+   *   of quietly ending short of its planned sample.
+   * - **Live stopping decisions (P1 #5).** A pre-registered rule can prove a
+   *   run cannot answer its question — conditional power below the futility
+   *   floor, projected adherence below the floor with no recovery left, or the
+   *   worst source's quality collapsed. Evaluating them here is what stops a
+   *   doomed run burning its remaining length collecting data that never could
+   *   have answered anything.
+   *
+   * Nothing is spontaneous: only rules stored on the design at registration are
+   * consulted, so a rule that appears after the run started has no voice.
+   */
   calendar(): ExperimentCalendar {
-    return buildCalendar(this.listDesigns(), this.experimentResultsList(), localDate(this.now(), this.timezone));
+    const today = localDate(this.now(), this.timezone);
+    const events = this.store.all();
+    const results = this.experimentResultsList();
+    const analysed = new Set(results.map((result) => result.experimentId));
+
+    const projectedEnds = new Map<string, string>();
+    const stoppingByDesign = new Map<string, StopDecision>();
+
+    for (const design of this.listDesigns()) {
+      // A finished run is the analysis's job, not a projection's: re-projecting
+      // an analysed design would rewrite history.
+      if (analysed.has(design.id)) continue;
+      const definition = this.registry.require(design.targetMetricId);
+      const observationDates = observationsFor(events, definition).map((observation) =>
+        assignmentDateForOutcome(design, observation.localDate),
+      );
+      projectedEnds.set(design.id, adaptiveEndDate(design, observationDates, today));
+
+      const stop = evaluateStopping(design, events, { registry: this.registry, today, timezone: this.timezone, nowMs: this.now() });
+      if (stop) stoppingByDesign.set(design.id, stop);
+    }
+
+    return buildCalendar(this.listDesigns(), results, today, projectedEnds, stoppingByDesign);
   }
 
   // --- LEARN ------------------------------------------------------------
@@ -1355,6 +1412,23 @@ export class Pulse {
    */
   selfAssessment(): SelfAssessment {
     return selfAssess(this);
+  }
+
+  /**
+   * What the last scan could actually have found.
+   *
+   * A true negative and a blind scan look identical to a user, and that is the
+   * most dangerous ambiguity this product has: it enforces an effect-size
+   * floor, corrects across a family of questions and holds data out for
+   * replication, so on a few weeks of data the honest output is often
+   * "nothing" — which is also what a broken product shows. This states, per
+   * outcome, the smallest effect the available days could have detected, so
+   * "no effect found" can be told apart from "no effect was visible".
+   */
+  scanSensitivity(): ScanSensitivity {
+    return assessScanSensitivity(this.store.all(), this.registry, {
+      effectFloor: this.discover().effectFloor,
+    });
   }
 
   /**

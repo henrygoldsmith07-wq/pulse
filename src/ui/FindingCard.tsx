@@ -14,6 +14,8 @@
 
 import type { Finding, ReplicationStatus } from "../discovery/finding.js";
 import { uncertaintySummary, type ConfidenceLevel } from "../statistics/confidence.js";
+import type { ProvenanceExplanation } from "../provenance/explain.js";
+import type { LayeredConfidence } from "../confidence/layers.js";
 
 const EVIDENCE_LABEL: Record<Finding["evidenceClass"], string> = {
   observation: "Observation",
@@ -46,6 +48,32 @@ export interface FindingCardProps {
   onDesignExperiment?: (finding: Finding) => void;
   /** When true the card flashes briefly — used when a search hit jumps here. */
   highlight?: boolean;
+  /**
+   * The full provenance chain for this finding, when it has been requested.
+   * Absent until the "Why am I seeing this?" disclosure is opened, because
+   * building it filters the whole event store.
+   */
+  provenance?: ProvenanceExplanation | null;
+  /** Asks the owner to build the provenance chain; fired on first open only. */
+  onRequestProvenance?: (findingId: string) => void;
+  /**
+   * The per-layer confidence breakdown for this relationship, when requested.
+   * Absent until "How this confidence was reached" is opened, for the same
+   * reason: it reads the whole event store.
+   */
+  layers?: CardLayers | null;
+  /** Asks the owner to build the layered breakdown; fired on first open only. */
+  onRequestLayers?: (findingId: string) => void;
+}
+
+/**
+ * The layered confidence as the card needs it: the report plus the window it
+ * was measured over, which the caption states so the percentages are not
+ * floating without a period.
+ */
+export interface CardLayers {
+  report: LayeredConfidence;
+  windowDays: number;
 }
 
 export function FindingCard({
@@ -53,6 +81,10 @@ export function FindingCard({
   onFeedback,
   onDesignExperiment,
   highlight = false,
+  provenance = null,
+  onRequestProvenance,
+  layers = null,
+  onRequestLayers,
 }: FindingCardProps): React.JSX.Element {
   const uncontrolled = finding.confounders.filter((confounder) => confounder.status === "uncontrolled");
   const headingId = `finding-title-${finding.id}`;
@@ -175,8 +207,25 @@ export function FindingCard({
         )}
       </details>
 
+      {/*
+        The summary carries the request, not the `details` element: the `toggle`
+        event does not fire on every synthetic click path, and a panel that only
+        works in a real browser is a panel that cannot be tested. Clicking the
+        summary is what opens it anyway.
+
+        This one asks for the layered breakdown on first open rather than up
+        front: it reads the whole event store per relationship, and a page of
+        findings would pay that cost for a panel nobody had asked to see.
+      */}
       <details className="finding__detail">
-        <summary>How this confidence was reached</summary>
+        <summary
+          onClick={() => onRequestLayers?.(finding.id)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") onRequestLayers?.(finding.id);
+          }}
+        >
+          How this confidence was reached
+        </summary>
         <ul>
           {finding.confidence.reasons.map((reason) => (
             <li key={reason}>{reason}</li>
@@ -194,10 +243,66 @@ export function FindingCard({
             </ul>
           </>
         ) : null}
+        {/*
+          Where the doubt actually lives. One blended "moderate confidence"
+          hides whether the weakness is the data, the measurement, the
+          statistics or the replication — and only one of those is worth acting
+          on. Each layer is scored by the subsystem that owns it, and a layer
+          that cannot be assessed is shown as unassessable rather than as 50%.
+        */}
+        {layers ? (
+          <div className="confidence-layers">
+            <p className="muted">{layers.report.reading}</p>
+            <table className="confidence-layers__table">
+              <caption className="muted">
+                Each layer is scored by the subsystem that owns it, over the last{" "}
+                {layers.windowDays} days. A layer with no evidence says so instead of scoring zero.
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Layer</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Basis</th>
+                </tr>
+              </thead>
+              <tbody>
+                {layers.report.layers.map((layer) => (
+                  <tr
+                    key={layer.id}
+                    className={layers.report.weakest?.id === layer.id ? "confidence-layers__weakest" : undefined}
+                  >
+                    <th scope="row">{layer.label}</th>
+                    <td>{layer.score === null ? "Not assessable" : `${Math.round(layer.score * 100)}%`}</td>
+                    <td>
+                      {layer.basis.map((line) => (
+                        <span key={line} className="muted">
+                          {line}
+                        </span>
+                      ))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
       </details>
 
+      {/*
+        The summary carries the request, not the `details` element: the `toggle`
+        event does not fire on every synthetic click path, and a panel that
+        only works in a real browser is a panel that cannot be tested. Clicking
+        the summary is what opens it anyway.
+      */}
       <details className="finding__detail">
-        <summary>Why am I seeing this?</summary>
+        <summary
+          onClick={() => onRequestProvenance?.(finding.id)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") onRequestProvenance?.(finding.id);
+          }}
+        >
+          Why am I seeing this?
+        </summary>
         <p className="muted">
           Samples: {finding.sampleDescription} · Effect magnitude: {finding.effect.magnitude} · Consistency:{" "}
           {finding.counterfactual ? finding.counterfactual.verdict : "unknown"} · Evidence: {finding.evidenceClass} · Confidence {finding.confidence.level}
@@ -206,6 +311,24 @@ export function FindingCard({
         <p className="muted">
           Samples are distinct sittings (2-hour bands), not raw rows. Missing days are not counted as zero. Proprietary vendor scores (Readiness, Body Battery) are never pooled.
         </p>
+        {/*
+          The full provenance chain — metric, source, connector, the actual
+          source record IDs, ingest time, units, transformation, algorithm
+          version, freshness and the confidence reasoning. It is requested only
+          when this disclosure is first opened, because building it filters the
+          whole event store and a page of findings would otherwise pay that cost
+          for a panel nobody had asked to see.
+        */}
+        {provenance ? (
+          <dl className="finding__provenance">
+            {provenance.steps.map((step) => (
+              <div key={`${step.label}:${step.detail}`}>
+                <dt>{step.label}</dt>
+                <dd>{step.detail}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
       </details>
 
       {finding.nextAction ? (
