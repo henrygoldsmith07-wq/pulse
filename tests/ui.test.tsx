@@ -328,6 +328,31 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("shows where the data gets thin on demand — gaps first, never eagerly", () => {
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+    expect(screen.getByRole("heading", { name: "Longitudinal reliability" })).toBeTruthy();
+    // The engine already knows the diagnosis, but the card stays a closed
+    // disclosure until the user asks: scanning the whole store for an
+    // unopened panel would trade startup time for nothing.
+    expect(screen.queryByText(/missing days across/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show longitudinal diagnostics" }));
+    const report = pulse.longitudinalDiagnostics();
+    if (report.totalMissingDays > 0) {
+      expect(screen.getByText(/missing days across \d+ gaps/)).toBeTruthy();
+      expect(screen.getByText(/Longest gap:/)).toBeTruthy();
+    } else {
+      expect(screen.getByText(/No multi-day gaps detected/)).toBeTruthy();
+    }
+    // Whatever the seed produced — gaps, late syncs, travel, DST — the card
+    // reads the same strings the engine computed, not a paraphrase.
+    for (const line of report.diagnostics) {
+      expect(screen.getByText(line)).toBeTruthy();
+    }
+    cleanup();
+  });
+
   it("exposes primary tabs with correct roles, plus contextual secondary tabs", () => {
     render(<App pulse={pulse} />);
     // Today is active by default; only the four primary tabs are present.

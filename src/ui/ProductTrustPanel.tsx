@@ -13,6 +13,7 @@ import type { DiscoveryInboxItem } from "../discovery/inbox.js";
 import type { TodayBrief, TodayMatter } from "../reports/today.js";
 import type { SelfAssessment } from "../evaluate/self-assessment.js";
 import type { ScanSensitivity } from "../reports/sensitivity.js";
+import type { LongitudinalDiagnostics } from "../quality/longitudinal.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
 
@@ -58,6 +59,7 @@ export function ProductTrustPanel({
 }: ProductTrustPanelProps): React.JSX.Element {
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
   const [lineageOpen, setLineageOpen] = useState(false);
+  const [longitudinalOpen, setLongitudinalOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [classifiedDays, setClassifiedDays] = useState<Record<string, MissingDataReason>>({});
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -82,6 +84,15 @@ export function ProductTrustPanel({
   // whether the engine has earned the right to advise them, subsystem by
   // subsystem, instead of having to take the advice on faith.
   const selfAssessment = useMemo(() => pulse.selfAssessment(), [pulse, revision]);
+  // Longitudinal reliability: gaps, device changes, delayed syncs, sampling
+  // shifts, timezone travel, unit anomalies. The store holds every event, so
+  // this is computed only when the user opens the card — hence the gate
+  // below. Inside the card a memo keyed on `longitudinalOpen` documents the
+  // same intent for the next reader.
+  const longitudinal: LongitudinalDiagnostics | null = useMemo(
+    () => (longitudinalOpen ? pulse.longitudinalDiagnostics() : null),
+    [pulse, revision, longitudinalOpen],
+  );
   // A true negative and a blind scan look identical, so the panel states what
   // this dataset could actually have detected. Without it, an honest "nothing
   // survived correction" is indistinguishable from a broken engine.
@@ -296,6 +307,13 @@ export function ProductTrustPanel({
         <TrustSection title="Reliability profiles" kicker="Quality is explained by source and device">
           <ReliabilityList label="Sources" profiles={profiles.sources.slice(0, 3)} />
           <ReliabilityList label="Devices" profiles={profiles.devices.slice(0, 3)} />
+        </TrustSection>
+
+        <TrustSection title="Longitudinal reliability" kicker="Gaps, device changes and late data — not just averages">
+          <button type="button" onClick={() => setLongitudinalOpen((open) => !open)} aria-expanded={longitudinalOpen}>
+            {longitudinalOpen ? "Hide longitudinal diagnostics" : "Show longitudinal diagnostics"}
+          </button>
+          {longitudinalOpen ? <LongitudinalCard report={longitudinal} /> : <p className="empty-inline">Gaps, device changes, delayed syncs and unit anomalies — computed on demand from the full event store.</p>}
         </TrustSection>
 
         <TrustSection title="Pulse's report card on itself" kicker="Where it has earned the right to advise you — and where it hasn't">
@@ -537,6 +555,46 @@ function ScanSensitivityCard({ report }: { report: ScanSensitivity }): React.JSX
 }
 
 function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {  return <div className="reliability-list"><h4>{label}</h4>{profiles.length ? profiles.map((profile) => <div className="reliability-row" key={`${profile.kind}-${profile.id}`}><div><strong>{profile.name}</strong><span className="muted">{profile.eventCount} events · {profile.status}</span></div>{profile.score === null ? <span className="pill">Unrated</span> : <span className="reliability-score">{Math.round(profile.score * 100)}%</span>}</div>) : <p className="empty-inline">No profiles available yet.</p>}</div>;
+}
+
+/**
+ * Where the data gets thin. Quality averages hide the interesting failure
+ * modes: a two-week silent gap, a device switch mid-series, a week of late
+ * syncs, two sources reporting the same metric in different units. The engine
+ * already diagnoses all of these; this card is the first surface that reads
+ * them. The report is null until the user opens the card — computing it
+ * scans the whole event store, so an unopened panel must not pay for it.
+ */
+function LongitudinalCard({ report }: { report: LongitudinalDiagnostics | null }): React.JSX.Element {
+  if (!report) return <p className="empty-inline">Opening the card computes the diagnosis from the event store.</p>;
+  const clean = report.diagnostics.length === 1 && report.diagnostics[0]?.startsWith("No multi-day gaps");
+  return (
+    <div className="longitudinal">
+      <p className="muted">
+        {report.window.from} to {report.window.to} · {report.window.days} days · {report.totalMissingDays} missing days
+      </p>
+      <ul>
+        {report.diagnostics.map((line) => <li key={line}>{line}</li>)}
+      </ul>
+      {report.missingDays.length ? (
+        <p className="muted">
+          Longest gap: {report.missingDays.reduce((longest, gap) => (gap.days > longest.days ? gap : longest)).from} to{" "}
+          {report.missingDays.reduce((longest, gap) => (gap.days > longest.days ? gap : longest)).to} (
+          {report.missingDays.reduce((longest, gap) => (gap.days > longest.days ? gap : longest)).days} days)
+        </p>
+      ) : null}
+      {report.deviceChanges.length ? (
+        <p className="muted">Latest device change: {report.deviceChanges[report.deviceChanges.length - 1]?.note}</p>
+      ) : null}
+      {report.unitAnomalies.length ? (
+        <p className="warn">Possible unit mismatch: {report.unitAnomalies[0]?.note}</p>
+      ) : null}
+      {report.connectorOutageNotes.length ? (
+        <p className="warn">{report.connectorOutageNotes[0]}</p>
+      ) : null}
+      {clean ? <p className="empty-inline">No gaps, device changes, late syncs or unit anomalies in this window.</p> : null}
+    </div>
+  );
 }
 
 function StudyMetric({ label, value, detail }: { label: string; value: string; detail: string }): React.JSX.Element {
