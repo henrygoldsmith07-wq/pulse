@@ -6,3 +6,5 @@
 node_modules/
 dist/
 .env
+# Local scratch dirs used to keep builds/tests off the system temp path
+.tmp-*/
