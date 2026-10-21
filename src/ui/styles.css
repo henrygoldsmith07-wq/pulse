@@ -122,6 +122,73 @@ body {
   color: var(--muted);
 }
 
+/*
+ * The demo runs a synthetic person. The header says so, on every screen, so
+ * nobody reads the benchmark's planted effects as their own.
+ */
+.app__demo-badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin: 0 0 1.25rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface-2, var(--surface));
+  color: var(--text);
+  font-size: 0.9rem;
+}
+
+.app__demo-badge strong {
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+}
+
+/* The fallback when a part of Pulse throws while drawing. It has to be
+   readable at a glance and say plainly that nothing was lost. */
+.app__error {
+  max-width: 42rem;
+  margin: 2rem 0;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--danger, #b3261e);
+  border-radius: 0.5rem;
+  background: var(--surface-2, var(--surface));
+}
+
+.app__error h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.1rem;
+}
+
+.app__error p {
+  margin: 0 0 0.75rem;
+  line-height: 1.5;
+}
+
+.app__error-detail {
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.35rem;
+  background: var(--surface);
+  font-size: 0.9rem;
+  word-break: break-word;
+}
+
+.app__error-retry {
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.app__error-retry:hover {
+  border-color: var(--text);
+}
+
 .tabs {
   display: flex;
   flex-wrap: wrap;
@@ -600,6 +667,12 @@ button:hover {
 .status--checked-balanced,
 .status--matched {
   color: var(--ok);
+}
+
+/* "Unknown" is neither healthy nor broken: the engine could not tell. It
+   gets the neutral ink, never the green of a passing check. */
+.status--unknown {
+  color: var(--muted);
 }
 
 .muted {

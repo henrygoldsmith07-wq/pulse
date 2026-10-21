@@ -15,6 +15,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import axe from "axe-core";
 import { App } from "../src/ui/App.js";
 import { CausalMapPanel } from "../src/ui/CausalMapPanel.js";
+import { ErrorBoundary } from "../src/ui/ErrorBoundary.js";
 import { FindingCard } from "../src/ui/FindingCard.js";
 import { afterPaint, renderBootFailure } from "../src/ui/boot.js";
 import { createHabitSameOriginConnector } from "../src/connectors/habit.js";
@@ -24,6 +25,8 @@ import { addDays } from "../src/events/time.js";
 import type { Pulse } from "../src/pulse.js";
 import type { Finding } from "../src/discovery/finding.js";
 import type { Hypothesis } from "../src/hypotheses/tracker.js";
+import { buildKnowledgeGraph, type KnowledgeGraph } from "../src/knowledge/graph.js";
+import { DEFAULT_METRICS } from "../src/metrics/catalogue.js";
 
 const finding: Finding = {
   id: "f1",
@@ -186,38 +189,86 @@ describe("FindingCard renders the whole evidence contract", () => {
 });
 
 describe("the personal causal map", () => {
-  it("shows the seeded relationships, evidence labels, and an experiment action for unknown edges", () => {
+  it("invents nothing — an empty record says so instead of showing relationships that were never found", () => {
     render(<CausalMapPanel />);
 
     expect(screen.getByRole("heading", { name: "See what might move what." })).toBeTruthy();
-    expect(screen.getAllByText("Sleep").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Concentration").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Revision completion").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Test performance").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Late phone use").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Cycling").length).toBeGreaterThan(0);
+    // The legend is the vocabulary for what the map can show.
     for (const label of ["Observed", "Repeated", "Experiment-supported", "Contradicted", "Unknown"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
 
-    fireEvent.click(screen.getByRole("button", { name: /Revision completion to Test performance/ }));
-    expect(screen.getByRole("heading", { name: "Revision completion Test performance" })).toBeTruthy();
-    const experiment = screen.getByRole("button", { name: "Run a 14-day experiment to test this" });
-    fireEvent.click(experiment);
-    expect(screen.getByRole("status").textContent).toMatch(/14-day experiment drafted/);
+    // The map used to open with five invented relationships so the demo had
+    // something to look at. None of them may appear, and none of the
+    // invented sample sizes with them.
+    for (const invented of ["Concentration", "Cycling", "Late phone use", "Revision completion", "Test performance"]) {
+      expect(screen.queryByText(invented)).toBeNull();
+    }
+    expect(screen.queryByText(/42 paired days/)).toBeNull();
+    expect(screen.queryByText(/6-week window/)).toBeNull();
+
+    // And the emptiness is explained rather than left blank.
+    expect(screen.getByText(/will not test a pair of metrics until each has around 14 distinct days/)).toBeTruthy();
     cleanup();
   });
 
-  it("projects a live finding into the map and keeps its evidence caveat visible", () => {
-    render(<CausalMapPanel findings={[finding]} />);
+  it("builds every row from the engine's graph and keeps the finding's caveat visible", () => {
+    const graph = buildGraphFor([finding]);
+    render(<CausalMapPanel graph={graph} findings={[finding]} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /exercise\.volume to study\.accuracy/ }));
-    expect(screen.getByText("Current evidence ledger")).toBeTruthy();
+    // The edge exists because the engine's graph put it there, and it cites
+    // the finding that justifies it.
+    expect(screen.getByRole("button", { name: /Training volume to Question accuracy/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Training volume to Question accuracy/ }));
+
+    expect(screen.getByText(/^Correlation\./)).toBeTruthy();
     expect(screen.getByText(finding.sampleDescription)).toBeTruthy();
     expect(screen.getByText(new RegExp(finding.causalityNote))).toBeTruthy();
+    // The sources are the real ones, not a generic label.
+    expect(screen.getByText("revise, arise")).toBeTruthy();
+    cleanup();
+  });
+
+  it("designs a real experiment rather than claiming one was drafted", () => {
+    const graph = buildGraphFor([finding]);
+    const onDesignExperiment = vi.fn(() => ({ ok: true as const, message: "Experiment designed: 14 days." }));
+    render(<CausalMapPanel graph={graph} findings={[finding]} onDesignExperiment={onDesignExperiment} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Training volume to Question accuracy/ }));
+    const button = screen.getByRole("button", { name: "Design an experiment to test this" });
+    fireEvent.click(button);
+
+    // The engine was actually asked, with the finding behind the edge.
+    expect(onDesignExperiment).toHaveBeenCalledWith({ kind: "finding", findingId: "f1" });
+    expect(screen.getByRole("status").textContent).toMatch(/Experiment designed: 14 days\./);
+    cleanup();
+  });
+
+  it("reports a refusal instead of swallowing it", () => {
+    const graph = buildGraphFor([finding]);
+    const onDesignExperiment = vi.fn(() => ({ ok: false as const, message: "An experiment for this already overlaps a live run." }));
+    render(<CausalMapPanel graph={graph} findings={[finding]} onDesignExperiment={onDesignExperiment} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Training volume to Question accuracy/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Design an experiment to test this" }));
+
+    expect(screen.getByRole("status").textContent).toMatch(/already overlaps a live run/);
     cleanup();
   });
 });
+
+/**
+ * The engine's own graph, built the way the product builds it, over the real
+ * metric catalogue. A test that hand-rolled its own edges would prove nothing
+ * about the map, so this uses `buildKnowledgeGraph` and lets the graph's own
+ * rules apply.
+ */
+function buildGraphFor(findings: readonly Finding[]): KnowledgeGraph {
+  const definitions = DEFAULT_METRICS.filter(
+    (definition) => definition.id === "study.accuracy" || definition.id === "exercise.volume",
+  );
+  return buildKnowledgeGraph({ definitions, findings });
+}
 
 describe("the app shell", () => {
   let pulse: Pulse;
@@ -515,7 +566,15 @@ describe("the app shell", () => {
   });
 
   it("warns about overlapping experiments on the calendar", async () => {
-    const { pulse } = await createSyntheticPulse({ days: 180, seed: "discovery-suite" });
+    // The seed matters here: the claim is about two experiments on *different*
+    // metrics sharing days, so the fixture must propose hypotheses about at
+    // least two different outcome metrics. The seed this test used to carry
+    // ("discovery-suite") now proposes only one — the corrections that made a
+    // lag scan pay for the lags it examined (#51) removed the second
+    // marginal finding, and the test was never repaired with them. The seed
+    // below is the one the neighbouring experiment test already uses, and it
+    // proposes hypotheses about two different outcomes.
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "ui" });
     pulse.discover();
     pulse.proposeHypotheses();
     // Different metrics may share days (the warning tier covers any overlap);
@@ -745,8 +804,45 @@ describe("the app shell", () => {
     cleanup();
   });
 
-  it("has no accessibility violations on the insights view", async () => {
+  it("has no accessibility violations on the Today view", async () => {
+    // The app leads with Today, so the default render is that view. The test
+    // used to claim to cover "the insights view" while actually checking this
+    // one; the insights view has its own check below.
     const { container } = render(<App pulse={pulse} />);
+    expect(screen.getByRole("tab", { name: /^Today/ })).toBeTruthy();
+    await expectNoAxeViolations(container);
+    cleanup();
+  });
+
+  it("has no accessibility violations on the Findings & brief view", async () => {
+    const { container } = render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+    expect(document.getElementById("panel-insights")).toBeTruthy();
+    await expectNoAxeViolations(container);
+    cleanup();
+  });
+
+  it("has no accessibility violations on the Timeline view", async () => {
+    const { container } = render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Timeline" }));
+    await expectNoAxeViolations(container);
+    cleanup();
+  });
+
+  it("has no accessibility violations on the Experiments view", async () => {
+    const { container } = render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Test/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Experiments" }));
+    await expectNoAxeViolations(container);
+    cleanup();
+  });
+
+  it("has no accessibility violations on the Hypothesis library view", async () => {
+    const { container } = render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Test/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Hypothesis library" }));
     await expectNoAxeViolations(container);
     cleanup();
   });
@@ -816,7 +912,15 @@ describe("the app shell", () => {
     cleanup();
   });
 
-  it("has no accessibility violations on the Evidence view, including an expanded rejection context", async () => {
+  it("has no accessibility violations on the Evidence view", async () => {
+    const { container } = render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Evidence" }));
+    await expectNoAxeViolations(container);
+    cleanup();
+  });
+
+  it("has no accessibility violations on the Evidence search view, including an expanded rejection context", async () => {
     const { container } = render(<App pulse={pulse} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "Evidence search" }));
@@ -1034,7 +1138,7 @@ describe("the app shell", () => {
     // Each episode carries the finding as it was computed at that scan.
     const entry = pulse.insightHistory.history()[0]!;
     const episodeFinding = entry.episodes.find((episode) => episode.finding)!.finding!;
-    const detail = `${episodeFinding.effect.label} â€” ${episodeFinding.sampleDescription}`;
+    const detail = `${episodeFinding.effect.label} — ${episodeFinding.sampleDescription}`;
     fireEvent.click(screen.getByRole("button", { name: detail }));
 
     expect(screen.getByRole("tab", { name: "Findings & brief" }).getAttribute("aria-selected")).toBe("true");
@@ -1049,7 +1153,7 @@ describe("the app shell", () => {
     const { container } = render(<App pulse={pulse} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
     fireEvent.click(screen.getByRole("tab", { name: "History" }));
-    expect(screen.getAllByRole("button", { name: /SD â€”/ }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: /SD —/ }).length).toBeGreaterThan(0);
     await expectNoAxeViolations(container);
     cleanup();
   });
@@ -1109,7 +1213,7 @@ describe("ledger contradictions render side by side", () => {
       },
     ]);
     // The belief is promoted before the conflict lands, so the next scan
-    // withdraws it â€” the state the weekly brief must call out.
+    // withdraws it — the state the weekly brief must call out.
     pulse.promoteFindingToLibrary(target);
   });
 
@@ -1236,6 +1340,42 @@ describe("the deployed page survives a slow or failing boot", () => {
 
     expect(order).toEqual(["frame", "sync", "resumed"]);
     frames.mockRestore();
+  });
+});
+
+describe("a part of Pulse that throws does not take the app down", () => {
+  it("shows what failed, says the data is untouched, and offers a retry", () => {
+    // React logs the caught error itself; the boundary is what is under test.
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const Boom = () => {
+      throw new Error("the scan engine gave up");
+    };
+
+    render(
+      <ErrorBoundary label="The Timeline">
+        <Boom />
+      </ErrorBoundary>,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("The Timeline");
+    expect(alert.textContent).toContain("the scan engine gave up");
+    // The honest part: nothing was lost and nothing was sent.
+    expect(alert.textContent).toMatch(/untouched/);
+    expect(alert.textContent).toMatch(/nothing was sent anywhere/);
+    expect(screen.getByRole("button", { name: /try again/i })).toBeTruthy();
+
+    consoleError.mockRestore();
+  });
+
+  it("draws its children when nothing has gone wrong", () => {
+    render(
+      <ErrorBoundary label="The Timeline">
+        <p>the timeline</p>
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText("the timeline")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

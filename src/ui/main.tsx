@@ -25,10 +25,12 @@ import "./styles.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
+import { ErrorBoundary } from "./ErrorBoundary.js";
 import { afterPaint, renderBootFailure } from "./boot.js";
 import { PulseGate } from "./VaultGate.js";
 import { resolveBootMode, vaultExists } from "./vault.js";
 import { startAutoSync } from "./realMode.js";
+import { createEncryptedAiSettingsStore } from "../ai/settings.js";
 import type { Pulse } from "../pulse.js";
 import { addDays, localDayEnd } from "../events/time.js";
 import {
@@ -57,7 +59,9 @@ function renderRealApp(container: Element, pulse: Pulse): void {
   renderedRoot ??= createRoot(container);
   renderedRoot.render(
     <StrictMode>
-      <App pulse={pulse} />
+      <ErrorBoundary label="Pulse">
+        <App pulse={pulse} mode="real" />
+      </ErrorBoundary>
     </StrictMode>,
   );
 }
@@ -115,6 +119,13 @@ async function bootDemoInto(container: Element): Promise<void> {
     createLocalStorageBlobStorage("pulse.feedback"),
     "pulse-demo-synthetic-only",
   );
+  // The demo keeps its own AI settings, under its own name. The real vault's
+  // settings live inside the real vault now, so the demo can neither read
+  // them nor overwrite them.
+  const aiSettingsStore = createEncryptedAiSettingsStore(
+    createLocalStorageBlobStorage("pulse.demo.ai.settings"),
+    "pulse-demo-synthetic-only",
+  );
   const { pulse, user } = await createSyntheticPulse({
     days: 180,
     adapter: eventsAdapter,
@@ -124,9 +135,11 @@ async function bootDemoInto(container: Element): Promise<void> {
     feedbackAdapter,
     includeHabit: true,
     habitAccuracyBoost: 0.16,
+    aiSettingsStore,
   });
 
   await pulse.load();
+  await pulse.applyAiSettings();
 
   const timezone = user.timezone;
   const throughDay = (dayIndex: number): string =>
@@ -144,7 +157,9 @@ async function bootDemoInto(container: Element): Promise<void> {
   renderedRoot ??= createRoot(container);
   renderedRoot.render(
     <StrictMode>
-      <App pulse={pulse} />
+      <ErrorBoundary label="Pulse">
+        <App pulse={pulse} mode="demo" />
+      </ErrorBoundary>
     </StrictMode>,
   );
 }

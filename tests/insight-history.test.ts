@@ -342,9 +342,15 @@ describe("Pulse integration", () => {
     const { pulse, user } = await createSyntheticPulse({ days: 180, seed: "history-progressive" });
     const { addDays, localDayEnd } = await import("../src/events/time.js");
 
-    const day60 = new Date(localDayEnd(addDays(user.startDate, 59), user.timezone)).toISOString();
+    // The windows matter. An incremental scan only evaluates the data that
+    // arrived since the last one, so the first window has to be long enough
+    // for the engine to publish something and the second long enough to
+    // change its mind about it. The 60/90 pair this test used to carry found
+    // nothing at all in either window, so there was no journey to record —
+    // the ledger was right and the fixture was empty.
+    const day90 = new Date(localDayEnd(addDays(user.startDate, 89), user.timezone)).toISOString();
     const day120 = new Date(localDayEnd(addDays(user.startDate, 119), user.timezone)).toISOString();
-    pulse.discover({ through: day60 });
+    pulse.discover({ through: day90 });
     pulse.discover({ through: day120 });
     pulse.discover();
 
@@ -356,6 +362,11 @@ describe("Pulse integration", () => {
     const allowed = new Set(["appeared", "disappeared", "strengthened", "weakened", "reversed", "unchanged"]);
     for (const entry of entries) {
       for (const episode of entry.episodes) expect(allowed.has(episode.change), episode.change).toBe(true);
+    }
+    // A journey, not a repeat: the insight that was tracked across the
+    // windows is recorded as having changed, not as having been seen again.
+    for (const entry of multiScan) {
+      expect(new Set(entry.episodes.map((episode) => episode.change)).size).toBeGreaterThan(1);
     }
   });
 

@@ -13,10 +13,8 @@
 import { useEffect, useState } from "react";
 import type { Pulse } from "../pulse.js";
 import {
-  loadAiSettings,
   resolveAiModel,
   resolveClassifierClient,
-  saveAiSettings,
   type AiMode,
   type AiSettings,
   type ByokProvider,
@@ -47,7 +45,7 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
   const [loadedClassifierToken, setLoadedClassifierToken] = useState("");
 
   useEffect(() => {
-    void loadAiSettings().then((saved: AiSettings) => {
+    void pulse.aiSettings().then((saved: AiSettings) => {
       setMode(saved.mode);
       if (saved.provider) setProvider(saved.provider);
       if (saved.model) setModel(saved.model);
@@ -57,7 +55,7 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
       if (saved.classifierFallback?.url) setClassifierUrl(saved.classifierFallback.url);
       if (saved.classifierFallback?.token) setLoadedClassifierToken("•••••••• (stored)");
     });
-  }, []);
+  }, [pulse]);
 
   async function submit(): Promise<void> {
     setError(null);
@@ -70,14 +68,14 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
             : { mode };
       // Keep an already-stored key when the field was left on the placeholder.
       if (mode === "byok" && !apiKey && loadedKey) {
-        const existing = await loadAiSettings();
+        const existing = await pulse.aiSettings();
         settings.apiKey = existing.apiKey;
         if (!settings.model && existing.model) settings.model = existing.model;
       }
       // Carried across deliberately: `settings` above is rebuilt from the mode
       // fields only, so without this every save would silently revoke a
       // classifier consent the user had already given.
-      const previous = await loadAiSettings();
+      const previous = await pulse.aiSettings();
       if (previous.classifierFallback) settings.classifierFallback = previous.classifierFallback;
       if (classifierEnabled) {
         // An empty input means "keep whatever is already stored", exactly as
@@ -94,7 +92,7 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
       if (settings.classifierFallback?.enabled && !settings.classifierFallback.url) {
         throw new Error("The question classifier needs an endpoint before it can be enabled.");
       }
-      await saveAiSettings(settings);
+      await pulse.saveAiSettings(settings);
       pulse.setAiModel(resolveAiModel(settings));
       // Saving re-installs (or removes) the Ask classifier from the same record.
       pulse.setClassifier(resolveClassifierClient(settings));
@@ -130,8 +128,9 @@ export function AiSettingsSection({ pulse }: { pulse: Pulse }): React.JSX.Elemen
         <label className="ai-settings__mode">
           <input type="radio" name="ai-mode" checked={mode === "byok"} onChange={() => setMode("byok")} />
           <span>
-            <strong>Bring your own key</strong> — your key, encrypted at rest on this device. Requests send minimal
-            approved facts to the provider you choose; raw events and free text never leave.
+            <strong>Bring your own key</strong> — your key, stored inside your vault, encrypted with the passphrase that
+            unlocks it. Requests send minimal approved facts to the provider you choose; raw events and free text never
+            leave.
           </span>
         </label>
       </fieldset>

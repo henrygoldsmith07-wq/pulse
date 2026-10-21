@@ -21,6 +21,7 @@ import type { Recommendation } from "../recommendations/rank.js";
 import type { Hypothesis } from "../hypotheses/tracker.js";
 import { parseQuestion, resolveIntent, REGEX_CONFIDENCE_THRESHOLD, type Intent, type ParsedQuestion } from "./intents.js";
 import type { ClassifierClient } from "./classifier.js";
+import { sanitiseFreeText } from "../privacy/redaction.js";
 
 export interface AnswerEvidence {
   description: string;
@@ -322,8 +323,13 @@ function answerBestMethod(context: AskContext, parse: ParsedQuestion, base: Base
     return decline(base, `I need at least 10 sessions of each method before comparing them; I have ${usable.length} method(s) with enough data.`);
   }
 
+  // The method names come from the user's own data — whatever they typed or
+  // imported. They are quoted back here, and this answer can be rephrased by
+  // an AI provider, so they are sanitised before they become prose: one line,
+  // short, and free of the control characters a newline would need to forge
+  // a new instruction.
   const ranked = usable
-    .map(([method, items]) => ({ method, n: items.length, mean: mean(items.map((o) => o.value)) }))
+    .map(([method, items]) => ({ method: sanitiseFreeText(method), n: items.length, mean: mean(items.map((o) => o.value)) }))
     .sort((a, b) => (definition.direction === "lower-better" ? a.mean - b.mean : b.mean - a.mean));
 
   const best = ranked[0]!;

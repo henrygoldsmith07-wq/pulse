@@ -109,6 +109,11 @@ export interface ClassifierTelemetry {
 export interface ClassifierClient {
   classify(params: { taxonomy: string; question: string }): Promise<ClassifierResult>;
   readonly telemetry: (event: ClassifierTelemetry) => void;
+  /**
+   * Where the question goes, so the UI can name the destination. A question
+   * that leaves the device should say which door it left by.
+   */
+  readonly endpoint?: string;
 }
 
 /** Default telemetry sink: no-op. Production attaches a logger. */
@@ -172,6 +177,7 @@ export function createClassifierClient(options: {
 
   return {
     telemetry,
+    endpoint: options.url,
     async classify({ taxonomy, question }) {
       const start = Date.now();
       const trimmed = truncate(question);

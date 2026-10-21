@@ -1,4 +1,4 @@
-﻿/**
+/**
  * AI deployment architecture: three modes (OFFLINE / BYOK / LOCAL), the
  * server-only env fallback boundary, encrypted at-rest settings, and the
  * facade's runtime reconfiguration path.
@@ -14,6 +14,7 @@ import { createNVIDIAModel } from "../src/ai/nvidia.js";
 import { createOllamaModel, DEFAULT_OLLAMA_BASE_URL } from "../src/ai/ollama.js";
 import {
   loadAiSettings,
+  createEncryptedAiSettingsStore,
   resolveAiModel,
   saveAiSettings,
   applySavedAi,
@@ -45,18 +46,26 @@ function installLocalStorage(): void {
   };
 }
 
-function memoryStore() {
+/**
+ * A settings store over an in-memory blob, encrypted with a passphrase — the
+ * shape the real vault uses. The raw bytes stay inspectable so a test can
+ * assert that what is on disk is ciphertext.
+ */
+function memoryStore(passphrase = "correct horse battery staple") {
   const map = new Map<string, string>();
+  const key = "pulse.ai.settings";
+  const storage = {
+    async read() {
+      return map.get(key) ?? null;
+    },
+    async write(value: string) {
+      map.set(key, value);
+    },
+  };
   return {
-    store: {
-      getItem: (key: string) => map.get(key) ?? null,
-      setItem: (key: string, value: string) => void map.set(key, value),
-    },
-    raw: (key: string) => map.get(key) ?? null,
-    wipeDeviceKey: () => {
-      map.delete("pulse.ai.devicekey");
-      return undefined as never;
-    },
+    store: createEncryptedAiSettingsStore(storage, passphrase),
+    raw: () => map.get(key) ?? null,
+    keys: () => [...map.keys()],
     size: () => map.size,
   };
 }
@@ -101,7 +110,7 @@ describe("the browser secret boundary", () => {
 });
 
 describe("mode resolution", () => {
-  it("OFFLINE resolves to null â€” fully deterministic", () => {
+  it("OFFLINE resolves to null — fully deterministic", () => {
     expect(resolveAiModel({ mode: "offline" })).toBeNull();
   });
 
@@ -152,16 +161,43 @@ describe("encrypted at-rest settings", () => {
     expect(loaded.mode).toBe("byok");
     expect(loaded.apiKey).toBe("nvapi-my-private-key");
 
-    expect(raw(AI_SETTINGS_KEY)).not.toContain("nvapi-my-private-key");
-    expect(raw(AI_SETTINGS_KEY)).not.toContain('"mode":"byok"'); // ciphertext, not cleartext JSON
+    expect(raw()).not.toContain("nvapi-my-private-key");
+    expect(raw()).not.toContain('"mode":"byok"'); // ciphertext, not cleartext JSON
   });
 
-  it("degrades to OFFLINE when the device key cannot decrypt the blob", async () => {
+  it("keeps the key unreadable without the passphrase, and leaves no key beside the ciphertext", async () => {
+    const { store, raw, keys } = memoryStore("the real passphrase");
+    await saveAiSettings({ mode: "byok", provider: "nvidia", apiKey: "nvapi-my-private-key" }, store);
+
+    // The old design kept the encryption key in the clear, in the same store
+    // as the ciphertext it protected, which made the provider key effectively
+    // plaintext at rest: one blob was all an attacker needed. There is no
+    // second blob now — the record is the only thing on disk, and it is
+    // ciphertext.
+    expect(keys()).toEqual([AI_SETTINGS_KEY]);
+    const everything = raw();
+    expect(everything).not.toContain("nvapi-my-private-key");
+    expect(everything).not.toContain("byok");
+
+    // A different passphrase cannot read it.
+    const wrong = createEncryptedAiSettingsStore(
+      { async read() { return everything; }, async write() {} },
+      "a different passphrase",
+    );
+    const loaded = await loadAiSettings(wrong);
+    expect(loaded.mode).toBe("offline");
+    expect(loaded.apiKey).toBeUndefined();
+  });
+
+  it("degrades to OFFLINE when the passphrase cannot decrypt the blob", async () => {
     const mem = memoryStore();
     await saveAiSettings({ mode: "byok", provider: "openrouter", apiKey: "k" }, mem.store);
-    // A fresh device key (storage wiped) must not decrypt the old blob.
-    mem.wipeDeviceKey();
-    const loaded = await loadAiSettings(mem.store);
+    // A different passphrase (or a tampered blob) must not decrypt the old record.
+    const wrong = createEncryptedAiSettingsStore(
+      { async read() { return mem.raw(); }, async write() {} },
+      "not the passphrase",
+    );
+    const loaded = await loadAiSettings(wrong);
     expect(loaded.mode).toBe("offline");
   });
 

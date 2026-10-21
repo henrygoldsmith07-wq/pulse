@@ -18,13 +18,19 @@
  *     the full export, and a per-source opt-out is honoured the same way.
  *
  * The redaction guard in `redaction.ts` is the enforcement: the whole payload
- * must survive `assertNoRawContent` before it is considered shippable.
+ * must survive `assertNoRawContent` before it is considered shippable. That
+ * check runs here, inside the builder, rather than in each caller — the
+ * download button and the in-process evidence API are two different doors
+ * into the same room, and a guard that only one of them walks is not a guard.
+ * A violation throws, so a payload that would carry free text fails the
+ * export instead of quietly leaving the device.
  */
 
 import type { SourceId } from "../events/schema.js";
 import { CURRENT_SCHEMA_VERSION } from "../events/schema.js";
 import type { MemoryEventStore } from "../events/store.js";
 import type { ConsentRegistry } from "./consent.js";
+import { assertNoRawContent } from "./redaction.js";
 import type { Finding, NextActionKind, ReplicationStatus } from "../discovery/finding.js";
 import type { ConfidenceLevel, EvidenceClass } from "../statistics/confidence.js";
 import type { EffectKind, Interval } from "../statistics/effects.js";
@@ -195,7 +201,7 @@ export function buildResearchExport(
   );
   const hypothesesById = new Map((options.hypotheses ?? []).map((hypothesis) => [hypothesis.id, hypothesis]));
 
-  return {
+  const payload: ResearchExport = {
     format: "pulse-research-export",
     formatVersion: RESEARCH_EXPORT_VERSION,
     schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -230,6 +236,12 @@ export function buildResearchExport(
       .sort((a, b) => a.designId.localeCompare(b.designId)),
     insightJourneys: (options.insightHistory ?? []).map(toResearchJourney).sort(compareJourneys),
   };
+
+  // The gate. A payload that would carry free text fails here, loudly, and
+  // never reaches a file, a download or a caller.
+  assertNoRawContent(payload);
+
+  return payload;
 }
 
 function toResearchFinding(finding: Finding): ResearchFinding {

@@ -143,7 +143,11 @@ export function LibraryPanel({ pulse, findings, revision, onChange }: LibraryPan
         finding as its first evidence.
       </p>
       {promotable.length === 0 ? (
-        <p className="empty">Every current finding is already in your library.</p>
+        <p className="empty">
+          {findings.length === 0
+            ? "Pulse has not found anything yet. When it does, you can file it here as a belief to test."
+            : "Every current finding is already in your library."}
+        </p>
       ) : (
         <ul className="library-promotable">
           {promotable.map((finding) => (

@@ -11,6 +11,7 @@ import type { InsightHistoryAdapter } from "../history/insight-history.js";
 import type { CausalLibraryAdapter } from "../hypotheses/library.js";
 import type { RecommendationValueAdapter } from "../recommendations/value.js";
 import type { FeedbackAdapter } from "../recommendations/feedback.js";
+import type { AiSettingsStore } from "../ai/settings.js";
 import { createArrayReader } from "../connectors/sdk.js";
 import { createReviseConnector, type ReviseRecord } from "../connectors/revise.js";
 import { createAriseConnector, type AriseRecord } from "../connectors/arise.js";
@@ -42,6 +43,8 @@ export interface HarnessOptions extends SyntheticOptions {
   recommendationAdapter?: RecommendationValueAdapter;
   /** Persistence for finding corrections and topic dismissals. */
   feedbackAdapter?: FeedbackAdapter;
+  /** Where the AI mode settings live, when the host has a store to put them in. */
+  aiSettingsStore?: AiSettingsStore;
 }
 
 export interface Harness {
@@ -112,6 +115,7 @@ export async function createSyntheticPulse(options: HarnessOptions = {}): Promis
     libraryAdapter: options.libraryAdapter,
     recommendationAdapter: options.recommendationAdapter,
     feedbackAdapter: options.feedbackAdapter,
+    ...(options.aiSettingsStore ? { aiSettingsStore: options.aiSettingsStore } : {}),
   });
 
   pulse.registerConnector(createReviseConnector(createArrayReader(user.revise, timestampOfRevise)));

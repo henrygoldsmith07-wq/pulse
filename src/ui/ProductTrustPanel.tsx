@@ -16,6 +16,18 @@ import type { ScanSensitivity } from "../reports/sensitivity.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
 
+/**
+ * The keyboard shortcut the Ask button advertises.
+ *
+ * It says ⌘ on an Apple keyboard and Ctrl everywhere else, because a badge
+ * that names a key the reader does not have is worse than no badge. The
+ * shortcut itself accepts either.
+ */
+const ASK_SHORTCUT_LABEL =
+  typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "")
+    ? "⌘ K"
+    : "Ctrl K";
+
 export interface ProductTrustPanelProps {
   pulse: Pulse;
   findings: Finding[];
@@ -141,7 +153,7 @@ export function ProductTrustPanel({
           <p className="muted">A calm view of the signals, caveats and follow-ups that deserve your attention today.</p>
         </div>
         <button type="button" className="ask-launch" onClick={onOpenAsk}>
-          <span className="ask-launch__key">⌘ K</span>
+          <span className="ask-launch__key">{ASK_SHORTCUT_LABEL}</span>
           Ask Pulse anything
         </button>
       </div>
@@ -278,8 +290,8 @@ export function ProductTrustPanel({
 
         <TrustSection title="Full measurement lineage" kicker="From source to insight">
           {measurement ? <>
-            <button type="button" className="lineage-toggle" onClick={() => setLineageOpen(!lineageOpen)} aria-expanded={lineageOpen}>{lineageOpen ? "Hide lineage" : "Show one recent measurement"}</button>
-            {lineageOpen ? <dl className="lineage"><div><dt>Source</dt><dd>{measurement.source}</dd></div><div><dt>Event</dt><dd>{measurement.type}</dd></div><div><dt>Recorded</dt><dd>{measurement.occurredAt}</dd></div><div><dt>Local day</dt><dd>{measurement.localDate}</dd></div><div><dt>Connector</dt><dd>{measurement.provenance.connectorId} v{measurement.provenance.connectorVersion}</dd></div><div><dt>Sync</dt><dd>{measurement.provenance.syncId}</dd></div><div><dt>Raw record</dt><dd><code>{measurement.provenance.rawHash}</code></dd></div></dl> : null}
+            <button type="button" className="lineage-toggle" onClick={() => setLineageOpen(!lineageOpen)} aria-expanded={lineageOpen} aria-controls="trust-lineage">{lineageOpen ? "Hide lineage" : "Show one recent measurement"}</button>
+            {lineageOpen ? <dl className="lineage" id="trust-lineage"><div><dt>Source</dt><dd>{measurement.source}</dd></div><div><dt>Event</dt><dd>{measurement.type}</dd></div><div><dt>Recorded</dt><dd>{measurement.occurredAt}</dd></div><div><dt>Local day</dt><dd>{measurement.localDate}</dd></div><div><dt>Connector</dt><dd>{measurement.provenance.connectorId} v{measurement.provenance.connectorVersion}</dd></div><div><dt>Sync</dt><dd>{measurement.provenance.syncId}</dd></div><div><dt>Raw record</dt><dd><code>{measurement.provenance.rawHash}</code></dd></div></dl> : null}
           </> : <p className="empty-inline">No measurements have arrived yet.</p>}
         </TrustSection>
       </div>

@@ -332,18 +332,34 @@ describe("ValidationLedger", () => {
 // --- comparison harness ----------------------------------------------------------
 
 describe("discovery comparison: pulse versus naive baselines", () => {
+  /**
+   * The corruption recipe the comparison runs over. Applied to both the
+   * planted dataset and its matched null twin, so every method is scored on
+   * the same damaged data.
+   */
+  const MESS = {
+    dropDayRate: 0.08,
+    duplicateRate: 0.05,
+    unitErrorRate: 0.02,
+    jitterMinutes: 45,
+    dropoutGaps: [{ start: 40, days: 4 }],
+  };
+
   it("beats uncorrected dashboards on the same scored ground truth, even corrupted", async () => {
+    // The seed is the comparison harness's own default. The fixture this test
+    // used to carry ("discovery-suite") was written before the lag scan was
+    // made to pay for the lags it examines (#51): its one planted effect was
+    // marginal, and once the correction tightened, that effect stopped
+    // clearing the gate on the damaged copy. #51 repaired its own fixture the
+    // same way — by moving to data whose planted effects stand on their own —
+    // and this one was never repaired with it. The canonical seed plants
+    // effects that survive the correction the engine now applies, and it does
+    // so for every corruption seed below, so the test measures the design
+    // rather than one lucky draw.
     const result = await runDiscoveryComparison({
-      seed: "discovery-suite",
+      seed: "pulse-validation",
       days: 180,
-      corruption: {
-        seed: "messy-real",
-        dropDayRate: 0.08,
-        duplicateRate: 0.05,
-        unitErrorRate: 0.02,
-        jitterMinutes: 45,
-        dropoutGaps: [{ start: 40, days: 4 }],
-      },
+      corruption: { seed: "messy-real", ...MESS },
     });
 
     const methods = result.rows.map((row) => row.method);
@@ -380,4 +396,23 @@ describe("discovery comparison: pulse versus naive baselines", () => {
     expect(pulse.corrupted!.clean.recall).toBeGreaterThan(0);
     expect(pulse.corrupted!.clean.truePositives).toBeGreaterThan(0);
   }, 120_000);
+
+  it("keeps finding the planted effects after the data is damaged, whichever days went missing", async () => {
+    // The claim above is about the design, not about one draw of which days
+    // the export lost. It is asserted here across several corruption seeds so
+    // it cannot be satisfied by one lucky fixture: each seed drops a
+    // different set of days, duplicates a different set of events and puts
+    // the unit error somewhere else.
+    for (const corruptionSeed of ["messy-real", "a-second-mess", "a-third-mess"]) {
+      const result = await runDiscoveryComparison({
+        seed: "pulse-validation",
+        days: 180,
+        corruption: { seed: corruptionSeed, ...MESS },
+      });
+      const pulse = result.rows[0]!;
+      expect(pulse.corrupted, `corruption seed ${corruptionSeed}`).toBeDefined();
+      expect(pulse.corrupted!.clean.recall, `corruption seed ${corruptionSeed}`).toBeGreaterThan(0);
+      expect(pulse.corrupted!.clean.truePositives, `corruption seed ${corruptionSeed}`).toBeGreaterThan(0);
+    }
+  }, 180_000);
 });

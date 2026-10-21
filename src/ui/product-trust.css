@@ -423,7 +423,18 @@
   .discovery-inbox__item { display: block; }
   .discovery-inbox__item > .pill { display: inline-block; margin-top: 0.45rem; }
   .universal-ask { border-radius: 10px; }
-  .universal-ask label { display: none; }
+  /* The label is hidden for space, not for meaning. `display: none` would take
+     it out of the accessibility tree too, leaving the input to be named by
+     its placeholder alone; the visually-hidden technique keeps the name. */
+  .universal-ask label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .lineage { grid-template-columns: 1fr; }
   .finding__provenance { grid-template-columns: 1fr; }
   .invalid-day { align-items: flex-start; flex-direction: column; }

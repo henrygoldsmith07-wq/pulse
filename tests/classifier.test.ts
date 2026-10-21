@@ -30,9 +30,10 @@ import {
 import { parseQuestion, resolveIntent } from "../src/ask/intents.js";
 import {
   loadAiSettings,
+  createEncryptedAiSettingsStore,
   resolveClassifierClient,
   saveAiSettings,
-  type SimpleStorage,
+  type AiSettingsStore,
 } from "../src/ai/settings.js";
 
 const registry = createDefaultRegistry();
@@ -475,12 +476,19 @@ describe("classifier consent gate", () => {
  * persisted the placeholder string and destroyed the stored token.
  */
 describe("classifier consent persistence", () => {
-  function memStore(): SimpleStorage {
+  function memStore(passphrase = "a passphrase"): AiSettingsStore {
     const map = new Map<string, string>();
-    return {
-      getItem: (key) => map.get(key) ?? null,
-      setItem: (key, value) => void map.set(key, value),
-    };
+    return createEncryptedAiSettingsStore(
+      {
+        async read() {
+          return map.get("settings") ?? null;
+        },
+        async write(value: string) {
+          map.set("settings", value);
+        },
+      },
+      passphrase,
+    );
   }
 
   it("round-trips a consent through save and load", async () => {
@@ -506,9 +514,9 @@ describe("classifier consent persistence", () => {
       { mode: "offline", classifierFallback: { enabled: true, url: "https://x.test/v1" } },
       store,
     );
-    // A different device key (storage moved between profiles) fails
+    // A different passphrase (or a record moved between profiles) fails
     // authentication; it must fall back to offline, not to a live egress.
-    const elsewhere = memStore();
+    const elsewhere = memStore("a different passphrase");
     await saveAiSettings({ mode: "byok", provider: "nvidia", apiKey: "k" }, elsewhere);
     const loaded = await loadAiSettings(elsewhere);
     expect(loaded.classifierFallback).toBeUndefined();

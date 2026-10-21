@@ -27,6 +27,7 @@ import {
   type MetricObservation,
 } from "../metrics/compute.js";
 import type { MetricDefinition, MetricRegistry } from "../metrics/registry.js";
+import { sanitiseFreeText } from "../privacy/redaction.js";
 import type { MetricViews } from "./views.js";
 import { crossCorrelate, lagScanAdjustedPValue, splitByExposureWindow, type ExposureSplit } from "../timeseries/lag.js";
 import { kruskalWallis, mannWhitneyU, welchTTest, type ComparisonResult } from "../statistics/comparisons.js";
@@ -580,7 +581,7 @@ function evaluateAttributeSplit(
   const result = compareBestGroupAgainstRest(
     usable.map(([, items]) => items),
     base,
-    { a: (index) => `${attributeName} = ${usable[index]![0]}`, b: "all other values" },
+    { a: (index) => `${attributeName} = ${sanitiseFreeText(usable[index]![0])}`, b: "all other values" },
     10,
   );
   if ("skipped" in result) return { ...base, skipped: result.skipped };

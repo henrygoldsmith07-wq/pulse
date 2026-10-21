@@ -1,21 +1,50 @@
 import { useMemo, useState } from "react";
 import type { Finding } from "../discovery/finding.js";
+import type { EvidenceClass } from "../statistics/confidence.js";
 import type { MetricRegistry } from "../metrics/registry.js";
+import type { GraphEdge, GraphNode, KnowledgeGraph } from "../knowledge/graph.js";
+import type { Hypothesis, HypothesisStatus } from "../hypotheses/tracker.js";
+import type { ExperimentResult } from "../experiments/analysis.js";
 
 /**
- * A deliberately small, relationship-first surface for the evidence view.
+ * The personal causal map.
  *
- * The map is a visual index, not a second analytics engine. The five seeded
- * relationships make the interaction legible in the synthetic demo, while
- * findings from the live engine are appended with their own provenance. The
- * full claim cards below remain the source of truth for numbers and caveats.
+ * Every edge on this screen comes out of the engine's own knowledge graph,
+ * and that graph refuses to hold an edge that does not cite the evidence
+ * behind it ("an edge without provenance cannot be added"). So a row here is
+ * either a relationship the engine actually tested, or a question the person
+ * has under test — and the row says which finding found it.
+ *
+ * The map used to open with five invented relationships so the demo had
+ * something to look at. They were merged into the same list as real ones,
+ * counted in the same total and given the same evidence labels, so a person
+ * with their own data saw invented sample sizes ("42 paired days") presented
+ * as findings. Nothing here is invented now: a thin map is the truth about a
+ * thin record, and the empty state says so.
+ *
+ * Two kinds of row, and the map keeps them distinct:
+ *   - a **relationship**: two metrics the engine tested, with the finding
+ *     behind it, its confidence, its sample and the sources it came from;
+ *   - a **question**: a hypothesis under test, and what the test concluded.
  */
 
 export type MapEvidenceStatus = "Observed" | "Repeated" | "Experiment-supported" | "Contradicted" | "Unknown";
 type MapFilter = "all" | "strongest" | "testing";
 
+/** What a row is: something the engine found, or a question it has not answered. */
+export type MapRowKind = "relationship" | "question";
+
+/** What the user is asking to be tested. */
+export type ExperimentTarget =
+  | { kind: "finding"; findingId: string }
+  | { kind: "hypothesis"; hypothesisId: string };
+
+/** What actually happened when the user asked for a test. */
+export type ExperimentOutcome = { ok: true; message: string } | { ok: false; message: string };
+
 export interface CausalMapRelationship {
   id: string;
+  kind: MapRowKind;
   from: string;
   fromDetail: string;
   to: string;
@@ -26,6 +55,10 @@ export interface CausalMapRelationship {
   sample: string;
   source: string;
   actionable?: boolean;
+  /** Confidence behind the row, 0..1. Absent for questions. */
+  score?: number;
+  /** What to design when the user asks to test this row. */
+  target?: ExperimentTarget;
 }
 
 const STATUS_LEGEND: MapEvidenceStatus[] = [
@@ -36,102 +69,77 @@ const STATUS_LEGEND: MapEvidenceStatus[] = [
   "Unknown",
 ];
 
-/** Relationship examples that give the demo a clear, human-scale shape. */
-const SEEDED_RELATIONSHIPS: CausalMapRelationship[] = [
-  {
-    id: "sleep-concentration",
-    from: "Sleep",
-    fromDetail: "hours per night",
-    to: "Concentration",
-    toDetail: "focus rating",
-    evidence: "strong evidence",
-    status: "Repeated",
-    detail: "Steadier sleep nights line up with more focused study sessions in the current record.",
-    sample: "42 paired days · 6-week window",
-    source: "Repeated personal pattern",
-  },
-  {
-    id: "concentration-revision",
-    from: "Concentration",
-    fromDetail: "focus rating",
-    to: "Revision completion",
-    toDetail: "planned work finished",
-    evidence: "moderate evidence",
-    status: "Observed",
-    detail: "Focus tends to travel with finishing a larger share of the revision plan, but the edge is still observational.",
-    sample: "31 study days · 4-week window",
-    source: "Observed alongside revision logs",
-  },
-  {
-    id: "revision-test",
-    from: "Revision completion",
-    fromDetail: "planned work finished",
-    to: "Test performance",
-    toDetail: "exam-style accuracy",
-    evidence: "uncertain",
-    status: "Unknown",
-    detail: "The direction is plausible, but the current record cannot separate completed revision from the other things that make a good test day.",
-    sample: "Not enough controlled days yet",
-    source: "Open question",
-    actionable: true,
-  },
-  {
-    id: "phone-sleep",
-    from: "Late phone use",
-    fromDetail: "after 10:30 pm",
-    to: "Sleep",
-    toDetail: "hours per night",
-    evidence: "likely",
-    status: "Observed",
-    detail: "Later phone use often appears before shorter sleep, though timing and workload may be contributing too.",
-    sample: "18 paired nights · 3-week window",
-    source: "Observed timing pattern",
-  },
-  {
-    id: "cycling-mood",
-    from: "Cycling",
-    fromDetail: "minutes outdoors",
-    to: "Mood",
-    toDetail: "daily check-in",
-    evidence: "possible",
-    status: "Unknown",
-    detail: "Cycling and a better mood sometimes share a day. A short crossover test would tell us more than another correlation.",
-    sample: "12 paired days · early signal",
-    source: "Open question",
-    actionable: true,
-  },
-];
+const EVIDENCE_CLASS_LABEL: Record<EvidenceClass, string> = {
+  observation: "Observation",
+  correlation: "Correlation",
+  hypothesis: "Hypothesis",
+  experiment: "Experiment result",
+};
+
+const QUESTION_EVIDENCE: Record<HypothesisStatus, string> = {
+  proposed: "not tested yet",
+  testing: "test running",
+  supported: "test supported it",
+  refuted: "test refuted it",
+  inconclusive: "test inconclusive",
+  contradicted: "contradicted",
+  abandoned: "abandoned",
+};
+
+/** The confidence level at or above which a relationship counts as "strongest". */
+const STRONGEST_SCORE = 0.55;
 
 export interface CausalMapPanelProps {
-  /** Live finding cards are projected into the map as additional relationship rows. */
+  /** The engine's own graph. Every edge cites the evidence that justifies it. */
+  graph?: KnowledgeGraph;
+  /** Findings the graph's edges cite — the prose behind each row. */
   findings?: readonly Finding[];
+  /** Tracked hypotheses: the open questions a relationship can become. */
+  hypotheses?: readonly Hypothesis[];
+  /** Finished experiments, so a tested question can say what it concluded. */
+  results?: readonly ExperimentResult[];
   registry?: MetricRegistry;
+  /** Design an experiment for a row. Returns what actually happened. */
+  onDesignExperiment?: (target: ExperimentTarget) => ExperimentOutcome;
 }
 
-export function CausalMapPanel({ findings = [], registry }: CausalMapPanelProps): React.JSX.Element {
+export function CausalMapPanel({
+  graph,
+  findings = [],
+  hypotheses = [],
+  results = [],
+  registry,
+  onDesignExperiment,
+}: CausalMapPanelProps): React.JSX.Element {
   const [filter, setFilter] = useState<MapFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [experimentStarted, setExperimentStarted] = useState(false);
+  const [experimentOutcome, setExperimentOutcome] = useState<ExperimentOutcome | null>(null);
 
-  const liveRelationships = useMemo(
-    () => findings.map((finding) => relationshipFromFinding(finding, registry)).filter(isRelationship),
-    [findings, registry],
+  const relationships = useMemo(
+    () => buildRows({ graph, findings, hypotheses, results, registry }),
+    [graph, findings, hypotheses, results, registry],
   );
-  const relationships = useMemo(() => [...SEEDED_RELATIONSHIPS, ...liveRelationships], [liveRelationships]);
   const visibleRelationships = relationships.filter((relationship) => {
-    if (filter === "testing") return relationship.status === "Unknown" || relationship.actionable === true;
+    if (filter === "testing") {
+      return relationship.kind === "question" ? relationship.actionable === true : relationship.status === "Unknown";
+    }
     if (filter === "strongest") {
-      return (
-        relationship.evidence === "strong evidence" ||
-        relationship.status === "Repeated" ||
-        relationship.status === "Experiment-supported"
-      );
+      if (relationship.score !== undefined) return relationship.score >= STRONGEST_SCORE;
+      return relationship.status === "Experiment-supported" || relationship.status === "Repeated";
     }
     return true;
   });
   const selected = relationships.find((relationship) => relationship.id === selectedId) ?? null;
-  const unknownCount = relationships.filter((relationship) => relationship.status === "Unknown").length;
-  const liveCount = liveRelationships.length;
+  const relationshipCount = relationships.filter((relationship) => relationship.kind === "relationship").length;
+  const questionCount = relationships.filter(
+    (relationship) => relationship.kind === "question" && relationship.actionable === true,
+  ).length;
+
+  const startExperiment = (target: ExperimentTarget): void => {
+    setExperimentOutcome(null);
+    if (!onDesignExperiment) return;
+    setExperimentOutcome(onDesignExperiment(target));
+  };
 
   return (
     <section className="causal-map" aria-labelledby="causal-map-title">
@@ -145,11 +153,11 @@ export function CausalMapPanel({ findings = [], registry }: CausalMapPanelProps)
         </div>
         <div className="causal-map__summary" role="group" aria-label="Causal map summary">
           <div>
-            <strong>{relationships.length}</strong>
+            <strong>{relationshipCount}</strong>
             <span>relationships</span>
           </div>
           <div>
-            <strong>{unknownCount}</strong>
+            <strong>{questionCount}</strong>
             <span>to test</span>
           </div>
         </div>
@@ -190,7 +198,11 @@ export function CausalMapPanel({ findings = [], registry }: CausalMapPanelProps)
           <span>Outcome</span>
         </div>
         {visibleRelationships.length === 0 ? (
-          <p className="causal-map__empty">No relationships match this view yet.</p>
+          <p className="causal-map__empty">
+            {relationships.length === 0
+              ? "Nothing here yet. Pulse will not test a pair of metrics until each has around 14 distinct days of its own, so this map fills in as your record does."
+              : "No relationships match this view yet."}
+          </p>
         ) : (
           <ul className="causal-map__relationships">
             {visibleRelationships.map((relationship) => {
@@ -209,7 +221,7 @@ export function CausalMapPanel({ findings = [], registry }: CausalMapPanelProps)
                     aria-pressed={selectedEdge}
                     onClick={() => {
                       setSelectedId(relationship.id);
-                      setExperimentStarted(false);
+                      setExperimentOutcome(null);
                     }}
                   >
                     <span className="causal-edge__line" aria-hidden="true">
@@ -252,27 +264,32 @@ export function CausalMapPanel({ findings = [], registry }: CausalMapPanelProps)
           </div>
           <p>{selected.detail}</p>
           <p className="causal-map__detail-sample">{selected.sample}</p>
-          {selected.actionable ? (
+          {selected.actionable && selected.target && onDesignExperiment ? (
             <div className="causal-map__experiment">
               <div>
                 <strong>Still uncertain?</strong>
                 <span>Make the next step concrete with a short, personal test.</span>
               </div>
-              <button type="button" onClick={() => setExperimentStarted(true)}>
-                Run a 14-day experiment to test this
+              <button type="button" onClick={() => startExperiment(selected.target!)}>
+                Design an experiment to test this
               </button>
             </div>
           ) : null}
-          {experimentStarted ? (
-            <p className="causal-map__experiment-confirmation" role="status">
-              14-day experiment drafted. Pulse will keep the question and its outcome together in Experiments.
+          {experimentOutcome ? (
+            <p
+              className={experimentOutcome.ok ? "causal-map__experiment-confirmation" : "warn"}
+              role="status"
+            >
+              {experimentOutcome.message}
             </p>
           ) : null}
         </section>
       ) : (
         <p className="causal-map__footer-note">
           A relationship is a question to keep testing, not a verdict. The full evidence ledger below shows the working.
-          {liveCount > 0 ? ` ${liveCount} live finding${liveCount === 1 ? " is" : "s are"} also plotted here.` : ""}
+          {relationshipCount > 0
+            ? ` ${relationshipCount} relationship${relationshipCount === 1 ? "" : "s"} found in your own data so far.`
+            : ""}
         </p>
       )}
     </section>
@@ -287,39 +304,197 @@ function FilterButton({ active, onClick, children }: { active: boolean; onClick:
   );
 }
 
-function relationshipFromFinding(finding: Finding, registry?: MetricRegistry): CausalMapRelationship | null {
+/**
+ * Rows, in order of what they are.
+ *
+ * The graph is the primary source: an edge between two metrics there is a
+ * relationship the engine tested, and it cites the findings that justify it.
+ * Findings whose metrics are not in the catalogue yet cannot be placed in the
+ * graph, so they are added directly — the evidence exists and must not
+ * silently vanish. Tracked hypotheses come last: they are questions, not
+ * findings, and the map must not present them as results.
+ */
+function buildRows(input: {
+  graph?: KnowledgeGraph;
+  findings: readonly Finding[];
+  hypotheses: readonly Hypothesis[];
+  results: readonly ExperimentResult[];
+  registry?: MetricRegistry;
+}): CausalMapRelationship[] {
+  const { graph, findings, hypotheses, results, registry } = input;
+  const findingsById = new Map(findings.map((finding) => [finding.id, finding]));
+  const rows: CausalMapRelationship[] = [];
+  const covered = new Set<string>();
+
+  for (const edge of graph?.listEdges() ?? []) {
+    if (edge.kind !== "associated-with" && edge.kind !== "tested-by") continue;
+    const from = graph?.getNode(edge.from);
+    const to = graph?.getNode(edge.to);
+    // `tested-by` also joins an experiment to its hypothesis; only a pair of
+    // metrics is a relationship on this map.
+    if (!from || !to || from.kind !== "metric" || to.kind !== "metric") continue;
+    covered.add(`${edge.from}->${edge.to}`);
+
+    const justifying = edge.justifiedBy
+      .map((id) => findingsById.get(id))
+      .filter((finding): finding is Finding => finding !== undefined);
+    const finding = representativeFinding(justifying);
+    rows.push(
+      finding
+        ? relationshipRow(finding, from, to, registry)
+        : graphRowWithoutFinding(edge, from, to),
+    );
+  }
+
+  for (const finding of findings) {
+    const outcomeId = finding.metricIds[0];
+    const exposureId = finding.metricIds[1];
+    if (!outcomeId || !exposureId) continue;
+    if (covered.has(`metric:${exposureId}->metric:${outcomeId}`)) continue;
+    rows.push(relationshipRow(finding, undefined, undefined, registry));
+  }
+
+  for (const hypothesis of hypotheses) {
+    if (hypothesis.status === "abandoned") continue;
+    rows.push(questionRow(hypothesis, registry, results));
+  }
+
+  return rows;
+}
+
+/**
+ * When several findings justify the same relationship, the one that speaks
+ * for it is the one that has not been contradicted, and after that the one
+ * with the most confidence behind it.
+ */
+function representativeFinding(findings: readonly Finding[]): Finding | undefined {
+  if (findings.length === 0) return undefined;
+  return [...findings].sort((a, b) => {
+    const contradicted = (finding: Finding): number =>
+      finding.replicationStatus === "contradicted" || finding.contradictionNote ? 1 : 0;
+    return contradicted(a) - contradicted(b) || b.confidence.score - a.confidence.score;
+  })[0];
+}
+
+function relationshipRow(
+  finding: Finding,
+  from: GraphNode | undefined,
+  to: GraphNode | undefined,
+  registry: MetricRegistry | undefined,
+): CausalMapRelationship {
   const outcomeId = finding.metricIds[0];
   const exposureId = finding.metricIds[1];
-  if (!outcomeId || !exposureId) return null;
-  const outcome = registry?.get(outcomeId)?.name ?? outcomeId;
-  const exposure = registry?.get(exposureId)?.name ?? exposureId;
-  const status = statusFromFinding(finding);
-  const evidence = evidenceFromFinding(finding);
+  const fromName = from?.label ?? metricName(exposureId, registry);
+  const toName = to?.label ?? metricName(outcomeId, registry);
   return {
     id: `finding-${finding.id}`,
-    from: exposure,
-    fromDetail: "measured input",
-    to: outcome,
-    toDetail: "measured outcome",
-    evidence,
-    status,
-    detail: `${finding.statement} ${finding.causalityNote}`,
+    kind: "relationship",
+    from: fromName,
+    fromDetail: metricDetail(from, exposureId, registry),
+    to: toName,
+    toDetail: metricDetail(to, outcomeId, registry),
+    evidence: evidenceFromFinding(finding),
+    status: statusFromFinding(finding),
+    detail: `${EVIDENCE_CLASS_LABEL[finding.evidenceClass]}. ${finding.statement} ${finding.causalityNote}`,
     sample: finding.sampleDescription,
-    source: finding.evidenceClass === "experiment" ? "Experiment result" : "Current evidence ledger",
-    actionable: finding.nextAction?.kind === "run-experiment" || finding.confidence.level === "low" || finding.confidence.level === "very-low",
+    source: finding.sources.length > 0 ? finding.sources.join(", ") : "Current evidence ledger",
+    actionable:
+      finding.nextAction?.kind === "run-experiment" ||
+      finding.confidence.level === "low" ||
+      finding.confidence.level === "very-low",
+    score: finding.confidence.score,
+    target: { kind: "finding", findingId: finding.id },
   };
 }
 
-function isRelationship(value: CausalMapRelationship | null): value is CausalMapRelationship {
-  return value !== null;
+/** A relationship the graph holds whose finding is not in the current scan. */
+function graphRowWithoutFinding(
+  edge: GraphEdge,
+  from: GraphNode,
+  to: GraphNode,
+): CausalMapRelationship {
+  return {
+    id: `edge-${edge.id}`,
+    kind: "relationship",
+    from: from.label,
+    fromDetail: metricDetail(from, undefined, undefined),
+    to: to.label,
+    toDetail: metricDetail(to, undefined, undefined),
+    evidence: "evidence not in the current scan",
+    status: "Unknown",
+    detail: `${edge.label}. The finding behind this relationship is not in the current scan, so nothing about it is shown beyond the edge itself.`,
+    sample: "Not in the current scan",
+    source: "Personal knowledge graph",
+  };
+}
+
+function questionRow(
+  hypothesis: Hypothesis,
+  registry: MetricRegistry | undefined,
+  results: readonly ExperimentResult[],
+): CausalMapRelationship {
+  const result = results.find((candidate) => candidate.hypothesisId === hypothesis.id);
+  const confounders =
+    hypothesis.knownConfounders.length > 0
+      ? ` Not yet ruled out: ${hypothesis.knownConfounders.join(", ")}.`
+      : "";
+  return {
+    id: `hypothesis-${hypothesis.id}`,
+    kind: "question",
+    from: metricName(hypothesis.exposureMetricId, registry),
+    fromDetail: "what you would change",
+    to: metricName(hypothesis.outcomeMetricId, registry),
+    toDetail: "what you expect to move",
+    evidence: QUESTION_EVIDENCE[hypothesis.status],
+    status: statusFromHypothesis(hypothesis),
+    detail: `${hypothesis.statement}.${confounders}`,
+    sample: result
+      ? result.summary
+      : `Registered ${hypothesis.createdAt.slice(0, 10)} · predicted effect ${hypothesis.predictedEffect}`,
+    source: result ? "Experiment result" : "Your hypothesis library",
+    actionable: hypothesis.status === "proposed",
+    target: { kind: "hypothesis", hypothesisId: hypothesis.id },
+  };
+}
+
+function metricName(metricId: string | undefined | null, registry: MetricRegistry | undefined): string {
+  if (!metricId) return "Unknown input";
+  return registry?.get(metricId)?.name ?? metricId;
+}
+
+function metricDetail(
+  node: GraphNode | undefined,
+  metricId: string | undefined,
+  registry: MetricRegistry | undefined,
+): string {
+  const category = typeof node?.attributes.category === "string" ? node.attributes.category : undefined;
+  const unit = typeof node?.attributes.unit === "string" ? node.attributes.unit : undefined;
+  const parts = [category, unit].filter((part): part is string => typeof part === "string" && part.length > 0);
+  if (parts.length > 0) return parts.join(" · ");
+  const definition = metricId ? registry?.get(metricId) : undefined;
+  return definition ? String(definition.category) : "measured";
 }
 
 function statusFromFinding(finding: Finding): MapEvidenceStatus {
   if (finding.replicationStatus === "contradicted" || finding.contradictionNote) return "Contradicted";
-  if (finding.replicationStatus === "experimentally-supported" || finding.evidenceClass === "experiment") return "Experiment-supported";
+  if (finding.replicationStatus === "experimentally-supported" || finding.evidenceClass === "experiment") {
+    return "Experiment-supported";
+  }
   if (finding.replicationStatus === "replicated") return "Repeated";
   if (finding.confidence.level === "low" || finding.confidence.level === "very-low") return "Unknown";
   return "Observed";
+}
+
+function statusFromHypothesis(hypothesis: Hypothesis): MapEvidenceStatus {
+  switch (hypothesis.status) {
+    case "supported":
+      return "Experiment-supported";
+    case "refuted":
+    case "contradicted":
+      return "Contradicted";
+    default:
+      return "Unknown";
+  }
 }
 
 function evidenceFromFinding(finding: Finding): string {
