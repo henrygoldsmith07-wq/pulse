@@ -16,6 +16,7 @@ import type { ScanSensitivity } from "../reports/sensitivity.js";
 import type { LongitudinalDiagnostics } from "../quality/longitudinal.js";
 import type { ProtocolDoc } from "../study/protocol.js";
 import type { StudyStatus } from "../study/runner.js";
+import type { AnalysisState, ScanBoundary } from "../discovery/incremental.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
 
@@ -62,6 +63,7 @@ export function ProductTrustPanel({
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
   const [lineageOpen, setLineageOpen] = useState(false);
   const [longitudinalOpen, setLongitudinalOpen] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [classifiedDays, setClassifiedDays] = useState<Record<string, MissingDataReason>>({});
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -100,6 +102,19 @@ export function ProductTrustPanel({
   const longitudinal: LongitudinalDiagnostics | null = useMemo(
     () => (longitudinalOpen ? pulse.longitudinalDiagnostics() : null),
     [pulse, revision, longitudinalOpen],
+  );
+  // The boundary of the analysis behind the screen: which revision was
+  // analysed, how many events the store holds, and the context seal those
+  // findings were produced under. `analysisBoundary()` is a pure read of
+  // already-known state, so it costs nothing to show it up front.
+  const boundary: ScanBoundary = useMemo(() => pulse.analysisBoundary(), [pulse, revision]);
+  // `analysisState()` is not free — it recomputes source quality, which reads
+  // the whole event store (measured: ~40ms against ~0.01ms for the
+  // boundary). So the state itself waits behind the disclosure; the facts
+  // that cost nothing are always on screen.
+  const analysisState: AnalysisState | null = useMemo(
+    () => (analysisOpen ? pulse.analysisState() : null),
+    [pulse, revision, analysisOpen],
   );
   // A true negative and a blind scan look identical, so the panel states what
   // this dataset could actually have detected. Without it, an honest "nothing
@@ -318,7 +333,7 @@ export function ProductTrustPanel({
         </TrustSection>
 
         <TrustSection title="Longitudinal reliability" kicker="Gaps, device changes and late data — not just averages">
-          <button type="button" onClick={() => setLongitudinalOpen((open) => !open)} aria-expanded={longitudinalOpen}>
+          <button type="button" className="audit-toggle" onClick={() => setLongitudinalOpen((open) => !open)} aria-expanded={longitudinalOpen}>
             {longitudinalOpen ? "Hide longitudinal diagnostics" : "Show longitudinal diagnostics"}
           </button>
           {longitudinalOpen ? <LongitudinalCard report={longitudinal} /> : <p className="empty-inline">Gaps, device changes, delayed syncs and unit anomalies — computed on demand from the full event store.</p>}
@@ -330,6 +345,30 @@ export function ProductTrustPanel({
 
         <TrustSection title="What this data could have shown" kicker="Telling 'no effect' apart from 'not yet visible'">
           <ScanSensitivityCard report={sensitivity} />
+        </TrustSection>
+
+        <TrustSection title="What these findings were computed from" kicker="The boundary of the analysis behind the screen">
+          <div className="analysis-boundary">
+            <p className="muted">
+              Analysis revision {boundary.revision} · {boundary.eventCount} events in the store · context{" "}
+              <code>{boundary.contextFingerprint.slice(0, 12)}</code>
+            </p>
+            <p className="muted">
+              {discovery.candidatesGenerated} candidate{discovery.candidatesGenerated === 1 ? "" : "s"} considered
+              {discovery.evaluationsReused ? ` · ${discovery.evaluationsReused} evaluation${discovery.evaluationsReused === 1 ? "" : "s"} reused unchanged from the last scan` : ""} ·{" "}
+              {discovery.candidatesEvaluated} comparison{discovery.candidatesEvaluated === 1 ? "" : "s"} across{" "}
+              {discovery.familyCount} outcome famil{discovery.familyCount === 1 ? "y" : "ies"} · {discovery.findings.length} finding
+              {discovery.findings.length === 1 ? "" : "s"} survived
+            </p>
+            <button type="button" className="audit-toggle" onClick={() => setAnalysisOpen((open) => !open)} aria-expanded={analysisOpen}>
+              {analysisOpen ? "Hide analysis state" : "Show analysis state"}
+            </button>
+            {analysisOpen ? (
+              <AnalysisStateCard state={analysisState} />
+            ) : (
+              <p className="empty-inline">Whether the analysis is still current, when it ran, and whether it was a full or an incremental scan.</p>
+            )}
+          </div>
         </TrustSection>
 
         <TrustSection title="Research measurement loop" kicker="Instrumented now; live-user results stay honest">
@@ -611,6 +650,57 @@ function LongitudinalCard({ report }: { report: LongitudinalDiagnostics | null }
 
 function StudyMetric({ label, value, detail }: { label: string; value: string; detail: string }): React.JSX.Element {
   return <div className="study-metric"><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>;
+}
+
+/**
+ * Whether the analysis behind the screen is still current.
+ *
+ * The engine knows three things the screen does not say: whether the data or
+ * the settings moved since the analysis ran, when it ran, and whether it was
+ * a full scan or an incremental one that reused unchanged work. "Stale" is
+ * the one that matters — it means the findings on screen predate a change
+ * the user made, and saying nothing about that would be the kind of quiet
+ * dishonesty this product exists to avoid.
+ */
+const ANALYSIS_STATUS: Record<AnalysisState["status"], { label: string; detail: string }> = {
+  ready: {
+    label: "Current",
+    detail: "These findings were computed from the data and the settings as they stand now.",
+  },
+  stale: {
+    label: "Out of date",
+    detail: "The data or the settings changed after this analysis ran, so what you are reading predates that change.",
+  },
+  analysing: {
+    label: "Analysis running",
+    detail: "A scan is in flight; these findings may be replaced when it finishes.",
+  },
+  idle: {
+    label: "Not analysed yet",
+    detail: "No analysis has run, so there is nothing here that can be out of date.",
+  },
+};
+
+function AnalysisStateCard({ state }: { state: AnalysisState | null }): React.JSX.Element {
+  if (!state) return <p className="empty-inline">Opening the card reads the engine's analysis state.</p>;
+  const status = ANALYSIS_STATUS[state.status];
+  return (
+    <div className="analysis-state">
+      <p className={state.status === "ready" ? "" : "warn"}>
+        <strong>{status.label}</strong> — {status.detail}
+      </p>
+      <p className="muted">
+        Last analysed {state.lastAnalysedAt ? `${state.lastAnalysedAt.slice(0, 16).replace("T", " ")} UTC` : "never"}
+        {state.lastMode ? ` · ${state.lastMode} scan` : ""}
+      </p>
+      <p className="muted">
+        Revision {state.analysedRevision} analysed · revision {state.currentRevision} in the store ·{" "}
+        {state.candidatesEvaluated} comparison{state.candidatesEvaluated === 1 ? "" : "s"} evaluated
+        {state.candidatesReused ? `, ${state.candidatesReused} reused unchanged` : ""} · {state.findingsCount} finding
+        {state.findingsCount === 1 ? "" : "s"}
+      </p>
+    </div>
+  );
 }
 
 /**

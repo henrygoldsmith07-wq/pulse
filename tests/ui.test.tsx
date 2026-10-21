@@ -328,6 +328,47 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("shows what the findings on screen were computed from — boundary first, state on request", () => {
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const boundary = pulse.analysisBoundary();
+    const discovery = pulse.discover();
+
+    expect(screen.getByRole("heading", { name: "What these findings were computed from" })).toBeTruthy();
+
+    // The boundary is free to read, so it is always on screen: which revision
+    // was analysed, how many events the store holds, and the context seal.
+    expect(screen.getByText(new RegExp(`Analysis revision ${boundary.revision}`))).toBeTruthy();
+    expect(screen.getByText(new RegExp(`${boundary.eventCount} events in the store`))).toBeTruthy();
+    expect(screen.getByText(boundary.contextFingerprint.slice(0, 12))).toBeTruthy();
+
+    // The search shape, including how much of it was reused unchanged. A
+    // reader who sees how many comparisons were made should also see how
+    // many had their statistics carried over rather than freshly tested.
+    expect(
+      screen.getByText(
+        new RegExp(`${discovery.candidatesGenerated} candidates considered.*${discovery.familyCount} outcome famil`),
+      ),
+    ).toBeTruthy();
+    if (discovery.evaluationsReused > 0) {
+      expect(screen.getByText(new RegExp(`${discovery.evaluationsReused} evaluations reused unchanged`))).toBeTruthy();
+    }
+
+    // The analysis state is deferred: reading it recomputes source quality,
+    // which walks the whole event store.
+    expect(screen.queryByText(/Last analysed/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show analysis state" }));
+
+    const state = pulse.analysisState();
+    expect(screen.getByText(/Last analysed/)).toBeTruthy();
+    expect(
+      screen.getByText(new RegExp(`Revision ${state.analysedRevision} analysed · revision ${state.currentRevision} in the store`)),
+    ).toBeTruthy();
+    cleanup();
+  });
+
   it("shows the study's pre-registration — what was promised before the data arrived", () => {
     render(<App pulse={pulse} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
