@@ -1,7 +1,7 @@
 ﻿/**
  * The persistence stack for real history:
- * driver parity â†’ migrations â†’ encrypted blobs â†’ sealed record integrity â†’
- * delta-aware store writes â†’ backup/export. The memory driver exercises the
+ * driver parity → migrations → encrypted blobs → sealed record integrity →
+ * delta-aware store writes → backup/export. The memory driver exercises the
  * identical code path the browser's IndexedDB driver gets; a small real-IDB
  * smoke test runs only where indexedDB exists.
  */
@@ -124,7 +124,7 @@ describe("record adapter integrity", () => {
     const e1 = event("2026-08-01", "tamper-me");
     await records.putEvents([e1]);
 
-    // Reach past the seal and mutate the payload â€” exactly what silent
+    // Reach past the seal and mutate the payload — exactly what silent
     // corruption or a hostile write would do.
     const rows = await kv.getAll("events");
     const sealed = rows[0]!.value as { h: string; payload: unknown };
@@ -142,7 +142,7 @@ describe("record adapter integrity", () => {
     expect(errorSpy).not.toHaveBeenCalled(); // load() on the STORE is what shouts; adapter stays factual
   });
 
-  it("deletes are real deletes â€” the key is gone from the driver", async () => {
+  it("deletes are real deletes — the key is gone from the driver", async () => {
     const kv = createMemoryKvDriver();
     const records = createIdbRecordAdapter(kv);
     const e1 = event("2026-08-01", "gone-soon");
@@ -216,7 +216,7 @@ describe("delta-aware store writes", () => {
     expect(store.size).toBe(1);
   });
 
-  it("snapshot adapters keep working unchanged â€” the legacy contract holds", async () => {
+  it("snapshot adapters keep working unchanged — the legacy contract holds", async () => {
     let saved = 0;
     const snapshotAdapter = {
       load: async () => null,

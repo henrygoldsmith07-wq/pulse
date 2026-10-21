@@ -324,6 +324,10 @@
 .experiment-row { align-items: stretch; display: block; }
 .experiment-row > .section-heading { margin-bottom: 0.2rem; }
 
+.deviation-log { display: flex; flex-direction: column; gap: 0.2rem; list-style: none; margin: 0.4rem 0 0; padding: 0; }
+.deviation-log li { align-items: baseline; display: flex; flex-wrap: wrap; font-size: 0.78rem; gap: 0.5rem; }
+.deviation-log li > span:first-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+
 .reliability-list + .reliability-list { border-top: 1px solid var(--line); margin-top: 0.6rem; padding-top: 0.5rem; }
 .reliability-list h4 { color: var(--muted); font-size: 0.72rem; letter-spacing: 0.08em; margin: 0.2rem 0; text-transform: uppercase; }
 .reliability-score { color: var(--ok); font-weight: 800; }
@@ -423,7 +427,18 @@
   .discovery-inbox__item { display: block; }
   .discovery-inbox__item > .pill { display: inline-block; margin-top: 0.45rem; }
   .universal-ask { border-radius: 10px; }
-  .universal-ask label { display: none; }
+  /* The label is hidden for space, not for meaning. `display: none` would take
+     it out of the accessibility tree too, leaving the input to be named by
+     its placeholder alone; the visually-hidden technique keeps the name. */
+  .universal-ask label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .lineage { grid-template-columns: 1fr; }
   .finding__provenance { grid-template-columns: 1fr; }
   .invalid-day { align-items: flex-start; flex-direction: column; }

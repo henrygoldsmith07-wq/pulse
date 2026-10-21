@@ -10,14 +10,14 @@
  * with strong evidence on both sides is the thing a person most needs to see.
  */
 
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import type { Pulse } from "../pulse.js";
 import type { ClaimAssessment, ClaimStatus, EvidenceNode } from "../evidence-graph/types.js";
 import type { ContradictionRecord, ContradictionSighting } from "../discovery/contradictions.js";
 import type { Finding } from "../discovery/finding.js";
 import type { MetricRegistry } from "../metrics/registry.js";
 import { uncertaintySummary } from "../statistics/confidence.js";
-import { CausalMapPanel } from "./CausalMapPanel.js";
+import { CausalMapPanel, type ExperimentOutcome, type ExperimentTarget } from "./CausalMapPanel.js";
 
 const STATUS_LABEL: Record<ClaimStatus, string> = {
   open: "Open",
@@ -30,9 +30,11 @@ const STATUS_LABEL: Record<ClaimStatus, string> = {
 export interface EvidencePanelProps {
   pulse: Pulse;
   revision: number;
+  /** Called after the panel changes the engine's state, so the shell re-reads it. */
+  onChanged?: () => void;
 }
 
-export function EvidencePanel({ pulse, revision }: EvidencePanelProps): React.JSX.Element {
+export function EvidencePanel({ pulse, revision, onChanged }: EvidencePanelProps): React.JSX.Element {
   /* eslint-disable react-hooks/exhaustive-deps */
   const graph = useMemo(() => pulse.evidenceGraph(), [pulse, revision]);
   /* eslint-enable react-hooks/exhaustive-deps */
@@ -55,6 +57,48 @@ export function EvidencePanel({ pulse, revision }: EvidencePanelProps): React.JS
   /* eslint-enable react-hooks/exhaustive-deps */
   const findings = useMemo(() => [...findingsById.values()], [findingsById]);
 
+  /**
+   * The map's "test this" action. It really designs an experiment — the
+   * button used to claim an experiment had been drafted when nothing had
+   * been, and the user was left with a message and no experiment.
+   */
+  const onDesignExperiment = useCallback(
+    (target: ExperimentTarget): ExperimentOutcome => {
+      try {
+        const hypothesis =
+          target.kind === "hypothesis"
+            ? pulse.hypotheses.get(target.hypothesisId)
+            : (() => {
+                const finding = findingsById.get(target.findingId);
+                return finding ? pulse.hypotheses.proposeFromFinding(finding) : null;
+              })();
+        if (!hypothesis) {
+          return {
+            ok: false,
+            message: "Pulse could not turn this into a testable question — there is not enough behind it to design one.",
+          };
+        }
+        const design = pulse.designExperiment(hypothesis.id, {
+          startDate: pulse.calendar().today,
+          sessionsPerWeek: 4,
+        });
+        onChanged?.();
+        return {
+          ok: true,
+          message: `Experiment designed: ${design.durationDays} days, ${design.assumedSessionsPerWeek} sessions a week, starting ${design.startDate}. Pulse will keep the question and its outcome together in Experiments.`,
+        };
+      } catch (error) {
+        // The engine refuses same-metric overlaps at proposal time; surface
+        // the refusal instead of letting the click vanish silently.
+        return {
+          ok: false,
+          message: error instanceof Error ? error.message : "Could not design the experiment — please try again.",
+        };
+      }
+    },
+    [findingsById, onChanged, pulse],
+  );
+
   return (
     <section role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence" tabIndex={-1}>
       <h2>Personal evidence graph</h2>
@@ -64,7 +108,14 @@ export function EvidencePanel({ pulse, revision }: EvidencePanelProps): React.JS
         stated more strongly than the evidence allows.
       </p>
 
-      <CausalMapPanel findings={findings} registry={pulse.registry} />
+      <CausalMapPanel
+        graph={pulse.knowledgeGraph()}
+        findings={findings}
+        hypotheses={pulse.hypotheses.list()}
+        results={pulse.experimentResultsList()}
+        registry={pulse.registry}
+        onDesignExperiment={onDesignExperiment}
+      />
 
       {records.length > 0 ? (
         <div className="card" role="alert">

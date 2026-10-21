@@ -190,6 +190,19 @@ describe("research export", () => {
     expect(JSON.stringify(exported)).not.toMatch(/8\.7% higher/);
   });
 
+  it("fails closed when a narrative has slipped into the payload", async () => {
+    // The guard used to be something the test called and the builder did not:
+    // the payload was checked by a test and then shipped unchecked. It now
+    // runs inside the builder, so a payload that would carry prose throws
+    // instead of reaching a file.
+    const { store, consent } = await seeded();
+    const narrated: Finding = { ...finding, causalityNote: "x".repeat(400) };
+
+    expect(() =>
+      buildResearchExport(store, consent, { now: clock, timezone: "UTC", findings: [narrated] }),
+    ).toThrow(/Redaction violation/);
+  });
+
   it("excludes sensitive sources by default and says so", async () => {
     const { store, consent } = await seeded();
     const standard = buildResearchExport(store, consent, { now: clock, timezone: "UTC" });

@@ -1,5 +1,5 @@
-﻿/**
- * The longitudinal study protocol â€” pre-registered, machine-readable.
+/**
+ * The longitudinal study protocol — pre-registered, machine-readable.
  *
  * Months of real use only become a *study* if what will be measured is
  * written down before the data arrives. This file IS that write-down: three
@@ -71,7 +71,7 @@ export const STUDY_PHASES: readonly StudyPhase[] = [
   },
 ];
 
-/** Fixed checkpoint calendar â€” pre-registered so nobody chooses convenient moments later. */
+/** Fixed checkpoint calendar — pre-registered so nobody chooses convenient moments later. */
 export const STUDY_CHECKPOINTS: readonly number[] = [7, 30, 60, 90, 180, 365];
 
 export function phaseForDay(day: number): StudyPhase {
@@ -81,9 +81,9 @@ export function phaseForDay(day: number): StudyPhase {
 }
 
 /**
- * The default cascade for chain analysis â€” the original Pulse vision,
+ * The default cascade for chain analysis — the original Pulse vision,
  * expressed in registry vocabulary:
- * exercise â†’ sleep â†’ morning readiness â†’ study duration â†’ revision accuracy.
+ * exercise → sleep → morning readiness → study duration → revision accuracy.
  */
 export const DEFAULT_CHAIN: readonly string[] = [
   "exercise.volume",
@@ -111,7 +111,7 @@ export const STUDY_PROTOCOL: ProtocolDoc = {
   defaultChain: DEFAULT_CHAIN,
 };
 
-/** Stable seal over the protocol contents â€” changing the rules changes the fingerprint. */
+/** Stable seal over the protocol contents — changing the rules changes the fingerprint. */
 export function protocolFingerprint(protocol: ProtocolDoc = STUDY_PROTOCOL): string {
   return hash128(
     JSON.stringify({

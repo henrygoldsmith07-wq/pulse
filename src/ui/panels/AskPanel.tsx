@@ -15,7 +15,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Pulse } from "../../pulse.js";
+import type { PulseEvent } from "../../events/schema.js";
 import { factsFromFinding, mergeFacts } from "../../ai/facts.js";
+import { maskAttributeValues } from "../../privacy/redaction.js";
 import type { NarrativeResult } from "../../ai/guard.js";
 import type { Answer } from "../../ask/answer.js";
 
@@ -107,6 +109,17 @@ export function AskPanel({ pulse, initialQuestion = "" }: AskPanelProps): React.
   // A single, honest label for where the rendered prose came from.
   function provenanceLabel(): React.JSX.Element | null {
     if (!pulse.aiModel) {
+      // "Deterministic mode" is only true when nothing left the device. The
+      // intent classifier is a separate service: if one is configured, the
+      // question was sent to it even though no prose model is.
+      if (pulse.classifier) {
+        return (
+          <p className="muted">
+            Pulse is not rewriting this answer, but your question was sent to the intent classifier you configured in
+            Settings to work out what you meant. The answer itself is computed on this device.
+          </p>
+        );
+      }
       return <p className="muted">Pulse is in deterministic mode. Configure an AI model in Settings to enable prose rewriting.</p>;
     }
     if (!provenance) {
@@ -115,7 +128,7 @@ export function AskPanel({ pulse, initialQuestion = "" }: AskPanelProps): React.
     if (provenance.usedModel) {
       return (
         <p className="muted">
-          Pulse rephrased this. Every number was verified by the honesty guard <code>✓</code>.
+          Pulse rephrased this. Every number in it was checked against the engine&apos;s own figures.
         </p>
       );
     }
@@ -173,6 +186,7 @@ export function AskPanel({ pulse, initialQuestion = "" }: AskPanelProps): React.
           <h3>{answer.question}</h3>
           <p>{shownStatement}</p>
           {provenanceLabel()}
+          {answer.classifierOutcome ? <ClassifierDisclosure answer={answer} endpoint={pulse.classifier?.endpoint} /> : null}
           {answer.evidence.length > 0 ? (
             <>
               <h4>Based on</h4>
@@ -202,6 +216,34 @@ export function AskPanel({ pulse, initialQuestion = "" }: AskPanelProps): React.
 }
 
 /**
+ * What happened to this question at the classifier.
+ *
+ * The classifier is a separate service from the prose model, and it is
+ * consulted first: a question the regex parser cannot place is sent there to
+ * be resolved. That means a question can leave the device even when Pulse is
+ * "in deterministic mode", so the panel says which happened, to where, and
+ * what came back — instead of leaving the user to assume nothing left.
+ */
+const CLASSIFIER_OUTCOME_TEXT: Record<string, string> = {
+  hit: "The classifier understood the question and it was answered from your data.",
+  miss: "The classifier did not recognise the question, so Pulse answered it with its own rules instead.",
+  error: "The classifier call failed, so Pulse answered the question with its own rules instead.",
+  timeout: "The classifier did not answer in time, so Pulse answered the question with its own rules instead.",
+  malformed: "The classifier replied in a shape Pulse does not trust, so Pulse answered the question with its own rules instead.",
+};
+
+function ClassifierDisclosure({ answer, endpoint }: { answer: Answer; endpoint?: string }): React.JSX.Element {
+  const outcome = answer.classifierOutcome;
+  if (!outcome) return <></>;
+  return (
+    <p className="muted">
+      Your question was sent to the intent classifier{endpoint ? ` at ${endpoint}` : ""} to work out what you meant.{" "}
+      {CLASSIFIER_OUTCOME_TEXT[outcome] ?? "Pulse answered the question with its own rules."}
+    </p>
+  );
+}
+
+/**
  * Builds the request the numeric guard validates against. The deterministic
  * answer is the text being rewritten ("Text to rewrite:"); the whitelisted facts
  * are every number the engine actually computed for this answer, so the model
@@ -213,7 +255,7 @@ export function AskPanel({ pulse, initialQuestion = "" }: AskPanelProps): React.
  * whitelist, narrate() would reject a clean model rewrite and fall back to the
  * deterministic text, which would defeat the whole point of the prose layer.
  */
-export function buildNarrativeRequest(answer: Answer, _pulse: Pulse) {
+export function buildNarrativeRequest(answer: Answer, pulse: Pulse) {
   const facts = mergeFacts(
     ...answer.findings.map((finding) => factsFromFinding(finding)),
     // Any number already present in the answer text is engine-computed, so it
@@ -224,10 +266,37 @@ export function buildNarrativeRequest(answer: Answer, _pulse: Pulse) {
       value: m[0],
     })),
   );
+  // The text a provider receives must not carry the user's own free-text
+  // values. The engine quotes attribute values back ("method = spaced
+  // repetition"), and those came from the user's files, so every value the
+  // events carry is masked out of the prompt. Numbers are the engine's own
+  // and are left alone — the guard checks the model's numbers against them.
+  const privateValues = collectPrivateValues(pulse.events());
   return {
-    deterministic: answer.statement,
+    deterministic: maskAttributeValues(answer.statement, privateValues),
     facts,
     task: "explain" as const,
-    context: answer.caveats.length > 0 ? answer.caveats : undefined,
+    context:
+      answer.caveats.length > 0
+        ? answer.caveats.map((caveat) => maskAttributeValues(caveat, privateValues))
+        : undefined,
   };
+}
+
+/**
+ * Every free-text value the user's own events carry.
+ *
+ * Attribute values and notes are the two places a user's own words can end up
+ * in a sentence, so both are treated as private. Numbers and booleans are
+ * not: they are measurements, and they carry no free text.
+ */
+function collectPrivateValues(events: readonly PulseEvent[]): string[] {
+  const values: string[] = [];
+  for (const event of events) {
+    for (const value of Object.values(event.attributes ?? {})) {
+      if (typeof value === "string" && value.trim().length > 0) values.push(value);
+    }
+    if (typeof event.notes === "string" && event.notes.trim().length > 0) values.push(event.notes);
+  }
+  return values;
 }

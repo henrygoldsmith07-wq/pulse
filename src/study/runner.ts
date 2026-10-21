@@ -1,5 +1,5 @@
-﻿/**
- * The study runner â€” turns daily real use into prospective data.
+/**
+ * The study runner — turns daily real use into prospective data.
  *
  * Every day the app runs, `runDay` may freeze one pre-registered checkpoint:
  * a point-in-time observation built from as-of replays (connector health at
@@ -74,7 +74,7 @@ export class StudyRunner {
     if (stored && stored.fingerprint === protocolFingerprint()) this.snapshot = stored;
     // A fingerprint mismatch means the protocol changed after data collection
     // started. Old observations are kept on disk but the runner starts a new
-    // series rather than mixing protocols â€” and says so via status().
+    // series rather than mixing protocols — and says so via status().
   }
 
   private async commit(): Promise<void> {
@@ -222,7 +222,7 @@ function signedEffect(findingLike: { metricIds: readonly string[]; effect: { val
   const both = ids.includes(a) && ids.includes(b);
   if (!both) return null;
   // Orientation follows the requested chain direction; the engine reports
-  // exposureâ†’outcome effects, so flip sign when the finding ran the other way.
+  // exposure→outcome effects, so flip sign when the finding ran the other way.
   const forward = ids[0] === a || ids.indexOf(a) < ids.indexOf(b);
   const magnitude = Math.abs(findingLike.effect.value) * Math.max(0.2, findingLike.confidence.score);
   const strength = (findingLike.effect.value >= 0 ? magnitude : -magnitude) * (forward ? 1 : -1);
@@ -232,7 +232,7 @@ function signedEffect(findingLike: { metricIds: readonly string[]; effect: { val
 /**
  * Screens for the cascade: per-hop evidence from current findings, an
  * indirect path strength (product of hop strengths), and the direct
- * firstâ†”last association where one exists. Screening, not mediation proof â€”
+ * first↔last association where one exists. Screening, not mediation proof —
  * the reading says exactly that.
  */
 export function chainAnalysis(
@@ -271,13 +271,13 @@ export function chainAnalysis(
 
   let reading: string;
   if (missingLinks.length > 0) {
-    reading = `Chain incomplete: no observed link yet for ${missingLinks.map(([a, b]) => `${a} â†’ ${b}`).join(", ")}. Keep collecting.`;
+    reading = `Chain incomplete: no observed link yet for ${missingLinks.map(([a, b]) => `${a} → ${b}`).join(", ")}. Keep collecting.`;
   } else if (direct === null) {
-    reading = "Full chain observed with no direct firstâ†”last association â€” consistent with the cascade carrying the effect.";
+    reading = "Full chain observed with no direct first↔last association — consistent with the cascade carrying the effect.";
   } else if (indirect !== null && Math.abs(direct) > 0 && Math.abs(indirect) >= Math.abs(direct)) {
-    reading = "The chain's indirect path is at least as strong as the raw firstâ†”last link â€” consistent with mediation, pending an experiment.";
+    reading = "The chain's indirect path is at least as strong as the raw first↔last link — consistent with mediation, pending an experiment.";
   } else {
-    reading = "A direct association dominates the chain â€” the cascade may not explain it.";
+    reading = "A direct association dominates the chain — the cascade may not explain it.";
   }
 
   return { chain, links, missingLinks, indirectStrength: indirect, directStrength: direct, reading };

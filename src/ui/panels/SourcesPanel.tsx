@@ -30,27 +30,27 @@ function AppSideConsent({ connector }: { connector: Connector }): React.JSX.Elem
   if (!status) {
     return (
       <p className="muted">
-        App-side opt-in: <strong>none</strong> â€” this source shares whenever it has data.
+        App-side opt-in: <strong>none</strong> — this source shares whenever it has data.
       </p>
     );
   }
   if (status.kind === "server") {
     return (
       <p className="muted">
-        App-side opt-in: <strong>gated server-side</strong> â€” {status.message}
+        App-side opt-in: <strong>gated server-side</strong> — {status.message}
       </p>
     );
   }
   if (status.granted) {
     return (
       <p className="muted">
-        App-side opt-in: <strong>granted</strong> â€” {status.message}
+        App-side opt-in: <strong>granted</strong> — {status.message}
       </p>
     );
   }
   return (
     <p className="warn">
-      App-side opt-in: <strong>paused at source</strong> â€” {status.message}
+      App-side opt-in: <strong>paused at source</strong> — {status.message}
     </p>
   );
 }
@@ -84,9 +84,9 @@ export function SourcesPanel({
               you could add is the "Connected sources" section below. */}
           {dashboard.cards.filter((card) => card.connected).map((card) => (
             <article className="connector-health-card" key={String(card.source)}>
-              <div className="section-heading"><strong>{card.name}</strong><span className={`status status--${card.freshness === "fresh" ? "controlled" : card.freshness === "unknown" ? "checked-balanced" : "uncontrolled"}`}>{card.freshness}</span></div>
+              <div className="section-heading"><strong>{card.name}</strong><span className={`status status--${card.freshness === "fresh" ? "controlled" : card.freshness === "unknown" ? "unknown" : "uncontrolled"}`}>{card.freshness}</span></div>
               <p className="muted">{card.eventCount} events · {card.daysWithData}/{card.coverageDays} days covered</p>
-              {card.attention.length ? <details><summary>Recovery guidance ({card.attention.length})</summary><ul>{card.attention.map((item) => <li key={item.message} className={item.severity === "critical" ? "warn" : "muted"}>{item.message}{item.remedy ? ` â€” ${item.remedy}` : ""}</li>)}</ul></details> : <p className="muted">No recovery action needed.</p>}
+              {card.attention.length ? <details><summary>Recovery guidance ({card.attention.length})</summary><ul>{card.attention.map((item) => <li key={item.message} className={item.severity === "critical" ? "warn" : "muted"}>{item.message}{item.remedy ? ` — ${item.remedy}` : ""}</li>)}</ul></details> : <p className="muted">No recovery action needed.</p>}
             </article>
           ))}
         </div>
@@ -139,7 +139,7 @@ export function SourcesPanel({
               {health ? (
                 <>
                   {" "}
-                  â€” data quality <strong>{health.grade}</strong> ({health.eventCount} events)
+                  — data quality <strong>{health.grade}</strong> ({health.eventCount} events)
                 </>
               ) : null}
             </p>
@@ -150,7 +150,7 @@ export function SourcesPanel({
                 {health.issues.map((issue) => (
                   <li key={issue.message} className={issue.severity === "info" ? "muted" : "warn"}>
                     {issue.message}
-                    {issue.remedy ? <span className="muted"> â€” {issue.remedy}</span> : null}
+                    {issue.remedy ? <span className="muted"> — {issue.remedy}</span> : null}
                   </li>
                 ))}
               </ul>

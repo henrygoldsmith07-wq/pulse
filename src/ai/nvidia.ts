@@ -2,7 +2,7 @@
  * NVIDIA NIM-backed LanguageModel (https://build.nvidia.com).
  *
  * OpenAI-compatible chat completions over integrate.api.nvidia.com. The
- * allowlist below mirrors the account's live catalogue â€” every slug here was
+ * allowlist below mirrors the account's live catalogue — every slug here was
  * verified against GET /v1/models with a working key, so a name can never
  * route to a model the account cannot serve.
  *
@@ -21,7 +21,7 @@ import { createCompatModel, resolveFromAllowlist } from "./openai-compat.js";
 
 const NVIDIA_CHAT_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 
-/** The approved chat models on the NVIDIA plan, display name â†’ NIM slug. */
+/** The approved chat models on the NVIDIA plan, display name → NIM slug. */
 export const ALLOWED_NVIDIA_MODELS = {
   "Gemma 4 31B": "google/gemma-4-31b-it",
   "Gemma 4 26B A4B": "google/diffusiongemma-26b-a4b-it",
@@ -39,7 +39,7 @@ export const ALLOWED_NVIDIA_MODELS = {
 export type AllowedNVIDIAModel = keyof typeof ALLOWED_NVIDIA_MODELS;
 
 /**
- * Default workhorse: Nemotron 3 Ultra â€” fastest live responder on this plan
+ * Default workhorse: Nemotron 3 Ultra — fastest live responder on this plan
  * (seconds, versus Gemma 4 31B exceeding 60s under load). Caveat, verified
  * live: the Nemotron line is reasoning-style and may prepend visible
  * deliberation to content. The numeric guard still governs every number;

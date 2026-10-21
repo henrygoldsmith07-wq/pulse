@@ -311,6 +311,12 @@ the deterministic text is used instead. Causal language in an explanation is
 rejected the same way. Pulse is fully functional with no AI provider
 configured.
 
+What is sent is the engine's own statistics and nothing else. The prompt is
+assembled from computed figures; every attribute value and every note your
+events carry is masked out of the text the provider receives, and a last gate
+flattens control characters and caps length — so a value imported from a file
+cannot forge a new line of the prompt or become the whole prompt.
+
 ### Question routing (a separate, opt-in egress)
 
 Ask Pulse parses questions with its own deterministic rules. When a question is
@@ -343,7 +349,9 @@ next boot installs no classifier. See
 
 ## Privacy
 
-- Everything is processed locally; there is no server.
+- Everything is processed locally. There is no server unless you turn on the
+  optional [Accounts & encrypted sync](#accounts--encrypted-sync-optional), and
+  even then the server holds only a blob it cannot open.
 - Consent is per-source and per-scope, with the scope descriptions shown verbatim.
 - The Sources & privacy view shows each source's **app-side opt-in** — the
   flag the source app itself controls (Habit, Rapport, Reflect, Arise, Forq,
@@ -357,11 +365,12 @@ next boot installs no classifier. See
 - Any source can be revoked and its data deleted on its own — and the findings
   that depended on it are invalidated with it.
 - Full export in JSON, NDJSON or CSV. Free text never enters the analytic path.
-- Optional AES-GCM encryption at rest with a PBKDF2-derived key.
+- AES-GCM encryption at rest with a PBKDF2-derived key (310k iterations).
 - The event store, insight history and causal hypothesis library persist
   through the same encrypted adapter and survive reloads via `pulse.load()`.
-- Telemetry carries shapes and counts only, enforced by a whitelist and a
-  redaction assertion.
+- **No telemetry.** Pulse measures nothing and sends nothing for measurement.
+  A small-cohort-suppressed summary helper exists in `src/privacy/redaction.ts`
+  for anyone who wants to build one; no shipped code path calls it.
 
 ## Testing
 
@@ -410,7 +419,7 @@ permissions.
 | Le Studio French | `connectors/french.ts` | Speaking practice and reviews |
 | Habit | `connectors/habit.ts` | Daily check-ins, from the app's local mirror, gated by Habit's own opt-in flag |
 | Rapport | `connectors/rapport.ts` | Drills and challenges, from the app's local mirror, gated by Rapport's own opt-in flag |
-| Reflect | `connectors/reflect.ts` | Journal entries — mood, energy, stress. Free text never leaves this device. Marked sensitive |
+| Reflect | `connectors/reflect.ts` | Journal entries — mood, energy, stress. Free text is never sent to an AI provider, and leaves this device only as ciphertext inside the optional encrypted sync. Marked sensitive |
 
 **Where the bytes actually come from matters as much as the mapping.** Arise
 moved its store to IndexedDB and demoted `localStorage['arise.store.v1']` to a

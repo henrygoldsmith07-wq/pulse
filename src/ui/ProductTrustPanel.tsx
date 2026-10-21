@@ -3,7 +3,8 @@ import type { Pulse } from "../pulse.js";
 import type { Finding } from "../discovery/finding.js";
 import { ReplicationLedger } from "../discovery/replication.js";
 import { buildReplicationSchedule } from "../discovery/replication-schedule.js";
-import { detectInvalidExperimentDays, MISSING_DATA_REASONS, type MissingDataReason } from "../experiments/data-quality.js";import type { InsightCollection } from "../history/insight-collections.js";
+import { detectInvalidExperimentDays, MISSING_DATA_REASONS, missingDataReasonLabel, type MissingDataReason } from "../experiments/data-quality.js";
+import { isDeviationKind } from "../experiments/governance.js";import type { InsightCollection } from "../history/insight-collections.js";
 import { buildReliabilityProfiles, type ReliabilityProfile } from "../quality/profiles.js";
 import type { SourceQuality } from "../quality/score.js";
 import type { Recommendation } from "../recommendations/rank.js";
@@ -15,6 +16,18 @@ import type { SelfAssessment } from "../evaluate/self-assessment.js";
 import type { ScanSensitivity } from "../reports/sensitivity.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
+
+/**
+ * The keyboard shortcut the Ask button advertises.
+ *
+ * It says ⌘ on an Apple keyboard and Ctrl everywhere else, because a badge
+ * that names a key the reader does not have is worse than no badge. The
+ * shortcut itself accepts either.
+ */
+const ASK_SHORTCUT_LABEL =
+  typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "")
+    ? "⌘ K"
+    : "Ctrl K";
 
 export interface ProductTrustPanelProps {
   pulse: Pulse;
@@ -59,7 +72,6 @@ export function ProductTrustPanel({
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
   const [lineageOpen, setLineageOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [classifiedDays, setClassifiedDays] = useState<Record<string, MissingDataReason>>({});
   const [newCollectionName, setNewCollectionName] = useState("");
   const [selectedCollectionId, setSelectedCollectionId] = useState("");
   const [selectedFindingId, setSelectedFindingId] = useState(findings[0]?.id ?? "");
@@ -76,6 +88,19 @@ export function ProductTrustPanel({
   const profiles = useMemo(() => buildReliabilityProfiles(quality, pulse.events()), [quality, pulse, revision]);
   const designs = useMemo(() => pulse.listDesigns(), [pulse, revision]);
   const results = useMemo(() => pulse.experimentResultsList(), [pulse, revision]);
+  // The reasons the person gave for missing days. This used to live in
+  // component state, so it was gone the moment the panel unmounted — the
+  // dropdown silently fell back to its default and the person's answer
+  // looked like it had never been given. The ledger is persisted, so the
+  // answer comes back and the panel can show that it was recorded.
+  const reportedReasons = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of pulse.listDeviations()) {
+      if (entry.reason) map.set(`${entry.designId}|${entry.date}`, entry.reason);
+    }
+    return map;
+  }, [pulse, revision]);
+  const deviations = useMemo(() => pulse.listDeviations(), [pulse, revision]);
   const measurement = useMemo(() => pulse.events()[0], [pulse, revision]);
   const collections = useMemo(() => pulse.insightCollections.list(), [pulse, revision]);
   // Pulse's report card on itself. This is the surface that lets a user check
@@ -141,7 +166,7 @@ export function ProductTrustPanel({
           <p className="muted">A calm view of the signals, caveats and follow-ups that deserve your attention today.</p>
         </div>
         <button type="button" className="ask-launch" onClick={onOpenAsk}>
-          <span className="ask-launch__key">⌘ K</span>
+          <span className="ask-launch__key">{ASK_SHORTCUT_LABEL}</span>
           Ask Pulse anything
         </button>
       </div>
@@ -278,8 +303,8 @@ export function ProductTrustPanel({
 
         <TrustSection title="Full measurement lineage" kicker="From source to insight">
           {measurement ? <>
-            <button type="button" className="lineage-toggle" onClick={() => setLineageOpen(!lineageOpen)} aria-expanded={lineageOpen}>{lineageOpen ? "Hide lineage" : "Show one recent measurement"}</button>
-            {lineageOpen ? <dl className="lineage"><div><dt>Source</dt><dd>{measurement.source}</dd></div><div><dt>Event</dt><dd>{measurement.type}</dd></div><div><dt>Recorded</dt><dd>{measurement.occurredAt}</dd></div><div><dt>Local day</dt><dd>{measurement.localDate}</dd></div><div><dt>Connector</dt><dd>{measurement.provenance.connectorId} v{measurement.provenance.connectorVersion}</dd></div><div><dt>Sync</dt><dd>{measurement.provenance.syncId}</dd></div><div><dt>Raw record</dt><dd><code>{measurement.provenance.rawHash}</code></dd></div></dl> : null}
+            <button type="button" className="lineage-toggle" onClick={() => setLineageOpen(!lineageOpen)} aria-expanded={lineageOpen} aria-controls="trust-lineage">{lineageOpen ? "Hide lineage" : "Show one recent measurement"}</button>
+            {lineageOpen ? <dl className="lineage" id="trust-lineage"><div><dt>Source</dt><dd>{measurement.source}</dd></div><div><dt>Event</dt><dd>{measurement.type}</dd></div><div><dt>Recorded</dt><dd>{measurement.occurredAt}</dd></div><div><dt>Local day</dt><dd>{measurement.localDate}</dd></div><div><dt>Connector</dt><dd>{measurement.provenance.connectorId} v{measurement.provenance.connectorVersion}</dd></div><div><dt>Sync</dt><dd>{measurement.provenance.syncId}</dd></div><div><dt>Raw record</dt><dd><code>{measurement.provenance.rawHash}</code></dd></div></dl> : null}
           </> : <p className="empty-inline">No measurements have arrived yet.</p>}
         </TrustSection>
       </div>
@@ -289,7 +314,44 @@ export function ProductTrustPanel({
           {designs.length ? designs.slice(0, 2).map((design) => {
             const invalid = invalidDays.filter((day) => day.title === design.title);
             const result = results.find((candidate) => candidate.experimentId === design.id);
-            return <div className="experiment-row" key={design.id}><div className="section-heading"><div><strong>{design.title}</strong><span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span></div><span className="pill">{result?.verdict ?? "running"}</span></div>{invalid.slice(0, 2).map((day) => <div className="invalid-day" key={day.date}><span>{day.date} · condition {day.condition}</span><select aria-label={`Reason for missing data on ${day.date}`} value={classifiedDays[day.date] ?? day.defaultClassification} onChange={(event) => { const reason = event.target.value as MissingDataReason; setClassifiedDays((current) => ({ ...current, [day.date]: reason })); onClassifyMissingDay(design.id, day.date, reason); }}>{MISSING_DATA_REASONS.map((reason) => <option key={reason.id} value={reason.id}>{reason.label}</option>)}</select></div>)}</div>;
+            const reports = deviations.filter((entry) => entry.designId === design.id && entry.reason);
+            return (
+              <div className="experiment-row" key={design.id}>
+                <div className="section-heading">
+                  <div>
+                    <strong>{design.title}</strong>
+                    <span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span>
+                  </div>
+                  <span className="pill">{result?.verdict ?? "running"}</span>
+                </div>
+                {invalid.slice(0, 2).map((day) => {
+                  const recorded = reportedReasons.get(`${design.id}|${day.date}`);
+                  return (
+                    <div className="invalid-day" key={day.date}>
+                      <span>{day.date} · condition {day.condition}</span>
+                      <select
+                        aria-label={`Reason for missing data on ${day.date}`}
+                        value={recorded ?? day.defaultClassification}
+                        onChange={(event) => onClassifyMissingDay(design.id, day.date, event.target.value as MissingDataReason)}
+                      >
+                        {MISSING_DATA_REASONS.map((reason) => <option key={reason.id} value={reason.id}>{reason.label}</option>)}
+                      </select>
+                    </div>
+                  );
+                })}
+                {reports.length ? (
+                  <ul className="deviation-log" aria-label={`Reasons you reported for ${design.title}`}>
+                    {reports.map((entry) => (
+                      <li key={entry.seq}>
+                        <span>{entry.date}</span>
+                        <span>{missingDataReasonLabel(entry.reason ?? "")}</span>
+                        <span className="muted">{isDeviationKind(entry.kind) ? "counted as a deviation" : "recorded — not counted against the run"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            );
           }) : <p className="empty-inline">Start an experiment to detect invalid days before analysis.</p>}
         </TrustSection>
 

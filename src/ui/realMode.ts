@@ -7,7 +7,7 @@
  * interval, and analysis over whatever actually arrived.
  *
  * The same-origin connectors read the sibling apps' own storage on this
- * origin â€” Revise, Arise, Forq, French, Habit, Rapport, Reflect. Nothing is
+ * origin — Revise, Arise, Forq, French, Habit, Rapport, Reflect. Nothing is
  * fetched from a network except Revise's own history endpoint; wearable and
  * health-platform sources need credentials and connect through the settings
  * surface later.
@@ -50,7 +50,7 @@ export interface ExperimentPersistenceSnapshot {
   designs: ExperimentDesign[];
   results: ExperimentResult[];
 }
-import { applySavedAi } from "../ai/settings.js";
+import { createEncryptedAiSettingsStore, type AiSettingsStore } from "../ai/settings.js";
 import type { Connector } from "../connectors/types.js";
 import {
   createReviseCloudConnector,
@@ -89,6 +89,12 @@ export interface VaultAdapters {
   library: SnapshotAdapterOf<CausalLibrarySnapshot>;
   value: SnapshotAdapterOf<RecommendationValueSnapshot>;
   feedback: SnapshotAdapterOf<FeedbackSnapshot>;
+  /**
+   * The AI mode settings, including a provider API key if the user pasted
+   * one. Inside the vault, so they are encrypted with the passphrase — which
+   * is the only secret the user holds and Pulse never keeps.
+   */
+  ai: AiSettingsStore;
   /** Longitudinal study checkpoints — must survive reloads or the study dies. */
   studyCheckpoints: SnapshotAdapterOf<CheckpointSnapshot>;
   predictions: SnapshotAdapterOf<PredictionLedgerSnapshot>;
@@ -162,6 +168,7 @@ export async function buildVaultAdapters(
     forqOutcomes: snapshotAdapter<ForqLedgerSnapshot>("forq-outcomes"),
     insightCollections: snapshotAdapter<InsightCollectionsSnapshot>("insight-collections"),
     experiments: snapshotAdapter<ExperimentPersistenceSnapshot>("experiments"),
+    ai: createEncryptedAiSettingsStore(createIdbBlobStorage(kv, "ai-settings"), passphrase),
   };
 }
 
@@ -218,7 +225,7 @@ export function availableSources(): RealSource[] {
     {
       id: "reflect",
       label: "Reflect",
-      description: "Journal entries â€” mood, energy, stress. Free text never leaves this device.",
+      description: "Journal entries — mood, energy, stress. Free text never leaves this device.",
       sensitive: true,
       build: () => createReflectSameOriginConnector(),
     },
@@ -267,7 +274,9 @@ export async function createRealPulse(
   await pulse.load();
 
   // Apply the user's OFFLINE / BYOK / LOCAL choice before anything renders.
-  await applySavedAi(pulse);
+  // Apply the user's OFFLINE / BYOK / LOCAL choice before anything renders. The
+  // settings live inside the vault, so they are encrypted with the passphrase.
+  await pulse.applyAiSettings();
 
   return pulse;
 }
@@ -287,7 +296,7 @@ export interface ImportProgress {
 
 /**
  * Connects and backfills the chosen sources, reporting per-source progress.
- * A failing source is recorded and skipped â€” one broken app must not stop
+ * A failing source is recorded and skipped — one broken app must not stop
  * the others, and the failure is stated rather than swallowed.
  */
 export async function importSources(
@@ -350,7 +359,7 @@ export async function syncAll(pulse: Pulse): Promise<SyncOutcome> {
  * Continuous sync + incremental analysis. The first tick runs immediately
  * (startup should refresh even if the interval has not elapsed), later ticks
  * fire on the interval and whenever the tab becomes visible again. Returns a
- * stop function â€” the caller owns the lifecycle.
+ * stop function — the caller owns the lifecycle.
  */
 export function startAutoSync(pulse: Pulse, options: { intervalMs?: number } = {}): () => void {
   const intervalMs = options.intervalMs ?? 5 * 60_000;

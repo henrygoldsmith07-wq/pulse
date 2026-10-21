@@ -1,5 +1,5 @@
 /**
- * Pulse â€” the engine faÃ§ade.
+ * Pulse — the engine façade.
  *
  * Wires the core loop together:
  *   COLLECT -> NORMALISE -> VALIDATE -> ANALYSE -> DISCOVER -> HYPOTHESISE
@@ -126,6 +126,14 @@ import { buildClaimNode, buildEvidenceGraph, type AuthoredClaimInput, type Evide
 import type { ClaimNode } from "./evidence-graph/types.js";
 import { ask, askWithClassifier, type Answer, type AskContext } from "./ask/answer.js";
 import type { ClassifierClient } from "./ask/classifier.js";
+import {
+  applySavedAi,
+  createMemoryAiSettingsStore,
+  loadAiSettings,
+  saveAiSettings,
+  type AiSettings,
+  type AiSettingsStore,
+} from "./ai/settings.js";
 import { createPersonalEvidenceApi, type PersonalEvidenceApi } from "./evidence-api/index.js";
 import { buildExport, deleteSource, type DeletionReport, type PulseExport } from "./privacy/export.js";
 import { buildResearchExport, type ResearchExport } from "./privacy/research-export.js";
@@ -160,6 +168,13 @@ export interface PulseOptions {
   feedbackAdapter?: FeedbackAdapter;
   /** Persists which sources the user connected; without one, nothing stays connected across a reload. */
   consentAdapter?: ConsentAdapter;
+  /**
+   * Where the AI mode settings live — including a provider API key, if the
+   * user pasted one. The real vault supplies an encrypted store (the vault
+   * passphrase, which is never stored); without one the settings do not
+   * survive a reload.
+   */
+  aiSettingsStore?: AiSettingsStore;
   /** Persists the confidence-calibration ledger (grades vs later outcomes). */
   calibrationAdapter?: CalibrationAdapter;
   /** Persists the prediction-vs-outcome ledger. */
@@ -172,7 +187,7 @@ export interface PulseOptions {
   experimentsAdapter?: ExperimentStoreAdapter;
   /**
    * The language model behind narrative rewrites. Three states, each honest:
-   *  - null (default): fully deterministic. AI is opt-in, never ambient â€”
+   *  - null (default): fully deterministic. AI is opt-in, never ambient —
    *    the browser bundle carries no project keys and reads no secrets.
    *  - a LanguageModel: use exactly this (the seam every AI feature runs
    *    through; the numeric guard still applies downstream).
@@ -212,9 +227,11 @@ export class Pulse {
   readonly hypotheses: HypothesisTracker;
   readonly replication: ReplicationLedger;
   readonly contradictions: ContradictionLedger;
+  /** Where the AI mode settings live. The vault encrypts this; see AiSettingsStore. */
+  private readonly aiSettingsStore: AiSettingsStore;
   readonly value: RecommendationValueTracker;
   readonly insightHistory: InsightHistory;
-  /** Confidence grades vs later outcomes â€” the calibration honesty loop. */
+  /** Confidence grades vs later outcomes — the calibration honesty loop. */
   readonly calibration: CalibrationLedger;
   /** Issued predictions resolved against observed outcomes. */
   readonly predictions: PredictionOutcomeLedger;
@@ -271,7 +288,7 @@ export class Pulse {
   private analysedContextFingerprint: string | null = null;
   /** True while a scan is in flight, so the UI shows work rather than silence. */
   private analysisRunning = false;
-  /** Questions the last scan asked and declined to publish â€” the searchable rejection trail. */
+  /** Questions the last scan asked and declined to publish — the searchable rejection trail. */
   private lastRejected: RejectedClaim[] = [];
   private historyPersistQueue: Promise<void> = Promise.resolve();
   private libraryPersistQueue: Promise<void> = Promise.resolve();
@@ -296,6 +313,7 @@ export class Pulse {
     this.forqOutcomes = new ForqOutcomeLedger(options.forqAdapter);
     this.study = new StudyRunner(options.studyAdapter);
     this.experimentLayer = new ExperimentLayer(options.experimentsAdapter ?? null);
+    this.aiSettingsStore = options.aiSettingsStore ?? createMemoryAiSettingsStore();
     this.aiModel = options.aiModel !== undefined ? options.aiModel : null;
     this.classifier = options.classifier !== undefined ? options.classifier : null;
     this.insightCollections = new InsightCollectionStore(this.now, options.collectionsAdapter);
@@ -410,8 +428,8 @@ export class Pulse {
 
   /**
    * Source quality. With `through`, quality is judged only on the data that
-   * existed at the historical cutoff â€” freshness is measured against the
-   * replay moment, and sync telemetry from after the cutoff is ignored â€”
+   * existed at the historical cutoff — freshness is measured against the
+   * replay moment, and sync telemetry from after the cutoff is ignored —
    * so a historical scan can never be graded by the future.
    */
   quality(options: { through?: string } = {}): SourceQuality[] {
@@ -453,7 +471,7 @@ export class Pulse {
     return toInstant(iso) < this.cutoffInstant(through);
   }
 
-  /** At or before the cutoff â€” used for metadata such as sync-report times. */
+  /** At or before the cutoff — used for metadata such as sync-report times. */
   private atOrBeforeCutoff(iso: string, through: string): boolean {
     return toInstant(iso) <= this.cutoffInstant(through);
   }
@@ -573,7 +591,7 @@ export class Pulse {
     // given only the data available up to that moment?
     const through = options.through;
     const scanEvents = through ? events.filter((event) => event.occurredAt <= through) : events;
-    // A historical scan is graded by the data that existed at the cutoff â€”
+    // A historical scan is graded by the data that existed at the cutoff —
     // quality computed from the full current dataset would leak the future
     // into the replay's confidence grades.
     const qualities = through ? this.quality({ through }) : this.quality();
@@ -777,7 +795,7 @@ export class Pulse {
   /**
    * Evidence search: findings, the rejection trail, experiments and
    * hypotheses, ranked deterministically by how much of the query they
-   * mention. Absence is inspectable â€” search is how you see that a metric
+   * mention. Absence is inspectable — search is how you see that a metric
    * was checked and why it was not published.
    */
   search(query: string, options: { limit?: number } = {}): EvidenceHit[] {
@@ -798,7 +816,7 @@ export class Pulse {
   /**
    * A finding that has been seen pointing both ways withdraws the hypotheses
    * derived from it: acting on conflicted evidence is how a personal tool does
-   * harm. The withdrawal is reversible â€” a contradicted hypothesis may still
+   * harm. The withdrawal is reversible — a contradicted hypothesis may still
    * be tested, and a completed experiment moves it out of that state.
    */
   private pauseContradictedHypotheses(): void {
@@ -856,8 +874,8 @@ export class Pulse {
    * One-click replication (P1 #13). Clones an analysed run, sized from the
    * effect that run actually observed rather than the original prediction,
    * and puts its hypothesis back under test. The original is excluded from
-   * the scheduling checks â€” a replication necessarily repeats its metric and
-   * slot â€” but a clash with any *other* live run still refuses it.
+   * the scheduling checks — a replication necessarily repeats its metric and
+   * slot — but a clash with any *other* live run still refuses it.
    */
   replicateExperiment(
     designId: string,
@@ -1005,7 +1023,7 @@ export class Pulse {
       );
       // And it is a calibration data point: this confidence grade, resolved
       // against reality. The ledger answers "how often has 'high' meant
-      // high?" â€” the question every grade implicitly promises to answer.
+      // high?" — the question every grade implicitly promises to answer.
       this.calibration.record({
         grade: result.confidence.level,
         claimId: hypothesis.originFindingId,
@@ -1027,16 +1045,33 @@ export class Pulse {
 
   /**
    * Records a protocol deviation against a live run. The ledger is the only
-   * write path â€” the analysis reads it, so a deviation logged late still
+   * write path — the analysis reads it, so a deviation logged late still
    * reaches the next verdict's governance note.
+   *
+   * `reason` is the answer the person gave, when the entry came from a
+   * reported missing day. It is what lets the panel show that answer again
+   * instead of asking a second time, and it is what makes a reported entry
+   * unique per day: changing your mind replaces the day's reason rather than
+   * adding a second one that would count the day twice.
    */
-  recordDeviation(input: { designId: string; date: string; kind: DeviationEntry["kind"]; detail?: string }): DeviationEntry {
+  recordDeviation(input: {
+    designId: string;
+    date: string;
+    kind: DeviationEntry["kind"];
+    reason?: string;
+    detail?: string;
+  }): DeviationEntry {
     return this.experimentLayer.recordDeviation(input);
   }
 
   /** One design's (or every design's) protocol deviations, oldest first. */
   listDeviations(designId?: string): DeviationEntry[] {
     return this.experimentLayer.listDeviations(designId);
+  }
+
+  /** The reason a person gave for one missing day, when they have given one. */
+  reasonForMissingDay(designId: string, date: string): string | undefined {
+    return this.experimentLayer.reasonForMissingDay(designId, date);
   }
 
   /** Every stored revision of one experiment design, oldest first. */
@@ -1332,8 +1367,8 @@ export class Pulse {
   /**
    * Narrative rewrite through the configured language model. The numeric
    * guard always applies downstream: whatever the model returns may only
-   * rephrase numbers this engine actually computed, and any failure â€” no
-   * model, network error, refusal, invented figure â€” degrades to the
+   * rephrase numbers this engine actually computed, and any failure — no
+   * model, network error, refusal, invented figure — degrades to the
    * deterministic copy. AI here is a phrasing upgrade, never an authority.
    */
   narrate(request: NarrativeRequest): Promise<NarrativeResult> {
@@ -1341,7 +1376,7 @@ export class Pulse {
   }
 
   /**
-   * Runtime AI reconfiguration â€” the Settings UI's write path for the
+   * Runtime AI reconfiguration — the Settings UI's write path for the
    * OFFLINE / BYOK / LOCAL choice. Passing null returns to deterministic
    * output immediately; nothing else about the engine changes.
    */
@@ -1355,6 +1390,30 @@ export class Pulse {
    */
   setClassifier(client: ClassifierClient | null): void {
     this.classifier = client;
+  }
+
+  /**
+   * The saved AI mode and key, if any.
+   *
+   * The record lives wherever the vault put it: the real vault encrypts it
+   * with the passphrase, and the demo keeps its own copy in its own
+   * namespace so it can never overwrite a real user's settings.
+   */
+  async aiSettings(): Promise<AiSettings> {
+    return loadAiSettings(this.aiSettingsStore);
+  }
+
+  /** Writes the AI settings record — a provider key included — to the vault. */
+  async saveAiSettings(settings: AiSettings): Promise<void> {
+    await saveAiSettings(settings, this.aiSettingsStore);
+  }
+
+  /**
+   * Installs whatever the user configured. With no saved settings (or
+   * mode=offline) this leaves the engine fully deterministic.
+   */
+  async applyAiSettings(): Promise<void> {
+    await applySavedAi(this, this.aiSettingsStore);
   }
 
   /**
@@ -1373,7 +1432,7 @@ export class Pulse {
     return STUDY_PROTOCOL;
   }
 
-  /** The protocol's tamper seal â€” changes if measurement rules ever change. */
+  /** The protocol's tamper seal — changes if measurement rules ever change. */
   studyFingerprint(): string {
     return protocolFingerprint();
   }
@@ -1385,8 +1444,8 @@ export class Pulse {
 
   /**
    * Phase-3 cascade screening: does the evidence support
-   * exercise â†’ sleep â†’ readiness â†’ study duration â†’ accuracy as a chain,
-   * rather than only a raw firstâ†”last correlation?
+   * exercise → sleep → readiness → study duration → accuracy as a chain,
+   * rather than only a raw first↔last correlation?
    */
   chainAnalysis(chain?: readonly string[]): ReturnType<typeof chainAnalysis> {
     return chainAnalysis(this, chain);
@@ -1509,7 +1568,7 @@ export class Pulse {
   /**
    * Selective deletion, confirmation-first by construction. The filter is
    * evaluated twice on purpose: callers show `summariseSelection(matching)`
-   * before committing, so the user confirms exactly what will go â€” a typo in
+   * before committing, so the user confirms exactly what will go — a typo in
    * a filter must narrow the deletion, never widen it.
    */
   async deleteEvents(
@@ -1581,7 +1640,7 @@ export class Pulse {
 
   /**
    * The shareable form of the data: de-identified, statistics-first, with no
-   * raw events or free text. Same consent rules as the full export â€” sensitive
+   * raw events or free text. Same consent rules as the full export — sensitive
    * sources are excluded unless asked for by name.
    */
   researchExport(options: { includeSensitive?: boolean } = {}): ResearchExport {

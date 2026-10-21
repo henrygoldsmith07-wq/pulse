@@ -126,6 +126,16 @@ const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const MAX_TYPE_LENGTH = 64;
 
 /**
+ * Upper bound on an attribute string's length.
+ *
+ * Attribute strings are the one place a user's own words enter the event
+ * store. A connector emitting a category or a mode fits in a handful of
+ * characters; a cell containing a paragraph does not, and an unbounded one
+ * would flow into findings, into the UI, and into a provider's prompt.
+ */
+export const MAX_ATTRIBUTE_LENGTH = 280;
+
+/**
  * Event-type grammar (fixes D4).
  *
  * The previous grammar (`/^[a-z0-9-]+\.[a-z0-9-]+(\.[a-z0-9-]+)?$/`) refused
@@ -227,6 +237,17 @@ export function validateEvent(candidate: unknown): ValidationResult {
       const t = typeof value;
       if (t !== "string" && t !== "number" && t !== "boolean") {
         err(`attributes.${key}`, "Attribute values must be string, number or boolean");
+      }
+      // Attribute strings are the user's own free text: a value typed into a
+      // form or read out of an imported file. They are quoted back in
+      // findings, and a finding can be rephrased by an AI provider, so an
+      // unbounded one would let a single cell carry a whole document into the
+      // app — and into a prompt. Bounded here, at the door.
+      if (t === "string" && (value as string).length > MAX_ATTRIBUTE_LENGTH) {
+        err(
+          `attributes.${key}`,
+          `Attribute strings may be at most ${MAX_ATTRIBUTE_LENGTH} characters (received ${(value as string).length})`,
+        );
       }
     }
   }

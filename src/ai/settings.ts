@@ -6,9 +6,10 @@
  *
  *  - offline  : null model. Everything deterministic. The default.
  *  - byok     : the user's OWN key for NVIDIA or OpenRouter, entered in
- *               Settings, encrypted at rest with a device key that never
- *               leaves storage. Requests carry minimal approved facts to the
- *               endpoint the user chose — nothing else, nowhere else.
+ *               Settings, stored inside the vault — encrypted with the vault
+ *               passphrase, which is never written anywhere. Requests carry
+ *               minimal approved facts to the endpoint the user chose —
+ *               nothing else, nowhere else.
  *  - local    : an Ollama-compatible server on the user's machine. Nothing
  *               leaves the device at all.
  *
@@ -20,13 +21,12 @@
 
 import type { LanguageModel } from "./guard.js";
 import { createClassifierClient, type ClassifierClient, type ClassifierTelemetry } from "../ask/classifier.js";
-import { encryptJson, decryptJson } from "../privacy/encryption.js";
+import { createEncryptedBlobAdapter, type BlobStorage } from "../privacy/encryption.js";
 import { createNVIDIAModel } from "./nvidia.js";
 import { createOpenRouterModel } from "./openrouter.js";
 import { createOllamaModel } from "./ollama.js";
 
 export const AI_SETTINGS_KEY = "pulse.ai.settings";
-const AI_DEVICE_KEY = "pulse.ai.devicekey";
 
 export type AiMode = "offline" | "byok" | "local";
 export type ByokProvider = "nvidia" | "openrouter";
@@ -68,59 +68,79 @@ export interface SimpleStorage {
   setItem(key: string, value: string): void;
 }
 
-function storages(store?: SimpleStorage): { settings: SimpleStorage | undefined; deviceKey: SimpleStorage | undefined } {
-  // Explicit store wins (tests / embedded); otherwise the browser's own
-  // localStorage, which exists exactly where this feature runs.
-  const fallback = (): SimpleStorage | undefined => {
-    const ls = (globalThis as { localStorage?: SimpleStorage }).localStorage;
-    return ls && typeof ls.getItem === "function" ? ls : undefined;
-  };
-  return { settings: store ?? fallback(), deviceKey: store ?? fallback() };
+/**
+ * Where the AI settings record lives.
+ *
+ * The record holds a provider API key, so it is only ever written through a
+ * store that encrypts it with a secret the user actually holds — the vault
+ * passphrase, which is never stored anywhere. An earlier version kept the
+ * encryption key in the clear, in the same localStorage as the ciphertext it
+ * protected, which meant anyone who could read one could read the other and
+ * the provider key was effectively plaintext at rest. This interface is the
+ * seam that makes that impossible: there is no store here that encrypts with
+ * a key it also keeps in cleartext.
+ */
+export interface AiSettingsStore {
+  /** The stored settings, or null when there are none (or they cannot be read). */
+  load(): Promise<AiSettings | null>;
+  save(settings: AiSettings): Promise<void>;
 }
 
-function getDeviceKey(store?: SimpleStorage): string {
-  let key = store?.getItem(AI_DEVICE_KEY) ?? globalThis.localStorage?.getItem(AI_DEVICE_KEY) ?? null;
-  if (!key) {
-    const bytes = new Uint8Array(32);
-    globalThis.crypto.getRandomValues(bytes);
-    key = btoa(String.fromCharCode(...bytes));
-    if (store) store.setItem(AI_DEVICE_KEY, key);
-    else globalThis.localStorage?.setItem(AI_DEVICE_KEY, key);
-  }
-  return key;
+/**
+ * A store that encrypts the record with a passphrase.
+ *
+ * The passphrase is the vault passphrase: it is the one secret the user holds
+ * and Pulse never keeps. The blob is self-contained (its own salt), so it can
+ * be read back on a later visit.
+ */
+export function createEncryptedAiSettingsStore(storage: BlobStorage, passphrase: string): AiSettingsStore {
+  const adapter = createEncryptedBlobAdapter<AiSettings>(storage, passphrase);
+  return {
+    async load() {
+      try {
+        return await adapter.load();
+      } catch {
+        // A wrong passphrase and a tampered blob are deliberately
+        // indistinguishable, and both mean the same thing here: there is no
+        // usable settings record, so fall back to offline.
+        return null;
+      }
+    },
+    async save(settings) {
+      await adapter.save(settings);
+    },
+  };
+}
+
+/** A store that keeps the record in memory only — it dies with the page. */
+export function createMemoryAiSettingsStore(): AiSettingsStore {
+  let held: AiSettings | null = null;
+  return {
+    async load() {
+      return held;
+    },
+    async save(settings) {
+      held = settings;
+    },
+  };
 }
 
 // --- load / save ----------------------------------------------------------------
 
-export async function saveAiSettings(settings: AiSettings, store?: SimpleStorage): Promise<void> {
+export async function saveAiSettings(settings: AiSettings, store: AiSettingsStore): Promise<void> {
   if (settings.mode === "byok" && !settings.apiKey) {
     throw new Error("BYOK needs a provider key — paste your own key in Settings.");
   }
   if (settings.mode === "byok" && !settings.provider) {
     throw new Error("BYOK needs a provider (NVIDIA or OpenRouter).");
   }
-  // encryptJson derives per call — correct here: settings are written rarely,
-  // and a self-contained blob (salt embedded) can always be decrypted later.
-  const targets = storages(store);
-  const blob = await encryptJson(settings, getDeviceKey(targets.deviceKey));
-  targets.settings?.setItem(AI_SETTINGS_KEY, JSON.stringify(blob));
+  await store.save(settings);
 }
 
-/** Loads settings, or the offline default when none are saved / the blob fails authentication. */
-export async function loadAiSettings(store?: SimpleStorage): Promise<AiSettings> {
-  const targets = storages(store);
-  const raw = targets.settings?.getItem(AI_SETTINGS_KEY) ?? null;
-  if (!raw) return { ...DEFAULT_SETTINGS };
-  try {
-    return {
-      ...DEFAULT_SETTINGS,
-      ...(await decryptJson<AiSettings>(JSON.parse(raw), getDeviceKey(targets.deviceKey))),
-    };
-  } catch {
-    // Wrong device key (storage moved between profiles) or tampering:
-    // degrade to offline rather than guess.
-    return { ...DEFAULT_SETTINGS };
-  }
+/** Loads settings, or the offline default when none are saved / the record cannot be read. */
+export async function loadAiSettings(store: AiSettingsStore): Promise<AiSettings> {
+  const loaded = await store.load();
+  return { ...DEFAULT_SETTINGS, ...(loaded ?? {}) };
 }
 
 // --- resolution -----------------------------------------------------------------
@@ -193,7 +213,7 @@ export interface PulseLike {
  * With no saved settings (or mode=offline) this is a no-op that leaves the
  * engine fully deterministic.
  */
-export async function applySavedAi(pulse: PulseLike, store?: SimpleStorage): Promise<void> {
+export async function applySavedAi(pulse: PulseLike, store: AiSettingsStore): Promise<void> {
   const settings = await loadAiSettings(store);
   pulse.setAiModel(resolveAiModel(settings));
   // Consent is re-read on every boot, and defaults to off, so revoking it by

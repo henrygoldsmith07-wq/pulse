@@ -164,13 +164,48 @@ export class VersionLedger {
 /** The four ways a personal run commonly departs from its protocol. */
 export type DeviationKind = "missed-assigned" | "session-outside-window" | "null-condition-session" | "condition-mismatch";
 
+/**
+ * A reason a person gave for a day with no measurement, that is not a protocol
+ * departure.
+ *
+ * "The device was off" and "the connector did not deliver" are facts about the
+ * pipeline, not about the protocol — the engine derives those from the data,
+ * and `stopping.ts` scores them on the data-quality dimension. The person's
+ * answer still has to be kept: it is the difference between a day that is
+ * missing and a day the person has explained, and an answer that disappears on
+ * the next reload is an answer that was never taken.
+ *
+ * It lives in the same ledger under a kind that is never counted, so a broken
+ * connector can never be mistaken for a broken protocol.
+ */
+export type NonDeviationKind = "reported-missing-day";
+
+/** What a ledger entry can be: a protocol departure, or an explanation that is not one. */
+export type LedgerKind = DeviationKind | NonDeviationKind;
+
+/** True for the four kinds that count against a run's discipline. */
+export function isDeviationKind(kind: LedgerKind): kind is DeviationKind {
+  return (DEVIATION_SEVERITY_ORDER as readonly string[]).includes(kind);
+}
+
+/** True for any kind the ledger accepts. */
+export function isLedgerKind(kind: unknown): kind is LedgerKind {
+  return kind === "reported-missing-day" || isDeviationKind(kind as LedgerKind);
+}
+
 export interface DeviationEntry {
   designId: string;
   date: string;
-  kind: DeviationKind;
+  kind: LedgerKind;
   detail: string;
   /** Monotonic sequence number so same-day entries keep insertion order. */
   seq: number;
+  /**
+   * The reason the person chose, when this entry came from a reported missing
+   * day. It is what lets the panel show the answer again instead of asking a
+   * second time — and it is the reason a reported entry is unique per day.
+   */
+  reason?: string;
 }
 
 export interface DeviationReport {
@@ -206,11 +241,28 @@ export class DeviationLedger {
   private entries: DeviationEntry[] = [];
   private nextSeq = 1;
 
-  record(entry: { designId: string; date: string; kind: DeviationKind; detail?: string }): DeviationEntry {
+  record(entry: { designId: string; date: string; kind: LedgerKind; reason?: string; detail?: string }): DeviationEntry {
     if (!entry.designId) throw new Error("A deviation must name its design.");
     if (!entry.date) throw new Error("A deviation must carry the date it happened.");
-    if (!DEVIATION_SEVERITY_ORDER.includes(entry.kind)) throw new Error(`Unknown deviation kind: ${String(entry.kind)}. Expected one of ${DEVIATION_SEVERITY_ORDER.join(", ")}.`);
-    const stored: DeviationEntry = { ...entry, detail: entry.detail ?? "", seq: this.nextSeq++ };
+    if (!isLedgerKind(entry.kind)) throw new Error(`Unknown deviation kind: ${String(entry.kind)}. Expected one of ${[...DEVIATION_SEVERITY_ORDER, "reported-missing-day"].join(", ")}.`);
+    const detail = entry.detail ?? "";
+    // A reported reason is one fact about one day, so a changed answer replaces
+    // the old one. Appending instead would count the same day twice in the
+    // severity report — and that count is what a verdict is read against.
+    // Entries recorded without a reason are left alone: a day can genuinely
+    // carry two different departures at once.
+    if (entry.reason !== undefined) {
+      const existing = this.entries.findIndex(
+        (candidate) =>
+          candidate.designId === entry.designId && candidate.date === entry.date && candidate.reason !== undefined,
+      );
+      if (existing >= 0) {
+        const replaced: DeviationEntry = { ...entry, detail, seq: this.entries[existing]!.seq };
+        this.entries[existing] = replaced;
+        return { ...replaced };
+      }
+    }
+    const stored: DeviationEntry = { ...entry, detail, seq: this.nextSeq++ };
     this.entries.push(stored);
     return { ...stored };
   }
@@ -226,8 +278,17 @@ export class DeviationLedger {
   /** Per-kind counts for one design, all four kinds always present. */
   countByKind(designId: string): Record<DeviationKind, number> {
     const counts = Object.fromEntries(DEVIATION_SEVERITY_ORDER.map((kind) => [kind, 0])) as Record<DeviationKind, number>;
-    for (const entry of this.entries) if (entry.designId === designId) counts[entry.kind] += 1;
+    for (const entry of this.entries) {
+      if (entry.designId === designId && isDeviationKind(entry.kind)) counts[entry.kind] += 1;
+    }
     return counts;
+  }
+
+  /** The reason a person gave for one day, when they have given one. */
+  reasonFor(designId: string, date: string): string | undefined {
+    return this.entries.find(
+      (entry) => entry.designId === designId && entry.date === date && entry.reason !== undefined,
+    )?.reason;
   }
 
   /**
@@ -242,7 +303,7 @@ export class DeviationLedger {
     let maxSeq = 0;
     for (const entry of entries) {
       if (!entry.designId || !entry.date) continue;
-      if (!DEVIATION_SEVERITY_ORDER.includes(entry.kind)) continue;
+      if (!isLedgerKind(entry.kind)) continue;
       const seq = Number.isFinite(entry.seq) ? entry.seq : restored.length + 1;
       maxSeq = Math.max(maxSeq, seq);
       restored.push({ ...entry, detail: entry.detail ?? "", seq });
@@ -299,7 +360,9 @@ export interface DerivationInput {
 export function deriveDeviations(input: DerivationInput): DeviationEntry[] {
   const observed = new Set(input.observedDates);
   const nullDays = new Set(input.nullConditionDates);
-  const entries: Omit<DeviationEntry, "seq">[] = [];
+  // Everything a machine can prove is a protocol departure, so the derived
+  // entries carry the counted kinds only.
+  const entries: (Omit<DeviationEntry, "seq" | "kind"> & { kind: DeviationKind })[] = [];
 
   // Only days that have actually happened can have been missed. Comparing
   // against a future end date would invent failures for days not yet lived.
@@ -353,7 +416,9 @@ export function deviationReport(
   schedule: readonly Assignment[],
 ): DeviationReport {
   const counts = Object.fromEntries(DEVIATION_SEVERITY_ORDER.map((kind) => [kind, 0])) as Record<DeviationKind, number>;
-  for (const entry of entries) if (entry.designId === design.id) counts[entry.kind] += 1;
+  for (const entry of entries) {
+    if (entry.designId === design.id && isDeviationKind(entry.kind)) counts[entry.kind] += 1;
+  }
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
   const worstKind = DEVIATION_SEVERITY_ORDER.find((kind) => counts[kind] > 0) ?? null;
   const assignedDays = schedule.filter((assignment) => assignment.condition !== null).length;

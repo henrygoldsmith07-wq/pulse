@@ -29,6 +29,7 @@ import { LibraryPanel } from "./LibraryPanel.js";
 import { ProductTrustPanel, type FeedbackAction } from "./ProductTrustPanel.js";
 import { StatisticalInspector } from "./StatisticalInspector.js";
 import { AiSettingsSection } from "./AiSettings.js";
+import { ErrorBoundary } from "./ErrorBoundary.js";
 import { AccountSettingsSection } from "./AccountSettings.js";
 import { ImportPanel } from "./import/ImportPanel.js";
 import { TimelinePanel } from "./panels/TimelinePanel.js";
@@ -38,7 +39,7 @@ import { assessReadiness } from "../reports/readiness.js";
 import { AskPanel } from "./panels/AskPanel.js";
 import { SourcesPanel } from "./panels/SourcesPanel.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
-import { deviationDetailForReason, deviationKindForReason, type MissingDataReason } from "../experiments/data-quality.js";
+import { deviationDetailForReason, deviationLedgerKindForReason, type MissingDataReason } from "../experiments/data-quality.js";
 import type { ProvenanceExplanation } from "../provenance/explain.js";
 
 // "evidence" is the evidence graph; the searchable trail of findings and
@@ -112,6 +113,12 @@ function secondaryLabel(id: TabId): string {
 
 export interface AppProps {
   pulse: Pulse;
+  /**
+   * Which world this is. The demo runs a synthetic benchmark person, so the
+   * product says so on every screen: a person must never have to wonder
+   * whether the record on screen is theirs.
+   */
+  mode?: "demo" | "real";
 }
 
 /**
@@ -122,7 +129,7 @@ export interface AppProps {
  */
 const CONFIDENCE_LAYER_WINDOW_DAYS = 56;
 
-export function App({ pulse }: AppProps): React.JSX.Element {
+export function App({ pulse, mode = "real" }: AppProps): React.JSX.Element {
   const [tab, setTab] = useState<TabId>("today");
   const [askPrefill, setAskPrefill] = useState("");
   const [suppressedFindingIds, setSuppressedFindingIds] = useState<string[]>([]);
@@ -147,7 +154,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
   // The scan card opened from a rejection is a journey: it survives leaving
   // the History tab so a drill-in to a finding can return via the
-  // back-to-scan pill â€” only the flash is transient.
+  // back-to-scan pill — only the flash is transient.
   const [openScan, setOpenScan] = useState<{ scanId: string; reason: string } | null>(null);
 
   const onOpenFinding = useCallback((findingId: string) => {
@@ -158,7 +165,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
   }, []);
 
   const onOpenHistory = useCallback((signature: string) => {
-    // Opening a journey replaces the scan context â€” one destination at a time.
+    // Opening a journey replaces the scan context — one destination at a time.
     setOpenScan(null);
     setFocusRequest({ destination: "history", signature, at: Date.now() });
     setTab("history");
@@ -218,8 +225,15 @@ export function App({ pulse }: AppProps): React.JSX.Element {
   // First-run onboarding only: shown when there is not yet enough data for
   // the product to say anything. A user who can be analysed goes straight to
   // Today — the empty state is the one thing that must never be the home.
+  //
+  // "First-run" describes when it appears by itself, not that it can only
+  // appear once. It used to be a one-way door: dismissing it hid the coverage
+  // and readiness summary for good, and a user who later wanted to know how
+  // much history Pulse had, or how much of it was enough, had nowhere to ask.
+  // `setupRequested` opens it on demand from the sources view.
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
-  const showOnboarding = !onboardingDismissed && !readiness.canAnalyse;
+  const [setupRequested, setSetupRequested] = useState(false);
+  const showOnboarding = setupRequested || (!onboardingDismissed && !readiness.canAnalyse);
   const insightHistory = useMemo(() => pulse.insightHistory.history(), [pulse, revision]);
   const recordBySubject = useMemo(
     () =>
@@ -280,7 +294,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
         // The engine refuses same-metric overlaps at proposal time (P1 #9);
         // surface the refusal instead of letting the click vanish silently.
         setExperimentError(
-          error instanceof Error ? error.message : "Could not start the experiment â€” please try again.",
+          error instanceof Error ? error.message : "Could not start the experiment — please try again.",
         );
       }
       refresh();
@@ -290,13 +304,27 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
   // The destination pills mirror each other: whichever journey is active and
   // you are not currently on shows its way back. Both can be active at once
-  // (search "sleep" â†’ scan â†’ finding), so they share a sticky bar.
+  // (search "sleep" → scan → finding), so they share a sticky bar.
   const backToSearchVisible = searchSubmitted !== "" && tab !== "search";
   const backToScanVisible = openScan !== null && tab !== "history";
   const openAsk = useCallback((question = "") => {
     setAskPrefill(question);
     setTab("ask");
   }, []);
+
+  // The Ask button in the Today hero advertises a keyboard shortcut, so the
+  // shortcut has to exist. Cmd/Ctrl-K opens Ask from anywhere in the app —
+  // including from inside a text field, where a stray "k" is just a letter.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!(event.metaKey || event.ctrlKey)) return;
+      if (event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      openAsk();
+    };
+    globalThis.addEventListener?.("keydown", onKeyDown);
+    return () => globalThis.removeEventListener?.("keydown", onKeyDown);
+  }, [openAsk]);
 
   const openContradiction = useCallback((recordId: string) => {
     setPendingContradiction(recordId);
@@ -308,24 +336,29 @@ export function App({ pulse }: AppProps): React.JSX.Element {
    *
    * The dropdown that asks this question used to write to local component state
    * and nothing else, so the answer was discarded the moment the panel
-   * unmounted. It now reaches the deviation ledger for the reasons that mean the
-   * protocol was not followed. That matters because a condition followed on the
-   * wrong day is the one deviation no metric observation can reveal — the
-   * governance report can only count it if the person says so, which makes this
-   * the path that report's own caveat depends on.
+   * unmounted. It now reaches the ledger, which is persisted, so the answer
+   * survives a reload and the panel can show it again rather than asking a
+   * second time. That matters because a condition followed on the wrong day is
+   * the one deviation no metric observation can reveal — the governance report
+   * can only count it if the person says so, which makes this the path that
+   * report's own caveat depends on.
    *
-   * Reasons that are the pipeline's fault rather than the person's
-   * (`device-off`, `connector-gap`) are deliberately not recorded as
-   * deviations: `stopping.ts` scores those on the data-quality dimension, and
-   * blaming adherence for a broken connector would penalise the user for
-   * something they did not do.
+   * Every reason is recorded. The kind says whether the reason implies that
+   * the protocol was not followed; the reasons that mean the pipeline's fault
+   * rather than the person's (`device-off`, `connector-gap`) are stored under
+   * the kind that is never counted, because `stopping.ts` scores those on the
+   * data-quality dimension, and blaming adherence for a broken connector would
+   * penalise the user for something they did not do.
    */
   const onClassifyMissingDay = useCallback(
     (designId: string, date: string, reason: MissingDataReason) => {
-      const kind = deviationKindForReason(reason);
-      if (kind) {
-        pulse.recordDeviation({ designId, date, kind, detail: deviationDetailForReason(reason) });
-      }
+      pulse.recordDeviation({
+        designId,
+        date,
+        kind: deviationLedgerKindForReason(reason),
+        reason,
+        detail: deviationDetailForReason(reason),
+      });
       refresh();
     },
     [pulse, refresh],
@@ -416,6 +449,11 @@ export function App({ pulse }: AppProps): React.JSX.Element {
           <h1>Pulse</h1>
         </div>
         <p className="app__tagline">Evidence about you, with its working shown.</p>
+        {mode === "demo" ? (
+          <p className="app__demo-badge" role="status">
+            <strong>Demo</strong> — a synthetic person with planted effects, not your data.
+          </p>
+        ) : null}
         <form
           className="universal-ask"
           onSubmit={(event) => {
@@ -425,12 +463,12 @@ export function App({ pulse }: AppProps): React.JSX.Element {
           }}
         >
           <label htmlFor="universal-ask-input">Ask Pulse</label>
-          <input id="universal-ask-input" name="question" placeholder="Ask about your own dataâ€¦" />
+          <input id="universal-ask-input" name="question" placeholder="Ask about your own data…" />
           <button type="submit" aria-label="Open Ask Pulse">Open</button>
         </form>
       </header>
 
-      <nav id="primary-sections" aria-label="Primary sections">
+      <nav id="primary-sections" aria-label="Primary sections" tabIndex={-1}>
         <ul className="primary-tabs" role="tablist">
           {PRIMARY_TABS.map((entry) => {
             const isActive = primaryForTab(tab) === entry.id;
@@ -527,13 +565,17 @@ export function App({ pulse }: AppProps): React.JSX.Element {
       ) : null}
 
       <main>
+        <ErrorBoundary key={tab} label="This section of Pulse">
         {showOnboarding ? (
           <OnboardingPanel
             readiness={readiness}
             onImport={() => setTab("sources")}
             onConnect={() => setTab("sources")}
             onAnalyse={() => setTab("insights")}
-            onContinue={() => setOnboardingDismissed(true)}
+            onContinue={() => {
+              setOnboardingDismissed(true);
+              setSetupRequested(false);
+            }}
           />
         ) : null}
         {backToSearchVisible || backToScanVisible ? (
@@ -547,7 +589,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                   setTab("search");
                 }}
               >
-                â† Back to search: â€œ{searchSubmitted}â€
+                ← Back to search: “{searchSubmitted}”
               </button>
             ) : null}
             {backToScanVisible ? (
@@ -556,7 +598,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                 className="back-to-scan"
                 onClick={() => onOpenScan(openScan!.scanId, openScan!.reason)}
               >
-                â† Back to scan: {openScan!.scanId}
+                ← Back to scan: {openScan!.scanId}
               </button>
             ) : null}
           </div>
@@ -656,7 +698,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 
             {visibleFindings.length === 0 ? (
               <p className="empty">
-                Nothing in your data yet meets the evidence bar. That is a result, not a gap â€” Pulse would rather show
+                Nothing in your data yet meets the evidence bar. That is a result, not a gap — Pulse would rather show
                 you nothing than something it cannot stand behind.
               </p>
             ) : (
@@ -685,7 +727,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
             </p>
             {insightHistory.length === 0 ? (
               <p className="empty">
-                No insight has been seen across more than one scan yet â€” history builds as Pulse rescans your data.
+                No insight has been seen across more than one scan yet — history builds as Pulse rescans your data.
               </p>
             ) : (
               insightHistory.map((entry) => (
@@ -703,7 +745,7 @@ export function App({ pulse }: AppProps): React.JSX.Element {
                         {episode.finding ? (
                           <span className="muted">
                             {episode.change === "reversed" && episode.previousEffectLabel
-                              ? `${episode.previousEffectLabel} â†’ ${episode.finding.effect.label}`
+                              ? `${episode.previousEffectLabel} → ${episode.finding.effect.label}`
                               : `effect ${episode.finding.effect.label}`}{" "}
                             · {episode.finding.confidence.level} confidence · n={episode.finding.sampleSize}
                           </span>
@@ -774,9 +816,9 @@ export function App({ pulse }: AppProps): React.JSX.Element {
           </section>
         ) : null}
 
-        {tab === "evidence" ? <EvidencePanel pulse={pulse} revision={revision} /> : null}
+        {tab === "evidence" ? <EvidencePanel pulse={pulse} revision={revision} onChanged={refresh} /> : null}
         {tab === "inspector" ? <StatisticalInspector pulse={pulse} revision={revision} /> : null}
-        {tab === "timeline" ? <TimelinePanel pulse={pulse} /> : null}
+        {tab === "timeline" ? <TimelinePanel pulse={pulse} revision={revision} /> : null}
         {tab === "experiments" ? <ExperimentsPanel pulse={pulse} revision={revision} startDate={brief.weekEnd} onChange={refresh} /> : null}
         {tab === "ask" ? <AskPanel key={askPrefill} pulse={pulse} initialQuestion={askPrefill} /> : null}
         {tab === "library" ? (
@@ -795,7 +837,16 @@ export function App({ pulse }: AppProps): React.JSX.Element {
             onOpenScan={onOpenScan}
           />
         ) : null}
-        {tab === "sources" ? <SettingsPanel pulse={pulse} quality={quality} onChange={refresh} /> : null}
+        {tab === "sources" ? (
+          <SettingsPanel
+            pulse={pulse}
+            quality={quality}
+            revision={revision}
+            onChange={refresh}
+            onShowSetup={() => setSetupRequested(true)}
+          />
+        ) : null}
+        </ErrorBoundary>
       </main>
     </div>
   );
@@ -804,11 +855,15 @@ export function App({ pulse }: AppProps): React.JSX.Element {
 function SettingsPanel({
   pulse,
   quality,
+  revision,
   onChange,
+  onShowSetup,
 }: {
   pulse: Pulse;
   quality: ReturnType<Pulse["quality"]>;
+  revision: number;
   onChange: () => void;
+  onShowSetup: () => void;
 }): React.JSX.Element {
   return (
     <div className="settings">
@@ -816,6 +871,18 @@ function SettingsPanel({
       <AiSettingsSection pulse={pulse} />
 
       <AccountSettingsSection />
+
+      <section className="settings__section" aria-labelledby="settings-setup-heading">
+        <h2 id="settings-setup-heading">Setup guide</h2>
+        <p className="muted">
+          What Pulse does, how much history you have, and how much of it is enough for it to test a relationship.
+        </p>
+        <div className="actions">
+          <button type="button" onClick={onShowSetup}>
+            Show the setup guide
+          </button>
+        </div>
+      </section>
 
       <section className="settings__section" aria-labelledby="settings-sources-heading">
         <h2 id="settings-sources-heading">Sources, privacy and data quality</h2>
@@ -828,15 +895,10 @@ function SettingsPanel({
         <SourcesPanel pulse={pulse} quality={quality} onChange={onChange} />
       </section>
 
-      <section className="settings__section" aria-labelledby="settings-exports-heading">
-        <h2 id="settings-exports-heading">Exports</h2>
-        <p className="muted">The research export above is de-identified and statistics-first: no raw events or free text.</p>
-      </section>
-
       <section className="settings__section" aria-labelledby="settings-advanced-heading">
         <h2 id="settings-advanced-heading">Advanced inspector</h2>
         <p className="muted">Full statistical detail for the current findings — for when you want the controls, not the summary.</p>
-        <StatisticalInspector pulse={pulse} revision={0} />
+        <StatisticalInspector pulse={pulse} revision={revision} />
       </section>
     </div>
   );
@@ -856,7 +918,7 @@ function formatDay(iso: string): string {
 }
 
 /**
- * The insight history: each finding's journey across discovery scans â€” when
+ * The insight history: each finding's journey across discovery scans — when
  * it appeared, whether it strengthened or weakened as data accumulated, and
  * when it stopped meeting the evidence bar.
  */
@@ -870,9 +932,9 @@ function HistoryPanel({
 }: {
   pulse: Pulse;
   revision: number;
-  /** A search hit asked to open this insight's journey â€” flash its entry. */
+  /** A search hit asked to open this insight's journey — flash its entry. */
   highlightSignature: string | null;
-  /** A rejection hit asked to open the scan that produced it â€” render it here, persistently. */
+  /** A rejection hit asked to open the scan that produced it — render it here, persistently. */
   openScan: { scanId: string; reason: string } | null;
   /** Transient: the scan card was just opened, so flash it. */
   highlightScan: boolean;
@@ -943,11 +1005,11 @@ function HistoryPanel({
                         className="history-episode__finding-button"
                         onClick={() => onOpenFinding(episode.finding!.id)}
                       >
-                        {episode.finding.effect.label} â€” {episode.finding.sampleDescription}
+                        {episode.finding.effect.label} — {episode.finding.sampleDescription}
                       </button>
                     ) : (
                       <span className="muted">
-                        {episode.finding.effect.label} â€” {episode.finding.sampleDescription}
+                        {episode.finding.effect.label} — {episode.finding.sampleDescription}
                       </span>
                     )
                   ) : null}
@@ -1369,7 +1431,7 @@ const SUGGESTED_SEARCHES = ["accuracy", "evening", "sleep", "method", "pronuncia
 /**
  * Evidence search: findings, the rejection trail, experiments and
  * hypotheses, ranked by how much of the query each mentions. Absence is
- * inspectable here â€” search is how a user sees that a metric was checked
+ * inspectable here — search is how a user sees that a metric was checked
  * and why it was not published.
  */
 function EvidenceSearchPanel({
@@ -1385,7 +1447,7 @@ function EvidenceSearchPanel({
 }: {
   pulse: Pulse;
   revision: number;
-  /** Lifted so a deep link can return to the exact query â€” see App. */
+  /** Lifted so a deep link can return to the exact query — see App. */
   searchInput: string;
   searchSubmitted: string;
   onSearchInputChange: (value: string) => void;
@@ -1401,7 +1463,7 @@ function EvidenceSearchPanel({
   /* eslint-disable react-hooks/exhaustive-deps */
   const hits = useMemo(() => pulse.search(searchSubmitted), [pulse, revision, searchSubmitted]);
   const rejected = useMemo(() => pulse.export().rejected, [pulse, revision]);
-  // Only offer a journey link when the insight actually has one â€” a search
+  // Only offer a journey link when the insight actually has one — a search
   // hit that is newer than every recorded scan cannot be opened in History.
   const historySignatures = useMemo(
     () => new Set(pulse.insightHistory.history().map((entry) => entry.signature)),
@@ -1415,7 +1477,7 @@ function EvidenceSearchPanel({
       <h2>Evidence search</h2>
       <p className="muted">
         Everything Pulse knows is searchable: published findings, the {rejected.length} question(s) the last scan checked
-        and declined to publish, experiments and hypotheses. Absence is inspectable â€” search is how you see that a
+        and declined to publish, experiments and hypotheses. Absence is inspectable — search is how you see that a
         metric was checked and why it was not reported.
       </p>
 
@@ -1452,7 +1514,7 @@ function EvidenceSearchPanel({
           shows up here, with the reason it was not published.
         </p>
       ) : hits.length === 0 ? (
-        <p className="empty">Nothing in the evidence matches â€œ{searchSubmitted}â€.</p>
+        <p className="empty">Nothing in the evidence matches “{searchSubmitted}”.</p>
       ) : (
         <ol className="evidence-results">
           {hits.map((hit, index) => {
@@ -1597,7 +1659,7 @@ function RejectionContext({
         </div>
       </dl>
       <p className="muted">
-        One of {family.length} question(s) asked about {outcome} in this scan â€” none of them were published.
+        One of {family.length} question(s) asked about {outcome} in this scan — none of them were published.
       </p>
       <ul>
         {family.map((sibling) => (
@@ -1610,8 +1672,8 @@ function RejectionContext({
 
 /**
  * Finds the discovery scan that produced a rejected claim. Scans are keyed
- * by outcome, exposure and reason â€” the question text is not persisted in the
- * scan record â€” which is unambiguous because the reason carries the p-value.
+ * by outcome, exposure and reason — the question text is not persisted in the
+ * scan record — which is unambiguous because the reason carries the p-value.
  */
 function scanForRejection(
   rejection: RejectedClaim,
@@ -1631,7 +1693,7 @@ function scanForRejection(
 
 /**
  * A discovery scan as a destination: what it analysed, what it published,
- * and every question it asked and declined â€” the rejection's context is the
+ * and every question it asked and declined — the rejection's context is the
  * scan that produced it.
  */
 function ScanDetail({
@@ -1647,7 +1709,7 @@ function ScanDetail({
   focusRejectionReason: string | null;
   /** Transient: flash the card on arrival. */
   highlight: boolean;
-  /** Findings still published today â€” only those can be opened as cards. */
+  /** Findings still published today — only those can be opened as cards. */
   currentFindingIds: ReadonlySet<string>;
   onOpenFinding: (findingId: string) => void;
   registry: MetricRegistry;
@@ -1688,7 +1750,7 @@ function ScanDetail({
       </dl>
       <h4>Findings published in this scan</h4>
       {scan.findings.length === 0 ? (
-        <p className="muted">None â€” nothing met the evidence bar.</p>
+        <p className="muted">None — nothing met the evidence bar.</p>
       ) : (
         <ul>
           {scan.findings.map((finding) =>
@@ -1733,7 +1795,7 @@ function ScanDetail({
                   </p>
                 ) : null}
                 {entry.question ?? `Checked ${outcome}${exposure ? ` against ${exposure}` : ""} and not published.`}
-                <span className="muted"> â€” {entry.reason}</span>
+                <span className="muted"> — {entry.reason}</span>
               </li>
             );
           })}

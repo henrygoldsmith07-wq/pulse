@@ -132,9 +132,36 @@ const TASK_INSTRUCTIONS: Record<NarrativeRequest["task"], string> = {
     "Restate the hypothesis below as one clear, testable sentence. Keep every number exactly as given.",
 };
 
+/**
+ * The last gate before anything leaves the device.
+ *
+ * Whatever this returns is what a third party will see. It removes control
+ * characters and line breaks, so an imported value interpolated into a
+ * sentence cannot forge a new line of the prompt — a newline is the cheapest
+ * injection primitive there is, and this is the place that makes it useless
+ * even if a new interpolation path appears later. It caps the length, so a
+ * cell containing a whole document cannot become the prompt.
+ *
+ * Newlines are flattened rather than dropped, because the text being sent is
+ * prose: the engine's own sentences, which read the same on one line.
+ */
+export function redactForPrompt(text: string, maxLength = 2000): string {
+  const cleaned = text
+    // C0/C1 control characters, including tabs and line breaks. Matching them
+    // is the whole point of this function, so the rule that objects to
+    // control characters in a pattern is switched off here deliberately.
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length <= maxLength ? cleaned : `${cleaned.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
 export function buildPrompt(request: NarrativeRequest): string {
-  const facts = request.facts.map((fact) => `- ${fact.label}: ${fact.value}`).join("\n");
-  const context = request.context?.length ? `\n\nContext (do not contradict):\n${request.context.map((c) => `- ${c}`).join("\n")}` : "";
+  const facts = request.facts.map((fact) => `- ${redactForPrompt(fact.label, 120)}: ${redactForPrompt(String(fact.value), 120)}`).join("\n");
+  const context = request.context?.length
+    ? `\n\nContext (do not contradict):\n${request.context.map((c) => `- ${redactForPrompt(c, 300)}`).join("\n")}`
+    : "";
   return [
     TASK_INSTRUCTIONS[request.task],
     "",
@@ -143,7 +170,7 @@ export function buildPrompt(request: NarrativeRequest): string {
     context,
     "",
     "Text to rewrite:",
-    request.deterministic,
+    redactForPrompt(request.deterministic),
   ].join("\n");
 }
 
