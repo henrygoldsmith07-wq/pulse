@@ -328,6 +328,106 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("shows what the findings on screen were computed from — boundary first, state on request", () => {
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const boundary = pulse.analysisBoundary();
+    const discovery = pulse.discover();
+
+    expect(screen.getByRole("heading", { name: "What these findings were computed from" })).toBeTruthy();
+
+    // The boundary is free to read, so it is always on screen: which revision
+    // was analysed, how many events the store holds, and the context seal.
+    expect(screen.getByText(new RegExp(`Analysis revision ${boundary.revision}`))).toBeTruthy();
+    expect(screen.getByText(new RegExp(`${boundary.eventCount} events in the store`))).toBeTruthy();
+    expect(screen.getByText(boundary.contextFingerprint.slice(0, 12))).toBeTruthy();
+
+    // The search shape, including how much of it was reused unchanged. A
+    // reader who sees how many comparisons were made should also see how
+    // many had their statistics carried over rather than freshly tested.
+    expect(
+      screen.getByText(
+        new RegExp(`${discovery.candidatesGenerated} candidates considered.*${discovery.familyCount} outcome famil`),
+      ),
+    ).toBeTruthy();
+    if (discovery.evaluationsReused > 0) {
+      expect(screen.getByText(new RegExp(`${discovery.evaluationsReused} evaluations reused unchanged`))).toBeTruthy();
+    }
+
+    // The analysis state is deferred: reading it recomputes source quality,
+    // which walks the whole event store.
+    expect(screen.queryByText(/Last analysed/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show analysis state" }));
+
+    const state = pulse.analysisState();
+    expect(screen.getByText(/Last analysed/)).toBeTruthy();
+    expect(
+      screen.getByText(new RegExp(`Revision ${state.analysedRevision} analysed · revision ${state.currentRevision} in the store`)),
+    ).toBeTruthy();
+    cleanup();
+  });
+
+  it("shows the study's pre-registration — what was promised before the data arrived", () => {
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    // The engine pre-registered a protocol months ago. If the product cannot
+    // show it, the claim "this is a study" is unfalsifiable for the user.
+    const protocol = pulse.studyProtocol();
+    const status = pulse.studyStatus();
+
+    expect(screen.getByRole("heading", { name: "Pre-registered study protocol" })).toBeTruthy();
+    expect(screen.getByText(new RegExp(protocol.title))).toBeTruthy();
+    expect(screen.getByText(new RegExp(`pre-registered ${protocol.preregisteredAt.slice(0, 10)}`))).toBeTruthy();
+
+    // The current phase, its goal, and the measurements it must produce.
+    expect(screen.getByText(new RegExp(`Phase ${status.phase.phase}: ${status.phase.name}`))).toBeTruthy();
+    expect(screen.getByText(status.phase.goal)).toBeTruthy();
+    for (const measurement of status.phase.measurements) {
+      expect(screen.getByText(measurement.question)).toBeTruthy();
+      expect(screen.getByText(measurement.source)).toBeTruthy();
+    }
+
+    // The checkpoint calendar is pre-registered too, so nobody picks convenient
+    // moments later. Match the whole calendar, not a bare day number — the
+    // "next due on day N" line would match a loose pattern too.
+    expect(
+      screen.getByText(new RegExp(`day ${protocol.checkpoints[0]}( ✓)? · day ${protocol.checkpoints[1]}`)),
+    ).toBeTruthy();
+
+    // And the cascade screening result, in the engine's own words.
+    expect(screen.getByText(status.chain.reading)).toBeTruthy();
+    cleanup();
+  });
+
+  it("shows where the data gets thin on demand — gaps first, never eagerly", () => {
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+    expect(screen.getByRole("heading", { name: "Longitudinal reliability" })).toBeTruthy();
+    // The engine already knows the diagnosis, but the card stays a closed
+    // disclosure until the user asks: scanning the whole store for an
+    // unopened panel would trade startup time for nothing.
+    expect(screen.queryByText(/missing days across/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show longitudinal diagnostics" }));
+    const report = pulse.longitudinalDiagnostics();
+    if (report.totalMissingDays > 0) {
+      expect(screen.getByText(/missing days across \d+ gaps/)).toBeTruthy();
+      expect(screen.getByText(/Longest gap:/)).toBeTruthy();
+    } else {
+      expect(screen.getByText(/No multi-day gaps detected/)).toBeTruthy();
+    }
+    // Whatever the seed produced — gaps, late syncs, travel, DST — the card
+    // reads the same strings the engine computed, not a paraphrase.
+    for (const line of report.diagnostics) {
+      expect(screen.getByText(line)).toBeTruthy();
+    }
+    cleanup();
+  });
+
   it("exposes primary tabs with correct roles, plus contextual secondary tabs", () => {
     render(<App pulse={pulse} />);
     // Today is active by default; only the four primary tabs are present.

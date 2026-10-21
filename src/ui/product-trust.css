@@ -328,10 +328,30 @@
 .reliability-list h4 { color: var(--muted); font-size: 0.72rem; letter-spacing: 0.08em; margin: 0.2rem 0; text-transform: uppercase; }
 .reliability-score { color: var(--ok); font-weight: 800; }
 
+/* The analysis boundary. These are facts about the run that produced what is
+   on screen, so they read as a plain ledger, not as another card. */
+.audit-toggle { margin: 0.2rem 0 0.6rem; }
+.analysis-boundary { display: grid; gap: 0.35rem; }
+.analysis-boundary p { margin: 0; }
+.analysis-boundary code { font-size: 0.75rem; }
+.analysis-state { display: grid; gap: 0.35rem; }
+.analysis-state p { margin: 0; }
+
 .study-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .study-metric { border-left: 2px solid var(--accent); display: grid; gap: 0.15rem; padding-left: 0.55rem; }
 .study-metric strong { font-size: 1rem; }
 .study-note { font-size: 0.78rem; margin: 0.8rem 0 0; }
+
+/* The pre-registration itself. Each measurement names the subsystem that owns
+   it, so the checklist reads as an audit trail rather than a promise. */
+.study-protocol { display: grid; gap: 0.4rem; }
+.study-protocol h4 { color: var(--muted); font-size: 0.72rem; letter-spacing: 0.08em; margin: 0.5rem 0 0.2rem; text-transform: uppercase; }
+.study-protocol p { margin: 0; }
+.study-protocol code { font-size: 0.75rem; }
+.study-phase { border-left: 2px solid var(--accent); display: grid; gap: 0.15rem; padding-left: 0.55rem; }
+.study-checklist { display: grid; gap: 0.3rem; list-style: none; margin: 0; padding: 0; }
+.study-checklist li { border-left: 1px solid var(--line); display: grid; gap: 0.1rem; font-size: 0.82rem; padding-left: 0.55rem; }
+.study-checklist li span:last-child { font-size: 0.75rem; }
 
 /* Pulse's report card on itself. The table is the one place a user can audit
    whether the engine has earned the right to advise them, so it stays legible

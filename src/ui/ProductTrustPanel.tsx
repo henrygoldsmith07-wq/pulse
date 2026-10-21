@@ -13,6 +13,10 @@ import type { DiscoveryInboxItem } from "../discovery/inbox.js";
 import type { TodayBrief, TodayMatter } from "../reports/today.js";
 import type { SelfAssessment } from "../evaluate/self-assessment.js";
 import type { ScanSensitivity } from "../reports/sensitivity.js";
+import type { LongitudinalDiagnostics } from "../quality/longitudinal.js";
+import type { ProtocolDoc } from "../study/protocol.js";
+import type { StudyStatus } from "../study/runner.js";
+import type { AnalysisState, ScanBoundary } from "../discovery/incremental.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
 
@@ -58,6 +62,8 @@ export function ProductTrustPanel({
 }: ProductTrustPanelProps): React.JSX.Element {
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
   const [lineageOpen, setLineageOpen] = useState(false);
+  const [longitudinalOpen, setLongitudinalOpen] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [classifiedDays, setClassifiedDays] = useState<Record<string, MissingDataReason>>({});
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -82,6 +88,34 @@ export function ProductTrustPanel({
   // whether the engine has earned the right to advise them, subsystem by
   // subsystem, instead of having to take the advice on faith.
   const selfAssessment = useMemo(() => pulse.selfAssessment(), [pulse, revision]);
+  // The study's own pre-registration. These are cheap reads — the protocol
+  // is a constant and the status reads cached findings — so they need no
+  // disclosure gate the way the event-store scan above does.
+  const studyStatus = useMemo(() => pulse.studyStatus(), [pulse, revision]);
+  const studyProtocol = useMemo(() => pulse.studyProtocol(), [pulse, revision]);
+  const studyFingerprint = useMemo(() => pulse.studyFingerprint(), [pulse, revision]);
+  // Longitudinal reliability: gaps, device changes, delayed syncs, sampling
+  // shifts, timezone travel, unit anomalies. The store holds every event, so
+  // this is computed only when the user opens the card — hence the gate
+  // below. Inside the card a memo keyed on `longitudinalOpen` documents the
+  // same intent for the next reader.
+  const longitudinal: LongitudinalDiagnostics | null = useMemo(
+    () => (longitudinalOpen ? pulse.longitudinalDiagnostics() : null),
+    [pulse, revision, longitudinalOpen],
+  );
+  // The boundary of the analysis behind the screen: which revision was
+  // analysed, how many events the store holds, and the context seal those
+  // findings were produced under. `analysisBoundary()` is a pure read of
+  // already-known state, so it costs nothing to show it up front.
+  const boundary: ScanBoundary = useMemo(() => pulse.analysisBoundary(), [pulse, revision]);
+  // `analysisState()` is not free — it recomputes source quality, which reads
+  // the whole event store (measured: ~40ms against ~0.01ms for the
+  // boundary). So the state itself waits behind the disclosure; the facts
+  // that cost nothing are always on screen.
+  const analysisState: AnalysisState | null = useMemo(
+    () => (analysisOpen ? pulse.analysisState() : null),
+    [pulse, revision, analysisOpen],
+  );
   // A true negative and a blind scan look identical, so the panel states what
   // this dataset could actually have detected. Without it, an honest "nothing
   // survived correction" is indistinguishable from a broken engine.
@@ -298,6 +332,13 @@ export function ProductTrustPanel({
           <ReliabilityList label="Devices" profiles={profiles.devices.slice(0, 3)} />
         </TrustSection>
 
+        <TrustSection title="Longitudinal reliability" kicker="Gaps, device changes and late data — not just averages">
+          <button type="button" className="audit-toggle" onClick={() => setLongitudinalOpen((open) => !open)} aria-expanded={longitudinalOpen}>
+            {longitudinalOpen ? "Hide longitudinal diagnostics" : "Show longitudinal diagnostics"}
+          </button>
+          {longitudinalOpen ? <LongitudinalCard report={longitudinal} /> : <p className="empty-inline">Gaps, device changes, delayed syncs and unit anomalies — computed on demand from the full event store.</p>}
+        </TrustSection>
+
         <TrustSection title="Pulse's report card on itself" kicker="Where it has earned the right to advise you — and where it hasn't">
           <SelfAssessmentCard report={selfAssessment} />
         </TrustSection>
@@ -306,9 +347,37 @@ export function ProductTrustPanel({
           <ScanSensitivityCard report={sensitivity} />
         </TrustSection>
 
+        <TrustSection title="What these findings were computed from" kicker="The boundary of the analysis behind the screen">
+          <div className="analysis-boundary">
+            <p className="muted">
+              Analysis revision {boundary.revision} · {boundary.eventCount} events in the store · context{" "}
+              <code>{boundary.contextFingerprint.slice(0, 12)}</code>
+            </p>
+            <p className="muted">
+              {discovery.candidatesGenerated} candidate{discovery.candidatesGenerated === 1 ? "" : "s"} considered
+              {discovery.evaluationsReused ? ` · ${discovery.evaluationsReused} evaluation${discovery.evaluationsReused === 1 ? "" : "s"} reused unchanged from the last scan` : ""} ·{" "}
+              {discovery.candidatesEvaluated} comparison{discovery.candidatesEvaluated === 1 ? "" : "s"} across{" "}
+              {discovery.familyCount} outcome famil{discovery.familyCount === 1 ? "y" : "ies"} · {discovery.findings.length} finding
+              {discovery.findings.length === 1 ? "" : "s"} survived
+            </p>
+            <button type="button" className="audit-toggle" onClick={() => setAnalysisOpen((open) => !open)} aria-expanded={analysisOpen}>
+              {analysisOpen ? "Hide analysis state" : "Show analysis state"}
+            </button>
+            {analysisOpen ? (
+              <AnalysisStateCard state={analysisState} />
+            ) : (
+              <p className="empty-inline">Whether the analysis is still current, when it ran, and whether it was a full or an incremental scan.</p>
+            )}
+          </div>
+        </TrustSection>
+
         <TrustSection title="Research measurement loop" kicker="Instrumented now; live-user results stay honest">
-          <div className="study-grid"><StudyMetric label="Longitudinal user study" value={`${pulse.events().length} events`} detail="Synthetic benchmark ready; no live-user claim" /><StudyMetric label="False-positive measurement" value={discovery.familySize ? `${discovery.expectedFalseDiscoveries.toFixed(1)} expected` : "Awaiting scan"} detail={`${discovery.familySize} comparisons in this scan`} /><StudyMetric label="Recommendation utility" value={funnel.measured ? `${Math.round(funnel.helpRate * 100)}% helped` : "Awaiting outcomes"} detail={`${funnel.measured} measured`} /><StudyMetric label="Experiment completion" value={designs.length ? `${Math.round(experimentCompletion * 100)}%` : "Not started"} detail={`${results.length} of ${designs.length} runs analysed`} /></div>
+          <div className="study-grid"><StudyMetric label="Longitudinal user study" value={studyStatus.enrolled ? `Phase ${studyStatus.phase.phase} · ${studyStatus.phase.name}` : "Not enrolled"} detail={studyStatus.enrolled ? `Day ${studyStatus.day}${studyStatus.nextCheckpoint === null ? " · final checkpoint passed" : ` · next checkpoint day ${studyStatus.nextCheckpoint}`}` : "The protocol is pre-registered; no observations frozen yet"} /><StudyMetric label="False-positive measurement" value={discovery.familySize ? `${discovery.expectedFalseDiscoveries.toFixed(1)} expected` : "Awaiting scan"} detail={`${discovery.familySize} comparisons in this scan`} /><StudyMetric label="Recommendation utility" value={funnel.measured ? `${Math.round(funnel.helpRate * 100)}% helped` : "Awaiting outcomes"} detail={`${funnel.measured} measured`} /><StudyMetric label="Experiment completion" value={designs.length ? `${Math.round(experimentCompletion * 100)}%` : "Not started"} detail={`${results.length} of ${designs.length} runs analysed`} /></div>
           <p className="muted study-note">These measures are deliberately visible so a real longitudinal study can report false positives, useful recommendations and completed experiments without turning synthetic data into product evidence.</p>
+        </TrustSection>
+
+        <TrustSection title="Pre-registered study protocol" kicker="What was written down before the data arrived">
+          <StudyProtocolCard protocol={studyProtocol} status={studyStatus} fingerprint={studyFingerprint} />
         </TrustSection>
       </div>
     </section>
@@ -539,6 +608,172 @@ function ScanSensitivityCard({ report }: { report: ScanSensitivity }): React.JSX
 function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {  return <div className="reliability-list"><h4>{label}</h4>{profiles.length ? profiles.map((profile) => <div className="reliability-row" key={`${profile.kind}-${profile.id}`}><div><strong>{profile.name}</strong><span className="muted">{profile.eventCount} events · {profile.status}</span></div>{profile.score === null ? <span className="pill">Unrated</span> : <span className="reliability-score">{Math.round(profile.score * 100)}%</span>}</div>) : <p className="empty-inline">No profiles available yet.</p>}</div>;
 }
 
+/**
+ * Where the data gets thin. Quality averages hide the interesting failure
+ * modes: a two-week silent gap, a device switch mid-series, a week of late
+ * syncs, two sources reporting the same metric in different units. The engine
+ * already diagnoses all of these; this card is the first surface that reads
+ * them. The report is null until the user opens the card — computing it
+ * scans the whole event store, so an unopened panel must not pay for it.
+ */
+function LongitudinalCard({ report }: { report: LongitudinalDiagnostics | null }): React.JSX.Element {
+  if (!report) return <p className="empty-inline">Opening the card computes the diagnosis from the event store.</p>;
+  const clean = report.diagnostics.length === 1 && report.diagnostics[0]?.startsWith("No multi-day gaps");
+  return (
+    <div className="longitudinal">
+      <p className="muted">
+        {report.window.from} to {report.window.to} · {report.window.days} days · {report.totalMissingDays} missing days
+      </p>
+      <ul>
+        {report.diagnostics.map((line) => <li key={line}>{line}</li>)}
+      </ul>
+      {report.missingDays.length ? (
+        <p className="muted">
+          Longest gap: {report.missingDays.reduce((longest, gap) => (gap.days > longest.days ? gap : longest)).from} to{" "}
+          {report.missingDays.reduce((longest, gap) => (gap.days > longest.days ? gap : longest)).to} (
+          {report.missingDays.reduce((longest, gap) => (gap.days > longest.days ? gap : longest)).days} days)
+        </p>
+      ) : null}
+      {report.deviceChanges.length ? (
+        <p className="muted">Latest device change: {report.deviceChanges[report.deviceChanges.length - 1]?.note}</p>
+      ) : null}
+      {report.unitAnomalies.length ? (
+        <p className="warn">Possible unit mismatch: {report.unitAnomalies[0]?.note}</p>
+      ) : null}
+      {report.connectorOutageNotes.length ? (
+        <p className="warn">{report.connectorOutageNotes[0]}</p>
+      ) : null}
+      {clean ? <p className="empty-inline">No gaps, device changes, late syncs or unit anomalies in this window.</p> : null}
+    </div>
+  );
+}
+
 function StudyMetric({ label, value, detail }: { label: string; value: string; detail: string }): React.JSX.Element {
   return <div className="study-metric"><span>{label}</span><strong>{value}</strong><small>{detail}</small></div>;
+}
+
+/**
+ * Whether the analysis behind the screen is still current.
+ *
+ * The engine knows three things the screen does not say: whether the data or
+ * the settings moved since the analysis ran, when it ran, and whether it was
+ * a full scan or an incremental one that reused unchanged work. "Stale" is
+ * the one that matters — it means the findings on screen predate a change
+ * the user made, and saying nothing about that would be the kind of quiet
+ * dishonesty this product exists to avoid.
+ */
+const ANALYSIS_STATUS: Record<AnalysisState["status"], { label: string; detail: string }> = {
+  ready: {
+    label: "Current",
+    detail: "These findings were computed from the data and the settings as they stand now.",
+  },
+  stale: {
+    label: "Out of date",
+    detail: "The data or the settings changed after this analysis ran, so what you are reading predates that change.",
+  },
+  analysing: {
+    label: "Analysis running",
+    detail: "A scan is in flight; these findings may be replaced when it finishes.",
+  },
+  idle: {
+    label: "Not analysed yet",
+    detail: "No analysis has run, so there is nothing here that can be out of date.",
+  },
+};
+
+function AnalysisStateCard({ state }: { state: AnalysisState | null }): React.JSX.Element {
+  if (!state) return <p className="empty-inline">Opening the card reads the engine's analysis state.</p>;
+  const status = ANALYSIS_STATUS[state.status];
+  return (
+    <div className="analysis-state">
+      <p className={state.status === "ready" ? "" : "warn"}>
+        <strong>{status.label}</strong> — {status.detail}
+      </p>
+      <p className="muted">
+        Last analysed {state.lastAnalysedAt ? `${state.lastAnalysedAt.slice(0, 16).replace("T", " ")} UTC` : "never"}
+        {state.lastMode ? ` · ${state.lastMode} scan` : ""}
+      </p>
+      <p className="muted">
+        Revision {state.analysedRevision} analysed · revision {state.currentRevision} in the store ·{" "}
+        {state.candidatesEvaluated} comparison{state.candidatesEvaluated === 1 ? "" : "s"} evaluated
+        {state.candidatesReused ? `, ${state.candidatesReused} reused unchanged` : ""} · {state.findingsCount} finding
+        {state.findingsCount === 1 ? "" : "s"}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The study's own pre-registration, on screen.
+ *
+ * Data only becomes a *study* if what will be measured was written down
+ * before the data arrived — and the user cannot hold the product to that
+ * promise unless the promise is visible. The phase checklist names the
+ * subsystem that owns each measurement, so "is this actually being measured?"
+ * has a checkable answer rather than a promise. The seal is the tamper mark
+ * over that write-down: if the measurement rules ever change, the fingerprint
+ * changes, and the user sees that the observations they are reading were
+ * frozen under a different protocol.
+ */
+function StudyProtocolCard({
+  protocol,
+  status,
+  fingerprint,
+}: {
+  protocol: ProtocolDoc;
+  status: StudyStatus;
+  fingerprint: string;
+}): React.JSX.Element {
+  const phase = status.phase;
+  const frozen = new Set(status.checkpointsFrozen);
+  return (
+    <div className="study-protocol">
+      <p className="muted">
+        {protocol.title} · pre-registered {protocol.preregisteredAt.slice(0, 10)} · seal <code>{fingerprint.slice(0, 12)}</code>
+      </p>
+
+      {status.protocolChanged ? (
+        <p className="warn">The protocol changed after observations were frozen — what you are reading may not be the study that was pre-registered.</p>
+      ) : null}
+
+      <div className="study-phase">
+        <strong>Phase {phase.phase}: {phase.name}</strong>
+        <span className="muted">days {phase.fromDay}–{phase.toDay}</span>
+        <p className="muted">{phase.goal}</p>
+      </div>
+
+      <h4>What this phase must measure</h4>
+      <ul className="study-checklist">
+        {phase.measurements.map((measurement) => (
+          <li key={measurement.question}>
+            <span>{measurement.question}</span>
+            <span className="muted">{measurement.source}</span>
+          </li>
+        ))}
+      </ul>
+
+      <h4>Checkpoint calendar</h4>
+      <p className="muted">
+        {protocol.checkpoints.map((day) => (frozen.has(day) ? `day ${day} ✓` : `day ${day}`)).join(" · ")}
+      </p>
+      <p className="muted">
+        {status.checkpointsFrozen.length} of {status.checkpointsDue.length} due checkpoints frozen
+        {status.nextCheckpoint === null ? " · no further checkpoint scheduled" : ` · next due on day ${status.nextCheckpoint}`}
+      </p>
+
+      <h4>Cascade screening</h4>
+      <p className="muted">{status.chain.chain.join(" → ")}</p>
+      <p className="muted">{status.chain.reading}</p>
+      {status.chain.links.length ? (
+        <ul className="study-checklist">
+          {status.chain.links.map((link) => (
+            <li key={`${link.from}-${link.to}`}>
+              <span>{link.from} → {link.to}</span>
+              <span className="muted">{link.detail}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
