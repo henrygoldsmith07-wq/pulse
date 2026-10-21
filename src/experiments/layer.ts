@@ -181,7 +181,13 @@ export class ExperimentLayer {
     return this.designVersions.get(designId)?.history() ?? [];
   }
 
-  recordDeviation(input: { designId: string; date: string; kind: DeviationEntry["kind"]; detail?: string }): DeviationEntry {
+  recordDeviation(input: {
+    designId: string;
+    date: string;
+    kind: DeviationEntry["kind"];
+    reason?: string;
+    detail?: string;
+  }): DeviationEntry {
     const entry = this.deviations.record(input);
     // Deviations feed the governance note on the next verdict, which may be
     // days later — and may be after a reload. Queue the write with the record.
@@ -191,5 +197,10 @@ export class ExperimentLayer {
 
   listDeviations(designId?: string): DeviationEntry[] {
     return this.deviations.list(designId);
+  }
+
+  /** The reason a person gave for one missing day, when they have given one. */
+  reasonForMissingDay(designId: string, date: string): string | undefined {
+    return this.deviations.reasonFor(designId, date);
   }
 }

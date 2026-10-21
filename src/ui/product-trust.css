@@ -324,6 +324,10 @@
 .experiment-row { align-items: stretch; display: block; }
 .experiment-row > .section-heading { margin-bottom: 0.2rem; }
 
+.deviation-log { display: flex; flex-direction: column; gap: 0.2rem; list-style: none; margin: 0.4rem 0 0; padding: 0; }
+.deviation-log li { align-items: baseline; display: flex; flex-wrap: wrap; font-size: 0.78rem; gap: 0.5rem; }
+.deviation-log li > span:first-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+
 .reliability-list + .reliability-list { border-top: 1px solid var(--line); margin-top: 0.6rem; padding-top: 0.5rem; }
 .reliability-list h4 { color: var(--muted); font-size: 0.72rem; letter-spacing: 0.08em; margin: 0.2rem 0; text-transform: uppercase; }
 .reliability-score { color: var(--ok); font-weight: 800; }

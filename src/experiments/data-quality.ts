@@ -42,6 +42,24 @@ export function deviationKindForReason(reason: MissingDataReason): "missed-assig
   return DEVIATION_REASONS[reason] ?? null;
 }
 
+/**
+ * The ledger kind a reported reason is stored under.
+ *
+ * Every reason is stored, because the answer the person gave is a fact about
+ * their day and an answer that vanishes on the next reload was never taken.
+ * A reason that implies no protocol departure is stored under the kind that
+ * is never counted, so the severity report cannot mistake a broken connector
+ * for a broken protocol.
+ */
+export function deviationLedgerKindForReason(reason: MissingDataReason): "missed-assigned" | "reported-missing-day" {
+  return deviationKindForReason(reason) ?? "reported-missing-day";
+}
+
+/** The label the panel shows for a reported reason. */
+export function missingDataReasonLabel(reason: string): string {
+  return MISSING_DATA_REASONS.find((entry) => entry.id === reason)?.label ?? reason;
+}
+
 /** The plain-language detail stored on the ledger entry, so the export explains itself. */
 export function deviationDetailForReason(reason: MissingDataReason): string {
   return MISSING_DATA_REASONS.find((entry) => entry.id === reason)?.detail ?? "A reason was recorded by the user.";

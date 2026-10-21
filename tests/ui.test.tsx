@@ -26,6 +26,7 @@ import type { Pulse } from "../src/pulse.js";
 import type { Finding } from "../src/discovery/finding.js";
 import type { Hypothesis } from "../src/hypotheses/tracker.js";
 import { buildKnowledgeGraph, type KnowledgeGraph } from "../src/knowledge/graph.js";
+import { isDeviationKind } from "../src/experiments/governance.js";
 import { DEFAULT_METRICS } from "../src/metrics/catalogue.js";
 
 const finding: Finding = {
@@ -490,7 +491,55 @@ describe("the app shell", () => {
 
     // The person did what the design asked; the pipeline lost the reading.
     fireEvent.change(reasonSelects[0]!, { target: { value: "connector-gap" } });
-    expect(pulse.listDeviations(design.id)).toHaveLength(0);
+    // The answer is kept — an answer that disappears on the next reload was
+    // never taken — but it is stored under a kind that is never counted, so
+    // the run's discipline is not charged for a broken connector.
+    const recorded = pulse.listDeviations(design.id);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.kind).toBe("reported-missing-day");
+    expect(recorded.filter((entry) => isDeviationKind(entry.kind))).toHaveLength(0);
+    cleanup();
+  });
+
+  it("shows the reason a person already gave, instead of asking again", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 200, seed: "ui-missing-day" });
+    pulse.discover();
+    const hypothesis = pulse.proposeHypotheses()[0]!;
+    pulse.designExperiment(hypothesis.id, {
+      startDate: addDays(pulse.calendar().today, -30),
+      sessionsPerWeek: 7,
+      minSamplePerCondition: 20,
+    });
+
+    const renderPanel = (): void => {
+      render(<App pulse={pulse} />);
+      fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+      fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+    };
+
+    renderPanel();
+    const first = screen.queryAllByLabelText(/Reason for missing data on/);
+    if (first.length === 0) {
+      cleanup();
+      return;
+    }
+    const day = (first[0]!.getAttribute("aria-label") ?? "").replace("Reason for missing data on ", "");
+    fireEvent.change(first[0]!, { target: { value: "travel" } });
+    cleanup();
+
+    // The panel is torn down and built again — the same thing a tab switch or
+    // a reload does. The answer has to come back, because the answer being
+    // gone is what made the question look unanswered.
+    renderPanel();
+    const again = screen.queryAllByLabelText(/Reason for missing data on/);
+    const sameDay = again.find((select) => select.getAttribute("aria-label") === `Reason for missing data on ${day}`);
+    expect(sameDay).toBeTruthy();
+    expect((sameDay as HTMLSelectElement).value).toBe("travel");
+
+    // And the person can see that their report was recorded, and what it did.
+    const log = screen.getByLabelText(/^Reasons you reported for/);
+    expect(within(log).getByText("Travel / unusual day")).toBeTruthy();
+    expect(within(log).getByText(/counted as a deviation/)).toBeTruthy();
     cleanup();
   });
 

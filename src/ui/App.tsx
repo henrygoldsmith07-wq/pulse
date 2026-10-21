@@ -39,7 +39,7 @@ import { assessReadiness } from "../reports/readiness.js";
 import { AskPanel } from "./panels/AskPanel.js";
 import { SourcesPanel } from "./panels/SourcesPanel.js";
 import { EVIDENCE_HIT_LABEL } from "../search/evidence-search.js";
-import { deviationDetailForReason, deviationKindForReason, type MissingDataReason } from "../experiments/data-quality.js";
+import { deviationDetailForReason, deviationLedgerKindForReason, type MissingDataReason } from "../experiments/data-quality.js";
 import type { ProvenanceExplanation } from "../provenance/explain.js";
 
 // "evidence" is the evidence graph; the searchable trail of findings and
@@ -336,24 +336,29 @@ export function App({ pulse, mode = "real" }: AppProps): React.JSX.Element {
    *
    * The dropdown that asks this question used to write to local component state
    * and nothing else, so the answer was discarded the moment the panel
-   * unmounted. It now reaches the deviation ledger for the reasons that mean the
-   * protocol was not followed. That matters because a condition followed on the
-   * wrong day is the one deviation no metric observation can reveal — the
-   * governance report can only count it if the person says so, which makes this
-   * the path that report's own caveat depends on.
+   * unmounted. It now reaches the ledger, which is persisted, so the answer
+   * survives a reload and the panel can show it again rather than asking a
+   * second time. That matters because a condition followed on the wrong day is
+   * the one deviation no metric observation can reveal — the governance report
+   * can only count it if the person says so, which makes this the path that
+   * report's own caveat depends on.
    *
-   * Reasons that are the pipeline's fault rather than the person's
-   * (`device-off`, `connector-gap`) are deliberately not recorded as
-   * deviations: `stopping.ts` scores those on the data-quality dimension, and
-   * blaming adherence for a broken connector would penalise the user for
-   * something they did not do.
+   * Every reason is recorded. The kind says whether the reason implies that
+   * the protocol was not followed; the reasons that mean the pipeline's fault
+   * rather than the person's (`device-off`, `connector-gap`) are stored under
+   * the kind that is never counted, because `stopping.ts` scores those on the
+   * data-quality dimension, and blaming adherence for a broken connector would
+   * penalise the user for something they did not do.
    */
   const onClassifyMissingDay = useCallback(
     (designId: string, date: string, reason: MissingDataReason) => {
-      const kind = deviationKindForReason(reason);
-      if (kind) {
-        pulse.recordDeviation({ designId, date, kind, detail: deviationDetailForReason(reason) });
-      }
+      pulse.recordDeviation({
+        designId,
+        date,
+        kind: deviationLedgerKindForReason(reason),
+        reason,
+        detail: deviationDetailForReason(reason),
+      });
       refresh();
     },
     [pulse, refresh],

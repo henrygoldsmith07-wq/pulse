@@ -3,7 +3,8 @@ import type { Pulse } from "../pulse.js";
 import type { Finding } from "../discovery/finding.js";
 import { ReplicationLedger } from "../discovery/replication.js";
 import { buildReplicationSchedule } from "../discovery/replication-schedule.js";
-import { detectInvalidExperimentDays, MISSING_DATA_REASONS, type MissingDataReason } from "../experiments/data-quality.js";import type { InsightCollection } from "../history/insight-collections.js";
+import { detectInvalidExperimentDays, MISSING_DATA_REASONS, missingDataReasonLabel, type MissingDataReason } from "../experiments/data-quality.js";
+import { isDeviationKind } from "../experiments/governance.js";import type { InsightCollection } from "../history/insight-collections.js";
 import { buildReliabilityProfiles, type ReliabilityProfile } from "../quality/profiles.js";
 import type { SourceQuality } from "../quality/score.js";
 import type { Recommendation } from "../recommendations/rank.js";
@@ -71,7 +72,6 @@ export function ProductTrustPanel({
   const [expandedFinding, setExpandedFinding] = useState<string | null>(null);
   const [lineageOpen, setLineageOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [classifiedDays, setClassifiedDays] = useState<Record<string, MissingDataReason>>({});
   const [newCollectionName, setNewCollectionName] = useState("");
   const [selectedCollectionId, setSelectedCollectionId] = useState("");
   const [selectedFindingId, setSelectedFindingId] = useState(findings[0]?.id ?? "");
@@ -88,6 +88,19 @@ export function ProductTrustPanel({
   const profiles = useMemo(() => buildReliabilityProfiles(quality, pulse.events()), [quality, pulse, revision]);
   const designs = useMemo(() => pulse.listDesigns(), [pulse, revision]);
   const results = useMemo(() => pulse.experimentResultsList(), [pulse, revision]);
+  // The reasons the person gave for missing days. This used to live in
+  // component state, so it was gone the moment the panel unmounted — the
+  // dropdown silently fell back to its default and the person's answer
+  // looked like it had never been given. The ledger is persisted, so the
+  // answer comes back and the panel can show that it was recorded.
+  const reportedReasons = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of pulse.listDeviations()) {
+      if (entry.reason) map.set(`${entry.designId}|${entry.date}`, entry.reason);
+    }
+    return map;
+  }, [pulse, revision]);
+  const deviations = useMemo(() => pulse.listDeviations(), [pulse, revision]);
   const measurement = useMemo(() => pulse.events()[0], [pulse, revision]);
   const collections = useMemo(() => pulse.insightCollections.list(), [pulse, revision]);
   // Pulse's report card on itself. This is the surface that lets a user check
@@ -301,7 +314,44 @@ export function ProductTrustPanel({
           {designs.length ? designs.slice(0, 2).map((design) => {
             const invalid = invalidDays.filter((day) => day.title === design.title);
             const result = results.find((candidate) => candidate.experimentId === design.id);
-            return <div className="experiment-row" key={design.id}><div className="section-heading"><div><strong>{design.title}</strong><span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span></div><span className="pill">{result?.verdict ?? "running"}</span></div>{invalid.slice(0, 2).map((day) => <div className="invalid-day" key={day.date}><span>{day.date} · condition {day.condition}</span><select aria-label={`Reason for missing data on ${day.date}`} value={classifiedDays[day.date] ?? day.defaultClassification} onChange={(event) => { const reason = event.target.value as MissingDataReason; setClassifiedDays((current) => ({ ...current, [day.date]: reason })); onClassifyMissingDay(design.id, day.date, reason); }}>{MISSING_DATA_REASONS.map((reason) => <option key={reason.id} value={reason.id}>{reason.label}</option>)}</select></div>)}</div>;
+            const reports = deviations.filter((entry) => entry.designId === design.id && entry.reason);
+            return (
+              <div className="experiment-row" key={design.id}>
+                <div className="section-heading">
+                  <div>
+                    <strong>{design.title}</strong>
+                    <span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span>
+                  </div>
+                  <span className="pill">{result?.verdict ?? "running"}</span>
+                </div>
+                {invalid.slice(0, 2).map((day) => {
+                  const recorded = reportedReasons.get(`${design.id}|${day.date}`);
+                  return (
+                    <div className="invalid-day" key={day.date}>
+                      <span>{day.date} · condition {day.condition}</span>
+                      <select
+                        aria-label={`Reason for missing data on ${day.date}`}
+                        value={recorded ?? day.defaultClassification}
+                        onChange={(event) => onClassifyMissingDay(design.id, day.date, event.target.value as MissingDataReason)}
+                      >
+                        {MISSING_DATA_REASONS.map((reason) => <option key={reason.id} value={reason.id}>{reason.label}</option>)}
+                      </select>
+                    </div>
+                  );
+                })}
+                {reports.length ? (
+                  <ul className="deviation-log" aria-label={`Reasons you reported for ${design.title}`}>
+                    {reports.map((entry) => (
+                      <li key={entry.seq}>
+                        <span>{entry.date}</span>
+                        <span>{missingDataReasonLabel(entry.reason ?? "")}</span>
+                        <span className="muted">{isDeviationKind(entry.kind) ? "counted as a deviation" : "recorded — not counted against the run"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            );
           }) : <p className="empty-inline">Start an experiment to detect invalid days before analysis.</p>}
         </TrustSection>
 

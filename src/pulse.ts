@@ -1047,14 +1047,31 @@ export class Pulse {
    * Records a protocol deviation against a live run. The ledger is the only
    * write path — the analysis reads it, so a deviation logged late still
    * reaches the next verdict's governance note.
+   *
+   * `reason` is the answer the person gave, when the entry came from a
+   * reported missing day. It is what lets the panel show that answer again
+   * instead of asking a second time, and it is what makes a reported entry
+   * unique per day: changing your mind replaces the day's reason rather than
+   * adding a second one that would count the day twice.
    */
-  recordDeviation(input: { designId: string; date: string; kind: DeviationEntry["kind"]; detail?: string }): DeviationEntry {
+  recordDeviation(input: {
+    designId: string;
+    date: string;
+    kind: DeviationEntry["kind"];
+    reason?: string;
+    detail?: string;
+  }): DeviationEntry {
     return this.experimentLayer.recordDeviation(input);
   }
 
   /** One design's (or every design's) protocol deviations, oldest first. */
   listDeviations(designId?: string): DeviationEntry[] {
     return this.experimentLayer.listDeviations(designId);
+  }
+
+  /** The reason a person gave for one missing day, when they have given one. */
+  reasonForMissingDay(designId: string, date: string): string | undefined {
+    return this.experimentLayer.reasonForMissingDay(designId, date);
   }
 
   /** Every stored revision of one experiment design, oldest first. */

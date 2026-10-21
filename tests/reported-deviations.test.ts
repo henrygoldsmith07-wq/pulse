@@ -152,8 +152,7 @@ describe("the deviation ledger survives a reload", () => {
 });
 
 describe("a reported deviation reaches the next verdict's governance note", () => {
-  it("counts a human-reported mismatch that no derivation could find", async () => {
-    const harness = await createSyntheticPulse({ days: 200, seed: "reported-deviation" });
+  it("counts a human-reported mismatch that no derivation could find", async () => {    const harness = await createSyntheticPulse({ days: 200, seed: "reported-deviation" });
     harness.pulse.discover();
     const hypothesis = harness.pulse.proposeHypotheses()[0];
     if (!hypothesis) return;
@@ -177,5 +176,90 @@ describe("a reported deviation reaches the next verdict's governance note", () =
     // And it is ranked as the most damaging kind, not averaged away.
     expect(report.worstKind).toBe("condition-mismatch");
     expect(report.reading).not.toMatch(/ran clean/);
+  });
+});
+
+describe("the answer a person gives is kept, and read back", () => {
+  it("keeps a reason that is not a deviation, without counting it", () => {
+    // "The device was off" is a fact about the pipeline. It must survive a
+    // reload — an answer that disappears was never taken — but it must not be
+    // counted against the run's discipline.
+    const ledger = new DeviationLedger();
+    ledger.record({
+      designId: "exp-1",
+      date: "2025-07-01",
+      kind: "reported-missing-day",
+      reason: "device-off",
+      detail: "No measurement because the recording device was unavailable.",
+    });
+    expect(ledger.list("exp-1")).toHaveLength(1);
+    expect(ledger.list("exp-1")[0]!.reason).toBe("device-off");
+    expect(ledger.countByKind("exp-1")["missed-assigned"]).toBe(0);
+    expect(ledger.reasonFor("exp-1", "2025-07-01")).toBe("device-off");
+  });
+
+  it("replaces a day's reason when the person changes their mind", () => {
+    // A day has one reason. Appending a second entry would count the same
+    // day twice in the severity report, and that count is what a verdict is
+    // read against.
+    const ledger = new DeviationLedger();
+    ledger.record({ designId: "exp-1", date: "2025-07-01", kind: "missed-assigned", reason: "travel", detail: "Away." });
+    ledger.record({ designId: "exp-1", date: "2025-07-01", kind: "missed-assigned", reason: "forgot", detail: "Missed it." });
+    expect(ledger.list("exp-1")).toHaveLength(1);
+    expect(ledger.reasonFor("exp-1", "2025-07-01")).toBe("forgot");
+    expect(ledger.countByKind("exp-1")["missed-assigned"]).toBe(1);
+  });
+
+  it("drops the day's count when a reported deviation becomes an explanation", () => {
+    // Changing the answer from "travel" (a protocol departure) to "the device
+    // was off" (a pipeline failure) has to lower the count, not just add to
+    // it. Otherwise the run keeps a deviation the person has explained away.
+    const ledger = new DeviationLedger();
+    ledger.record({ designId: "exp-1", date: "2025-07-01", kind: "missed-assigned", reason: "travel", detail: "Away." });
+    expect(ledger.countByKind("exp-1")["missed-assigned"]).toBe(1);
+    ledger.record({ designId: "exp-1", date: "2025-07-01", kind: "reported-missing-day", reason: "device-off", detail: "Off." });
+    expect(ledger.countByKind("exp-1")["missed-assigned"]).toBe(0);
+    expect(ledger.reasonFor("exp-1", "2025-07-01")).toBe("device-off");
+  });
+
+  it("still keeps two genuine departures on the same day apart", () => {
+    // An entry without a reason is not a reported answer — a day can carry
+    // two real departures, and merging them would hide one.
+    const ledger = new DeviationLedger();
+    ledger.record({ designId: "exp-1", date: "2025-07-01", kind: "missed-assigned" });
+    ledger.record({ designId: "exp-1", date: "2025-07-01", kind: "condition-mismatch" });
+    expect(ledger.list("exp-1")).toHaveLength(2);
+  });
+
+  it("restores a reported reason through a reload", () => {
+    const ledger = new DeviationLedger();
+    ledger.record({ designId: "exp-1", date: "2025-07-01", kind: "reported-missing-day", reason: "other", detail: "Something else." });
+    const restored = new DeviationLedger();
+    restored.restore(ledger.snapshot());
+    expect(restored.reasonFor("exp-1", "2025-07-01")).toBe("other");
+  });
+
+  it("reaches the person through the facade, and comes back after a reload", async () => {
+    const harness = await createSyntheticPulse({ days: 200, seed: "reported-deviation" });
+    harness.pulse.discover();
+    const hypothesis = harness.pulse.proposeHypotheses()[0];
+    if (!hypothesis) return;
+
+    const design = harness.pulse.designExperiment(hypothesis.id, {
+      startDate: addDays(harness.pulse.calendar().today, -40),
+      sessionsPerWeek: 7,
+      minSamplePerCondition: 8,
+    });
+    harness.pulse.recordDeviation({
+      designId: design.id,
+      date: design.startDate,
+      kind: "missed-assigned",
+      reason: "travel",
+      detail: "The day was outside the normal routine.",
+    });
+    expect(harness.pulse.reasonForMissingDay(design.id, design.startDate)).toBe("travel");
+    // And it is a real deviation, so the verdict's governance note sees it.
+    const report = harness.pulse.analyseExperiment(design.id).governance!;
+    expect(report.counts["missed-assigned"]).toBeGreaterThanOrEqual(1);
   });
 });
