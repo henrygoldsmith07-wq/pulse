@@ -22,7 +22,7 @@ beforeEach(async () => {
 });
 
 describe("ExpectedOutcomeTarget validation", () => {
-  it("derives direction from MetricRegistry (lower-better â†’ decrease)", () => {
+  it("derives direction from MetricRegistry (lower-better → decrease)", () => {
     const tracker = new RecommendationValueTracker(
       undefined,
       undefined,
@@ -89,7 +89,7 @@ describe("evaluateRecommendationOutcome", () => {
     });
     tracker.accepted(rec.id);
 
-    // Evaluate â€” should read from the event store, not caller-supplied values.
+    // Evaluate — should read from the event store, not caller-supplied values.
     const result = await p.evaluateRecommendationOutcome(rec.id);
     if (result === null) return; // insufficient data is acceptable
 

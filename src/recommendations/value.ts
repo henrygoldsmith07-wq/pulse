@@ -1,5 +1,5 @@
 ﻿/**
- * Recommendation value and outcome ledger â€” V2.
+ * Recommendation value and outcome ledger — V2.
  *
  * Three distinct evidence channels, never conflated:
  *
@@ -76,7 +76,7 @@ export interface UserFeedbackRecord {
   note: string | null;
 }
 
-/** Channel 2: adherence â€” did the user actually perform the intervention? */
+/** Channel 2: adherence — did the user actually perform the intervention? */
 export interface AdherenceRecord {
   followed: boolean;
   at: string;
@@ -205,11 +205,11 @@ export interface RecommendationValueAdapter {
  * Evidence-class-specific learning signals.
  *
  * Each channel updates exactly one thing:
- *   preference feedback â†’ suggestion relevance (UX tuning)
- *   adherence           â†’ feasibility/practicality score
- *   observational       â†’ hypothesis evidence strength (never causal)
- *   experiment          â†’ intervention efficacy confidence
- *   replicated          â†’ stronger action confidence
+ *   preference feedback → suggestion relevance (UX tuning)
+ *   adherence           → feasibility/practicality score
+ *   observational       → hypothesis evidence strength (never causal)
+ *   experiment          → intervention efficacy confidence
+ *   replicated          → stronger action confidence
  */
 export interface LearningPolicy {
   /** From user feedback: multiplier on future relevance ranking. */
@@ -545,10 +545,10 @@ export class RecommendationValueTracker {
    * Evidence-class-specific learning.
    *
    * Different channels update different things:
-   *   feedback responses â†’ relevance only
-   *   adherence â†’ feasibility only
-   *   measured outcomes (observational) â†’ hypothesis evidence weight only
-   *   experiment-backed outcomes â†’ action confidence only
+   *   feedback responses → relevance only
+   *   adherence → feasibility only
+   *   measured outcomes (observational) → hypothesis evidence weight only
+   *   experiment-backed outcomes → action confidence only
    *
    * A "helped" button press can tune UX relevance but NEVER strengthens
    * a causal claim or boosts action confidence.
@@ -854,7 +854,7 @@ export interface FunnelSummary {
 function migrateToV2(value: RecommendationValue): RecommendationValue {
   if (value.schemaVersion === 2) return normaliseV2(value);
 
-  // V1 â†’ V2 migration.
+  // V1 → V2 migration.
   const legacyDiscoveryIds = (value as unknown as { discoveryIds?: string[] }).discoveryIds ?? [];
 
   // These were METRIC IDs mislabelled as discovery IDs.

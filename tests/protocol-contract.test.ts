@@ -1,9 +1,9 @@
 ﻿/**
  * The Pulse side of the cross-repo event contract.
  *
- *   Forq/Arise/Revise CI â†’ validate their export against
+ *   Forq/Arise/Revise CI → validate their export against
  *     schema/pulse-event-v1.schema.json (+ fixtures copied from here).
- *   Pulse CI (this file) â†’ every published fixture ingests through the REAL
+ *   Pulse CI (this file) → every published fixture ingests through the REAL
  *     pipeline today, invalid fixtures are rejected with named issues, the
  *     schema file and the TS validator agree, and the generic protocol
  *     connector works end to end over same-origin storage.

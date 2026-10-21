@@ -2,8 +2,8 @@
  * OpenRouter-backed LanguageModel.
  *
  * A thin shell over the shared OpenAI-compatible engine (openai-compat.ts):
- * this module owns exactly three things â€” the endpoint, the
- * OPENROUTER_API_KEY environment variable, and the closed model allowlist â€”
+ * this module owns exactly three things — the endpoint, the
+ * OPENROUTER_API_KEY environment variable, and the closed model allowlist —
  * so provider behaviour cannot drift between OpenRouter and NVIDIA.
  *
  * Security posture unchanged:
@@ -11,7 +11,7 @@
  *    is never a literal default and never logged.
  *  - The allowlist is closed; anything outside it is refused before any
  *    network call, even via OPENROUTER_MODEL.
- *  - No key â†’ `createOpenRouterModel` returns null and callers degrade to
+ *  - No key → `createOpenRouterModel` returns null and callers degrade to
  *    deterministic offline copy. Absence of AI must be silent, not broken.
  *
  * Note: when an NVIDIA_API_KEY is present, the Pulse facade prefers the
@@ -26,7 +26,7 @@ import { createCompatModel, resolveFromAllowlist } from "./openai-compat.js";
 const OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
 
 /**
- * The approved models, display name â†’ OpenRouter slug. Text generation only:
+ * The approved models, display name → OpenRouter slug. Text generation only:
  * the embedding/rerank/TTS/classifier models on the account plan have no
  * role behind the `complete(prompt)` seam and are deliberately absent.
  */
@@ -74,7 +74,7 @@ export function resolveOpenRouterModel(selector: string): string {
 
 /**
  * Builds the OpenRouter-backed model, or null when no key is available.
- * Null â€” not a throwing, keyless model â€” so call sites read
+ * Null — not a throwing, keyless model — so call sites read
  * `createOpenRouterModel() ?? undefined` and narrate()'s existing offline
  * fallback takes over unchanged.
  */

@@ -2,17 +2,17 @@
  * The persistence stack for years of real history.
  *
  *   driver (IndexedDB | localStorage | memory)
- *     â†’ transactional key/value stores
- *       â†’ encrypted records/blobs
- *         â†’ versioned schema migrations
- *           â†’ integrity check (hash per record)
- *             â†’ backup/export
+ *     → transactional key/value stores
+ *       → encrypted records/blobs
+ *         → versioned schema migrations
+ *           → integrity check (hash per record)
+ *             → backup/export
  *
  * Why not one big blob: the legacy path re-encrypted the ENTIRE event store
  * on every write. At demo scale that is invisible; at years-of-history scale
  * every inserted workout would rewrite every sleep record ever synced. Here
  * each event and cursor is its own record, written transactionally, so a
- * put costs what the put changed â€” nothing more.
+ * put costs what the put changed — nothing more.
  *
  * The driver abstraction keeps tests honest: memory, localStorage and real
  * IndexedDB run through the identical stack above them, so a test that
@@ -220,7 +220,7 @@ export interface StoreMigration {
 }
 
 /**
- * v1 is the empty layout â€” stores exist from driver open, nothing to do.
+ * v1 is the empty layout — stores exist from driver open, nothing to do.
  * Future migrations append here in order; `migrateToLatest` applies every
  * pending step exactly once and records the reached version in meta.
  */
@@ -242,7 +242,7 @@ export async function migrateToLatest(kv: KvDriver, log?: (message: string) => v
     version = migration.toVersion;
     const next = version;
     await kv.txn([META], "readwrite", (txn) => txn.put(META, "version", next));
-    log?.(`persistence schema â†’ v${next}: ${migration.describe}`);
+    log?.(`persistence schema → v${next}: ${migration.describe}`);
   }
   return version;
 }
@@ -273,7 +273,7 @@ export interface IdbBlobStorageOptions {
   codec?: { encode(value: unknown): Promise<string>; decode<T>(payload: string): Promise<T> };
 }
 
-/** BlobStorage over one KV store â€” drop-in for createEncryptedBlobAdapter. */
+/** BlobStorage over one KV store — drop-in for createEncryptedBlobAdapter. */
 export function createIdbBlobStorage(driver: KvDriver, storeName: string, options: IdbBlobStorageOptions = {}): BlobStorage {
   const codec = options.codec;
   return {
@@ -300,7 +300,7 @@ export function createIdbBlobStorage(driver: KvDriver, storeName: string, option
 // --- Layer 4: integrity-checked records (the event store) ----------------------
 
 interface SealedRecord<T> {
-  /** Payload hash â€” integrity, not security; the cipher provides secrecy. */
+  /** Payload hash — integrity, not security; the cipher provides secrecy. */
   h: string;
   payload: T;
 }
@@ -309,7 +309,7 @@ export interface RecordStoreAdapter {
   loadAll(): Promise<{
     events: AnyStoredEvent[];
     cursors: SyncCursor[];
-    /** Records whose stored hash no longer matched â€” quarantined, never loaded silently. */
+    /** Records whose stored hash no longer matched — quarantined, never loaded silently. */
     corrupted: { store: string; key: string }[];
   }>;
   putEvents(events: readonly PulseEvent[]): Promise<void>;

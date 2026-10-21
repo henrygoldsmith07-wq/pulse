@@ -35,7 +35,7 @@ beforeEach(() => {
 });
 
 describe("the pre-registered protocol", () => {
-  it("is stable â€” the fingerprint is a seal, not a suggestion", () => {
+  it("is stable — the fingerprint is a seal, not a suggestion", () => {
     expect(protocolFingerprint()).toBe(protocolFingerprint());
     expect(protocolFingerprint().length).toBeGreaterThan(8);
   });

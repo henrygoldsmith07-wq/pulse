@@ -1,21 +1,21 @@
 ﻿/**
- * The Forq Outcome Ledger â€” one immutable record per planned meal.
+ * The Forq Outcome Ledger — one immutable record per planned meal.
  *
- * The loop it closes: PLAN â†’ RECOMMEND â†’ SHOP â†’ PURCHASE â†’ COOK/SKIP/
- * SUBSTITUTE â†’ EAT â†’ LEFTOVERS â†’ USE/WASTE â†’ MEASURE â†’ LEARN â†’ next
+ * The loop it closes: PLAN → RECOMMEND → SHOP → PURCHASE → COOK/SKIP/
+ * SUBSTITUTE → EAT → LEFTOVERS → USE/WASTE → MEASURE → LEARN → next
  * RECOMMENDATION. A record is created the moment a meal is planned, and its
  * sections fill in as reality reports back over the following days.
  *
  * Immutability contract, deliberately identical in spirit to the prediction
  * outcome ledger: a section may be written exactly once. Writing it again
  * with an identical payload is an idempotent no-op; writing it with anything
- * different throws naming the id â€” because silently overwriting what
+ * different throws naming the id — because silently overwriting what
  * actually happened would rewrite history, and history is the only thing
  * this ledger exists to keep.
  *
  * Sections are independent: a meal that was skipped never gets purchase or
  * execution data, and that absence is itself the outcome. Nothing is
- * inferred or back-filled here â€” inference belongs to the insights layer,
+ * inferred or back-filled here — inference belongs to the insights layer,
  * which must see gaps as gaps.
  */
 
@@ -44,7 +44,7 @@ export const RECOMMENDATION_REASONS: readonly RecommendationReason[] = [
 ];
 
 export interface RecommendationSection {
-  /** Who put it forward â€” "forq" today, room for other planners tomorrow. */
+  /** Who put it forward — "forq" today, room for other planners tomorrow. */
   source: string;
   reasons: readonly RecommendationReason[];
   predictedCost?: number;

@@ -2,23 +2,23 @@
  * Layered data confidence.
  *
  * One blended "medium confidence" label hides WHERE the doubt lives. This
- * decomposes it into per-layer scores for a relationship (e.g. sleep â†’
+ * decomposes it into per-layer scores for a relationship (e.g. sleep →
  * study accuracy), each computed from the subsystem that actually owns it:
  *
- *   source      â€” data-quality score of every source feeding either metric
- *   event       â€” measurement hygiene of contributing rows (estimated
+ *   source      — data-quality score of every source feeding either metric
+ *   event       — measurement hygiene of contributing rows (estimated
  *                 timestamps, synthetic rows, re-import churn)
- *   metric      â€” day coverage of both metric series in the analysis window
- *   timestamp   â€” timezone presence + non-estimated times (alignment risk)
- *   statistical â€” the finding's own confidence grade
- *   confounder  â€” how much of the confounder set was ruled out, and whether
+ *   metric      — day coverage of both metric series in the analysis window
+ *   timestamp   — timezone presence + non-estimated times (alignment risk)
+ *   statistical — the finding's own confidence grade
+ *   confounder  — how much of the confounder set was ruled out, and whether
  *                 the effect survived adjustment
- *   replication â€” replication-ledger status mapped onto the scale
- *   action      â€” recommendation evidence Ã— causal status, when one exists
+ *   replication — replication-ledger status mapped onto the scale
+ *   action      — recommendation evidence × causal status, when one exists
  *
  * Every layer may be null: absence of evidence is reported as absent, not
  * as 50%. `overall` is a weighted mean over PRESENT layers only, and the
- * reading names the weakest layer â€” that is the actionable part.
+ * reading names the weakest layer — that is the actionable part.
  */
 
 import type { Pulse } from "../pulse.js";
@@ -226,7 +226,7 @@ export function computeRelationshipConfidence(
       label: "Action confidence",
       score: recommendation.factors.evidenceConfidence * factor,
       basis: [
-        `${recommendation.evidenceClass} Â· ${recommendation.causalStatus}`,
+        `${recommendation.evidenceClass} · ${recommendation.causalStatus}`,
         `expected benefit ${recommendation.factors.expectedBenefit.toFixed(2)}`,
       ],
     });

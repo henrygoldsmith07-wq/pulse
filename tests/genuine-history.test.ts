@@ -152,7 +152,7 @@ describe("sparse, messy, irregular data", () => {
     const pulse = new Pulse({ timezone: "UTC" });
     const rng = createRng("pure-noise-test");
 
-    // Generate 60 days of PURE NOISE â€” no planted relationship whatsoever.
+    // Generate 60 days of PURE NOISE — no planted relationship whatsoever.
     const events: PulseEvent[] = [];
     for (let day = 0; day < 60; day += 1) {
       const date = new Date(Date.parse("2026-03-01T00:00:00Z") + day * 86_400_000).toISOString().slice(0, 10);

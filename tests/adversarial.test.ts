@@ -3,7 +3,7 @@
  *
  * Each test loads a trap dataset from `src/synthetic/adversarial.ts` through
  * the REAL discovery path (`discoverRelationships` over the default metric
- * registry â€” the same engine, gates and confounder machinery production data
+ * registry — the same engine, gates and confounder machinery production data
  * hits) and asserts the honest outcome:
  *
  *   - the trap really is armed (a naive analysis WOULD be fooled), and
@@ -44,7 +44,7 @@ const registry = createDefaultRegistry();
 /** Fixed clock so discovery output never depends on when the suite runs. */
 const NOW = () => Date.parse("2025-06-01T00:00:00Z");
 const FDR_LEVEL = 0.05;
-/** Seeds for the AR-null FDR pressure sweep â€” fixed so results are CI-gateable. */
+/** Seeds for the AR-null FDR pressure sweep — fixed so results are CI-gateable. */
 const AR_NULL_SEEDS = Array.from({ length: 12 }, (_, i) => `adv-ar-null-${i + 1}`);
 
 function discover(events: readonly PulseEvent[]): DiscoveryReport {
@@ -87,7 +87,7 @@ describe("Simpson's paradox (seed: adversarial-simpsons)", () => {
         /within 4h/.test(finding.title),
     );
     // The pooled comparison is highly significant, so at least one finding
-    // publishes â€” and every one of them must carry the named confounder.
+    // publishes — and every one of them must carry the named confounder.
     expect(flipped.length).toBeGreaterThan(0);
     for (const finding of flipped) {
       const timeOfDay = finding.confounders.find((confounder) => confounder.id === "time-of-day");
@@ -128,7 +128,7 @@ describe("Regression to the mean (seed: adversarial-regression-mean)", () => {
   it("arms the trap: naive before/after shows a large significant improvement", () => {
     const accuracy = observationsFor(dataset.events, registry.require("study.accuracy"));
     expect(accuracy.length).toBe(56);
-    // First half selected-for-lows vs untouched second half â€” nothing happened
+    // First half selected-for-lows vs untouched second half — nothing happened
     // in between except French speaking starting, by construction coincidental.
     const naive = pairedTTest(accuracy.slice(0, 28).map((o) => o.value), accuracy.slice(28).map((o) => o.value));
     expect(naive.difference).toBeGreaterThan(0.08);

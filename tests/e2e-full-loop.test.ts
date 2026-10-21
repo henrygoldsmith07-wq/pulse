@@ -1,13 +1,13 @@
 /**
  * The TRUE end-to-end test.
  *
- * Historical data â†’ discovery identifies planted relationship â†’ hypothesis
- * created â†’ experiment pre-registered â†’ intervention events recorded â†’
- * outcome analysis â†’ evidence graph updated â†’ recommendation changes.
+ * Historical data → discovery identifies planted relationship → hypothesis
+ * created → experiment pre-registered → intervention events recorded →
+ * outcome analysis → evidence graph updated → recommendation changes.
  *
  * Plus a planted null: Pulse must correctly REFUSE to discover an effect.
  *
- * This is the test that proves the COMPLETE Discover â†’ Test â†’ Learn loop
+ * This is the test that proves the COMPLETE Discover → Test → Learn loop
  * works correctly. Everything else is a subsystem test; this is the system.
  */
 
@@ -99,7 +99,7 @@ function createRng(seed: string): () => number {
 /**
  * Generates paired exercise + accuracy data with a planted effect:
  * accuracy is higher on days after exercise. Also generates a control
- * metric pair (sleep â†’ accuracy) with NO planted relationship.
+ * metric pair (sleep → accuracy) with NO planted relationship.
  */
 function generateLongitudinalData(
   days: number,
@@ -110,7 +110,7 @@ function generateLongitudinalData(
   const events: ReturnType<typeof normaliseEvent>[] = [];
   const startDate = new Date(Date.parse("2026-01-01T00:00:00Z"));
 
-  // Phase 1 (days 0..59): baseline â€” no intervention.
+  // Phase 1 (days 0..59): baseline — no intervention.
   // Phase 2 (days 60..119): exercise every other day.
   // Phase 3 (days 120..179): continue exercise, measure outcomes.
 
@@ -127,7 +127,7 @@ function generateLongitudinalData(
     events.push(sleepEvent(date, Math.round(sleepHours * 10) / 10));
 
     // Study accuracy: baseline noise + planted effect after exercise starts.
-    const baseAccuracy = 0.6 + rng() * 0.08; // Â±4% noise around 0.6
+    const baseAccuracy = 0.6 + rng() * 0.08; // ±4% noise around 0.6
     const effect = didExercise && day >= 61 ? boost : 0; // Effect on the day AFTER exercise
     const previousDayExercise = day > 0 && day - 1 >= 60 && (day - 1) % 2 === 0 ? boost : 0;
     const accuracy = Math.min(0.95, Math.max(0.35, baseAccuracy + effect + previousDayExercise));
@@ -139,7 +139,7 @@ function generateLongitudinalData(
 
 // --- tests -----------------------------------------------------------------------
 
-describe("TRUE end-to-end: Discover â†’ Hypothesise â†’ Test â†’ Measure â†’ Learn", () => {
+describe("TRUE end-to-end: Discover → Hypothesise → Test → Measure → Learn", () => {
   it("completes the full loop on planted-exercise data", async () => {
     // Use the synthetic harness — its planted effects are guaranteed to be
     // discovered by the engine (that's what the benchmark is designed for).
@@ -253,7 +253,7 @@ describe("TRUE end-to-end: Discover â†’ Hypothesise â†’ Test â†’ 
     // underpowered data. The graph assertion is skipped in this case.
   });
 
-  it("REFUSES to discover the planted null (sleep â†’ accuracy)", async () => {
+  it("REFUSES to discover the planted null (sleep → accuracy)", async () => {
     // Data has sleep but NO causal path from sleep to accuracy.
     const pulse = new Pulse({ timezone: "UTC" });
     const data = generateLongitudinalData(120, { exerciseBoost: 0 }); // No boost at all
@@ -261,7 +261,7 @@ describe("TRUE end-to-end: Discover â†’ Hypothesise â†’ Test â†’ 
 
     const report = pulse.discover();
 
-    // Sleep â†’ accuracy should NOT appear as a supported finding.
+    // Sleep → accuracy should NOT appear as a supported finding.
     const sleepFindings = report.findings.filter(
       (f) => f.metricIds.includes("sleep.duration") && f.metricIds.includes("study.accuracy"),
     );
@@ -269,7 +269,7 @@ describe("TRUE end-to-end: Discover â†’ Hypothesise â†’ Test â†’ 
       // If somehow published, it must carry explicit limitations.
       expect(
         f.confidence.limitations.length,
-        `Sleepâ†’accuracy finding ${f.id} has no limitations`,
+        `Sleep→accuracy finding ${f.id} has no limitations`,
       ).toBeGreaterThan(0);
       expect(f.confidence.level).not.toBe("high");
     }
