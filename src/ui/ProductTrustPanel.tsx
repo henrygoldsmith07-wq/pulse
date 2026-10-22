@@ -43,6 +43,11 @@ export interface ProductTrustPanelProps {
   onRecommendationResponse: (recommendationId: string, response: RecommendationResponse) => void;
   onRecommendationOutcome: (recommendationId: string, helped: boolean) => void;
   /**
+   * Records one follow-through observation: did the person actually do the
+   * thing the recommendation asked for? Feeds the feasibility channel.
+   */
+  onRecommendationAdherence?: (recommendationId: string, followed: boolean) => void;
+  /**
    * The engine's working for the recommendation on show, once it has been
    * asked for. Absent until "Why am I seeing this?" is opened, because
    * building it re-ranks the recommendations and filters the event store.
@@ -73,6 +78,7 @@ export function ProductTrustPanel({
   onFeedback,
   onRecommendationResponse,
   onRecommendationOutcome,
+  onRecommendationAdherence,
   recommendationWorking = null,
   onRequestRecommendationWorking,
   onDesignExperiment,
@@ -126,6 +132,27 @@ export function ProductTrustPanel({
 
   const primaryFinding = findings.find((finding) => finding.replicationStatus !== "contradicted") ?? findings[0];
   const primaryRecommendation = recommendations[0];
+  /**
+   * How often the person says they followed through on this recommendation.
+   *
+   * Shown because the engine acts on it: after enough observations the
+   * feasibility channel changes how this action is ranked. A number that
+   * changes a recommendation without ever being shown is a number the person
+   * cannot check.
+   */
+  // `revision` is the signal that the engine's ledgers changed; this memo
+  // intentionally depends on it even though the callback only reads `pulse`.
+  /* eslint-disable react-hooks/exhaustive-deps */
+  const followThrough = useMemo(() => {
+    if (!primaryRecommendation) return null;
+    const value = pulse.value.valueOf(primaryRecommendation.id);
+    if (!value || value.adherenceHistory.length === 0) return null;
+    return {
+      total: value.adherenceHistory.length,
+      followed: value.adherenceHistory.filter((entry) => entry.followed).length,
+    };
+  }, [pulse, primaryRecommendation, revision]);
+  /* eslint-enable react-hooks/exhaustive-deps */
   const confidenceScore = findings.length
     ? findings.reduce((sum, finding) => sum + finding.confidence.score, 0) / findings.length
     : 0;
@@ -319,6 +346,34 @@ export function ProductTrustPanel({
                   <button type="button" onClick={() => { onRecommendationOutcome(primaryRecommendation.id, true); setNotice("Outcome recorded — thank you for closing the loop."); }}>It helped</button>
                   <button type="button" onClick={() => { onRecommendationOutcome(primaryRecommendation.id, false); setNotice("Outcome recorded — Pulse will learn cautiously from it."); }}>It didn't help</button>
                 </div>
+              </fieldset>
+              {/*
+                Follow-through, asked separately from the outcome.
+
+                "I did it" and "it helped" are different facts, and the engine
+                keeps them in different channels on purpose. This button feeds
+                the *feasibility* channel — how practical this action turns out
+                to be — which is the one the ranker uses to stop asking for
+                things the person never actually does. It had no way in: the
+                engine computed a feasibility multiplier, the ranker applied
+                it, and the caveat it wrote could never appear because nothing
+                could record a follow-through. A recommendation the person
+                keeps not doing is a recommendation about their life, not
+                about their data, and Pulse had no way to learn that.
+              */}
+              <fieldset className="recommendation-adherence">
+                <legend>Did you actually do it?</legend>
+                {followThrough ? (
+                  <p className="muted recommendation-card__followthrough">
+                    You have said you followed through {followThrough.followed} time{followThrough.followed === 1 ? "" : "s"} out of {followThrough.total}.
+                  </p>
+                ) : null}
+                {onRecommendationAdherence ? (
+                  <div className="actions actions--wrap">
+                    <button type="button" onClick={() => { onRecommendationAdherence(primaryRecommendation.id, true); setNotice("Follow-through recorded — Pulse will treat this action as practical for you."); }}>Yes, I did</button>
+                    <button type="button" onClick={() => { onRecommendationAdherence(primaryRecommendation.id, false); setNotice("Follow-through recorded — Pulse will stop asking if this keeps proving impractical."); }}>No, I didn't</button>
+                  </div>
+                ) : null}
               </fieldset>
             </>
           ) : <p className="empty">No recommendation is justified by the evidence available.</p>}
