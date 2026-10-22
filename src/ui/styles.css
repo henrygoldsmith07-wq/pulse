@@ -1433,6 +1433,12 @@ select {
 
 .causal-map__footer-note { margin-top: 0.8rem; }
 
+/* The privacy audit trail: newest first, each line naming what happened. */
+.audit-trail { font-size: 0.85rem; list-style: none; margin: 0.5rem 0 0; padding: 0; }
+.audit-trail li { border-top: 1px solid var(--line); padding: 0.45rem 0; }
+.audit-trail li:first-child { border-top: none; }
+.audit-trail__action { font-weight: 700; }
+
 @media (max-width: 640px) {
   .causal-map { padding: 1rem; }
   .causal-map__intro,

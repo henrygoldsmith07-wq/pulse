@@ -388,6 +388,32 @@ export function App({ pulse, mode = "real" }: AppProps): React.JSX.Element {
   );
 
   /**
+   * The working behind a recommendation, built on demand.
+   *
+   * `pulse.explainRecommendation` had no caller in the UI at all. It answers
+   * the question a recommendation most needs answered — why this one, why now,
+   * and by how much — and the card that asks the person to act on it showed a
+   * class label where the arithmetic should have been. A recommendation is the
+   * one thing in Pulse that asks for behaviour change, so it is the one thing
+   * that most needs to be arguable.
+   *
+   * It is built when the disclosure is first opened, for the same reason the
+   * finding provenance is: building it re-ranks the recommendations and
+   * filters the whole event store.
+   */
+  const [recommendationWorking, setRecommendationWorking] = useState<Record<string, ProvenanceExplanation>>({});
+  const onRequestRecommendationWorking = useCallback(
+    (recommendationId: string) => {
+      setRecommendationWorking((current) => {
+        if (current[recommendationId]) return current;
+        const explanation = pulse.explainRecommendation(recommendationId);
+        return explanation ? { ...current, [recommendationId]: explanation } : current;
+      });
+    },
+    [pulse],
+  );
+
+  /**
    * The per-layer confidence breakdown for a finding's relationship.
    *
    * `pulse.relationshipConfidence` answers "where does the doubt actually
@@ -644,6 +670,10 @@ export function App({ pulse, mode = "real" }: AppProps): React.JSX.Element {
               onFeedback={onFeedback}
               onRecommendationResponse={onRecommendationResponse}
               onRecommendationOutcome={onRecommendationOutcome}
+              recommendationWorking={
+                recommendations[0] ? (recommendationWorking[recommendations[0].id] ?? null) : null
+              }
+              onRequestRecommendationWorking={onRequestRecommendationWorking}
               onDesignExperiment={onDesignExperiment}
               onOpenAsk={() => openAsk()}
               onClassifyMissingDay={onClassifyMissingDay}
@@ -773,6 +803,13 @@ export function App({ pulse, mode = "real" }: AppProps): React.JSX.Element {
                     <h3>{recommendation.title}</h3>
                     <p>{recommendation.statement}</p>
                     <p className="muted">{recommendation.rationale}</p>
+                    {recommendation.nextStep ? <p className="recommendation-card__step"><strong>What to do:</strong> {recommendation.nextStep}</p> : null}
+                    {recommendation.evidence.length ? (
+                      <p className="muted recommendation-card__support">
+                        <strong>What supports it:</strong>{" "}
+                        {recommendation.evidence.map((reference) => reference.description).join("; ")}
+                      </p>
+                    ) : null}
                     <dl className="factors">
                       <div>
                         <dt>Expected benefit</dt>
@@ -892,7 +929,7 @@ function SettingsPanel({
           source” means you switched it off in the source app itself. Quality is scored per source across freshness,
           coverage and consistency.
         </p>
-        <SourcesPanel pulse={pulse} quality={quality} onChange={onChange} />
+        <SourcesPanel pulse={pulse} quality={quality} revision={revision} onChange={onChange} />
       </section>
 
       <section className="settings__section" aria-labelledby="settings-advanced-heading">

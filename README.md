@@ -230,9 +230,11 @@ confidence, and the same rules apply as everywhere else:
 
 The Evidence view also includes a personal causal map: relationships are shown
 as input → outcome edges with explicit `Observed`, `Repeated`,
-`Experiment-supported`, `Contradicted` or `Unknown` labels. Selecting an
-uncertain edge offers a concrete 14-day experiment prompt, while live findings
-are projected into the map alongside the seeded demo relationships.
+`Experiment-supported`, `Contradicted` or `Unknown` labels. Every edge on it
+comes from the engine — the map used to draw five hardcoded relationships with
+invented sample sizes on top of the real ones. Selecting an uncertain edge
+offers to design an experiment for it, and the design comes back from the
+engine with its real duration, session target and end date.
 
 A belief with no evidence is **open**, not true. Claims are derived from
 findings, hypotheses and experiment results, and can be authored directly via
@@ -364,6 +366,11 @@ next boot installs no classifier. See
   asked for by name.
 - Any source can be revoked and its data deleted on its own — and the findings
   that depended on it are invalidated with it.
+- **A privacy audit trail.** Every connection, revocation, deletion, export and
+  sync appends an entry to a hash-chained log — content-free, and stored in
+  its own encrypted store so a deletion cannot take the record of it with it.
+  The Sources & privacy view verifies the chain and says so, including when
+  it is broken.
 - Full export in JSON, NDJSON or CSV. Free text never enters the analytic path.
 - AES-GCM encryption at rest with a PBKDF2-derived key (310k iterations).
 - The event store, insight history and causal hypothesis library persist
@@ -374,7 +381,7 @@ next boot installs no classifier. See
 
 ## Testing
 
-`npm test` runs 1,700+ tests covering the schema, migrations, connector contracts,
+`npm test` runs 1,900+ tests covering the schema, migrations, connector contracts,
 deduplication and cross-source reconciliation, connector freshness and coverage
 gaps, file-import parsing and coercion, timezone and DST behaviour, missing data,
 metrics, statistics (checked against published reference values), lag analysis,

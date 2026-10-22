@@ -34,6 +34,7 @@ import { canonicalise } from "./lifecycle.js";
 export const AUDIT_ACTIONS = [
   "consent.granted",
   "consent.revoked",
+  "source.deleted",
   "export.created",
   "key.rotated",
   "retention.purged",
@@ -274,6 +275,7 @@ export function auditActionLabel(action: AuditAction): string {
   const labels: Record<AuditAction, string> = {
     "consent.granted": "Consent granted",
     "consent.revoked": "Consent revoked",
+    "source.deleted": "Source data deleted",
     "export.created": "Export created",
     "key.rotated": "Encryption key rotated",
     "retention.purged": "Retention purge completed",

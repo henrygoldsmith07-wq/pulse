@@ -29,7 +29,7 @@ Two rules this document follows, because the previous version of it broke both:
 | Encryption keys / passphrases | held by the user; key material handled in `src/privacy/encryption.ts` | AES-GCM envelopes are only as strong as these. Lost keys mean lost data **by design** — see §5. |
 | The AI provider key | `src/ai/settings.ts` | Stored inside the encrypted vault (`createEncryptedAiSettingsStore`), not in a sibling localStorage key, and never written next to its own ciphertext. A wrong passphrase yields `mode: "offline"`, not a readable key. |
 | Consent state | `src/privacy/consent.ts` (`ConsentRegistry`) | Gates which sources may sync, which may be exported, and which may feed AI processing. |
-| Audit log | `src/privacy/audit.ts` (`PrivacyAuditLog`, class at `audit.ts:191`) | Append-only, hash-chained, content-free (metadata keys whitelisted at `AUDIT_META_KEYS`, values length-capped). **As shipped it is used to verify cross-app chains, not to record every deletion** — see §4.3. |
+| Audit trail | `src/privacy/audit.ts` (`PrivacyAuditLog`, class at `audit.ts:191`) | Append-only, hash-chained, content-free (metadata keys whitelisted at `AUDIT_META_KEYS`, values length-capped). Written on the shipped paths — consent, deletion, export, sync — and shown, chain-verified, in the Sources & privacy view. See §4.3. |
 | The synced copy of the vault | the account/sync server (`src/ui/account.ts`) | Optional. The server holds a sealed blob it cannot open (§4.7). |
 
 ## 2. Trust boundaries and entry points
@@ -84,7 +84,7 @@ Legend: ✅ shipped mitigation · 📦 ships as a library, not on the shipped pa
 |---|---|---|
 | Information disclosure — device thief/co-user reads the store | AES-GCM (256-bit) with PBKDF2-HMAC-SHA256 @ 310k iterations (`encryption.ts:17`, `encryption.ts:74-77`); whole-store encryption adapters (`createEncryptedAdapter`) | ✅ against offline reading of stolen media; ⚠️ useless while unlocked session is compromised (§5) |
 | Tampering — silent rewrite of stored history | Re-ingest detects upstream edits via `provenance.rawHash` and reports them as *updates*, not silent rewrites (`store.ts:231-234`); insight history persists through a serial queue so out-of-order writes can't clobber newer snapshots (`pulse.ts:293`) | ✅ |
-| Repudiation — "did Pulse delete what I asked it to?" | Content-free, append-only, hash-chained audit log exists (`audit.ts`), and the shipped cross-app path uses it to *verify* an exported chain (`crossapp.ts:66-95`). **The shipped app does not yet write a chain entry for every deletion** — the log is a verified format, not a complete system of record | 📦 `audit.ts`, `crossapp.ts` |
+| Repudiation — "did Pulse delete what I asked it to?" | Content-free, append-only, hash-chained audit trail (`audit.ts`), now written on the shipped paths: every connection, revocation, deletion, export and sync appends an entry, and the Sources & privacy view verifies the chain on render and reports a break rather than hiding it. The trail persists in its own encrypted store. It is still not a system of record against an adversary holding the passphrase (§5, residual risk 7) | ✅ for the honest user; ⚠️ against vault compromise | `audit.ts`, `pulse.ts` (`recordAudit`), `ui/panels/SourcesPanel.tsx` |
 | Elevation of privilege — corrupt payload smuggles foreign-schema rows | Load-path behaviour pinned by `tests/store-recovery.test.ts`; note DEFECT D5 there: future-schema entries currently load unmigrated — known gap, not yet fixed | ⚠️ |
 
 ### 4.4 Share / research exports (entry point 5)
@@ -125,7 +125,7 @@ Legend: ✅ shipped mitigation · 📦 ships as a library, not on the shipped pa
 | Tampering — one device silently overwrites another's copy | The push is a server-side compare-and-swap: a PUT declares the remote version it believes it is replacing, and the server writes only if that version is still current. A conflict is refused and reported, not merged | ✅ `ui/account.ts:118-143` |
 | Tampering — a client bug uploads plaintext | The sync route refuses any payload that is not a sealed blob | ✅ (server route; the client builds the sealed blob itself) |
 | Information disclosure — account metadata | The server learns the email address and when the user last uploaded. Nothing uploads automatically: signing in sends nothing, pressing *Upload this device* does | ⚠️ A6/A7 — an email address is personal data, and a breach of the sync server exposes the ciphertext and that address |
-| Repudiation — "who uploaded this?" | The sync record carries an account and an upload timestamp | ⚠️ the audit log (§4.3) is not written on the sync path either |
+| Repudiation — "who uploaded this?" | The sync record carries an account and an upload timestamp. The local audit trail records every source sync | ⚠️ the trail is per-device; it cannot say which *account* uploaded, only which device did |
 
 ### 4.8 The in-process evidence API (entry point 9)
 
@@ -164,10 +164,15 @@ Legend: ✅ shipped mitigation · 📦 ships as a library, not on the shipped pa
    the download path writes plain JSON, so a recipient cannot verify that a
    file came from Pulse or that it was not edited in transit. The file's
    integrity rests on transport and on the reader's judgement.
-7. **The audit log is a verified format, not a complete record.** It is used
-   to check cross-app chains; the shipped app does not write an entry for
-   every deletion, revocation or export, so "did Pulse delete what I asked it
-   to?" is not answered by the log today.
+7. **The audit trail is written, but it is not a system of record.** The
+   shipped paths now append an entry for every connection, revocation,
+   deletion, export and sync, and the chain is verified on render — but the
+   trail lives in the same vault as the data it describes, so an attacker with
+   the passphrase can delete the entry as easily as the data. It answers "what
+   did Pulse do?" for the honest user; it does not answer "did Pulse do
+   anything else?" against an adversary who holds the vault. Cross-app chain
+   verification (`crossapp.ts`) remains the only claim the format makes that
+   does not depend on the store being untouched.
 8. **Load-path corruption contract has sharp edges** (pinned in
    `tests/store-recovery.test.ts`): duplicate dedupe keys collapse last-write-
    wins (D1), null rows reject with an undiagnosed TypeError (D2), failed

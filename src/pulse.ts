@@ -137,6 +137,7 @@ import {
 import { createPersonalEvidenceApi, type PersonalEvidenceApi } from "./evidence-api/index.js";
 import { buildExport, deleteSource, type DeletionReport, type PulseExport } from "./privacy/export.js";
 import { buildResearchExport, type ResearchExport } from "./privacy/research-export.js";
+import { PrivacyAuditLog, type AuditAction, type AuditAdapter } from "./privacy/audit.js";
 import { buildStatisticalInspection, type StatisticalInspection, type StatisticalInspectorOptions } from "./statistics/inspector.js";
 import { diagnoseLongitudinal, type LongitudinalDiagnostics } from "./quality/longitudinal.js";
 import { explainFinding, explainRecommendation, type ProvenanceExplanation } from "./provenance/explain.js";
@@ -185,6 +186,15 @@ export interface PulseOptions {
   studyAdapter?: StudyAdapter;
   /** Persists pre-registered experiment designs and their verdicts across reloads. */
   experimentsAdapter?: ExperimentStoreAdapter;
+  /**
+   * Persists the privacy audit trail — the append-only, hash-chained record
+   * of what was connected, revoked, deleted, exported and synced.
+   *
+   * Without one the trail still works, but it lives for the process only: the
+   * point of an audit trail is that it survives the thing it is auditing, so
+   * a real installation must give it one.
+   */
+  auditAdapter?: AuditAdapter;
   /**
    * The language model behind narrative rewrites. Three states, each honest:
    *  - null (default): fully deterministic. AI is opt-in, never ambient —
@@ -254,11 +264,30 @@ export class Pulse {
   classifier: ClassifierClient | null;
   readonly insightCollections: InsightCollectionStore;
   readonly causalLibrary: CausalHypothesisLibrary;
+  /**
+   * The privacy audit trail: an append-only, hash-chained record of what was
+   * connected, revoked, deleted, exported and synced.
+   *
+   * It was a library with no writer — the format was verified, cross-app
+   * chains were merged with it, and no shipped path ever wrote an entry. A
+   * trail nobody writes cannot answer "what did Pulse do with my data?",
+   * which is the only question it exists to answer.
+   */
+  readonly audit: PrivacyAuditLog;
   readonly timezone: string;
 
   private readonly connectors = new Map<SourceId, Connector>();
   private readonly syncEngine: SyncEngine;
   private readonly syncReports = new Map<SourceId, SyncReport>();
+  /**
+   * Serialises audit writes.
+   *
+   * `PrivacyAuditLog.append` derives an entry's sequence number from the last
+   * entry, so two appends that overlap would both claim the same number and
+   * break the chain. Chaining every write through one promise makes the
+   * sequence total without making any caller async.
+   */
+  private auditQueue: Promise<void> = Promise.resolve();
   private readonly now: () => number;
   private readonly expectedCadence: Record<string, number>;
   private readonly authoredClaims = new Map<string, ClaimNode>();
@@ -320,6 +349,7 @@ export class Pulse {
     this.causalLibrary = new CausalHypothesisLibrary(options.libraryAdapter, this.now);
     this.syncEngine = new SyncEngine(this.store, this.consent);
     this.expectedCadence = options.expectedCadence ?? {};
+    this.audit = new PrivacyAuditLog(options.auditAdapter ?? null, { now: this.now });
   }
 
   /**
@@ -363,6 +393,51 @@ export class Pulse {
     await this.predictions.load();
     await this.forqOutcomes.load();
     await this.study.load();
+    // The audit trail is restored last: it records what happened to the other
+    // ledgers, so it is read after the state it describes is back in memory.
+    await this.audit.load();
+  }
+
+  // --- AUDIT -------------------------------------------------------------
+
+  /**
+   * Appends one entry to the privacy audit trail.
+   *
+   * Synchronous by design: the write is queued rather than awaited, so the
+   * synchronous paths that grant consent do not have to become async. The
+   * queue preserves order, and `flushAudit()` waits for it when a caller
+   * needs the entry on disk before it continues.
+   */
+  private recordAudit(
+    action: AuditAction,
+    subject: { kind: string; id: string | null } | null = null,
+    meta?: Record<string, unknown>,
+  ): void {
+    this.auditQueue = this.auditQueue
+      .then(() => this.audit.append(action, subject, meta))
+      .then(() => undefined)
+      // A failed write must not take the app down: the action the user asked
+      // for has already happened, and losing the audit line is bad but losing
+      // the app is worse. The next write continues the chain from what did
+      // land.
+      .catch(() => undefined);
+  }
+
+  /** Waits for every queued audit write to reach storage. */
+  async flushAudit(): Promise<void> {
+    await this.auditQueue;
+  }
+
+  /**
+   * Records that an export was created.
+   *
+   * Called by the download action, not by `export()` itself: the export
+   * payload is rebuilt on every render to read one field out of it, and a
+   * trail that recorded a download per render would be worse than no trail.
+   */
+  async recordExportCreated(options: { format: "research" | "full"; count: number }): Promise<void> {
+    this.recordAudit("export.created", { kind: "export", id: options.format }, { format: options.format, count: options.count });
+    await this.flushAudit();
   }
 
   // --- COLLECT ----------------------------------------------------------
@@ -385,11 +460,14 @@ export class Pulse {
   /** Grants consent for a single source. */
   connect(id: SourceId, options: { scopes?: string[]; allowAiProcessing?: boolean } = {}): void {
     this.consent.grant(this.requireConnector(id), options);
+    this.recordAudit("consent.granted", { kind: "source", id: String(id) });
   }
 
   /** Bulk connect. Sources requiring explicit permission are returned, not enabled. */
   connectAll(): { granted: SourceId[]; skipped: SourceId[] } {
-    return this.consent.grantAll(this.listConnectors());
+    const result = this.consent.grantAll(this.listConnectors());
+    for (const id of result.granted) this.recordAudit("consent.granted", { kind: "source", id: String(id) });
+    return result;
   }
 
   async sync(id: SourceId, options: Partial<SyncOptions> = {}): Promise<SyncReport> {
@@ -399,6 +477,10 @@ export class Pulse {
       ...options,
     });
     this.syncReports.set(id, report);
+    // A sync is the moment data was read out of a source and into Pulse, so
+    // it belongs in the trail: the user can then see not just what was
+    // connected but when it was actually read.
+    this.recordAudit("sync.completed", { kind: "source", id: String(id) }, { count: report.fetched });
     return report;
   }
 
@@ -1705,6 +1787,13 @@ export class Pulse {
     this.feedback.pruneByMetrics(deletedMetricIds, report.invalidatedFindings);
     await this.feedback.persist();
     this.syncReports.delete(source);
+    // Two entries, because two different things happened and one label would
+    // hide one of them: the permission to read the source was withdrawn, and
+    // the data that had been read was destroyed. The second carries the count
+    // so "deleted" is a quantity the user can check, not an adjective.
+    this.recordAudit("consent.revoked", { kind: "source", id: String(source) });
+    this.recordAudit("source.deleted", { kind: "source", id: String(source) }, { count: report.eventsDeleted });
+    await this.flushAudit();
     return report;
   }
 }

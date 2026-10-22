@@ -250,6 +250,21 @@
 .actions--wrap { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .actions--wrap button { margin: 0; }
 
+/* The recommendation card is where Pulse asks for a change in behaviour, so
+   it shows the instruction, the evidence and the limits before the buttons
+   that ask what you think of it. */
+.recommendation-card__step { font-size: 0.95rem; margin: 0.5rem 0; }
+.recommendation-card__support { font-size: 0.82rem; margin: 0.35rem 0; }
+.recommendation-card__caveats { border-left: 3px solid var(--warn); font-size: 0.82rem; margin: 0.5rem 0; padding-left: 0.6rem; }
+.recommendation-card__caveats ul { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+.recommendation-card__caveats li + li { margin-top: 0.2rem; }
+.recommendation-card__working { border-top: 1px solid var(--line); margin-top: 0.6rem; padding-top: 0.5rem; }
+.recommendation-card__working summary { cursor: pointer; font-size: 0.82rem; }
+.recommendation-card__steps { font-size: 0.8rem; margin: 0.5rem 0 0; }
+.recommendation-card__steps > div { border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.35rem 0; }
+.recommendation-card__steps dt { font-weight: 700; min-width: 9rem; }
+.recommendation-card__steps dd { flex: 1 1 12rem; margin: 0; }
+
 .evidence-disclosure {
   border-top: 1px solid var(--line);
   margin-top: 0.85rem;
