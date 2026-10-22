@@ -12,6 +12,7 @@ import { rankRecommendations, scoreOf } from "../src/recommendations/rank.js";
 import { createMemoryFeedbackAdapter, FeedbackStore } from "../src/recommendations/feedback.js";
 import { createMemoryRecommendationValueAdapter, RecommendationValueTracker } from "../src/recommendations/value.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
+import { createSyntheticPulse } from "../src/synthetic/harness.js";
 import type { Finding, NextAction } from "../src/discovery/finding.js";
 import type { ExperimentResult } from "../src/experiments/analysis.js";
 
@@ -527,5 +528,54 @@ describe("recommendation outcome learning", () => {
     await second.load();
     expect(second.valueOf(recommendation!.id)?.recommendation?.sourceId).toBe("f1");
     expect(second.valueOf(recommendation!.id)?.responseHistory[0]?.response).toBe("not-useful");
+  });
+});
+
+describe("the follow-through channel reaches the facade", () => {
+  it("records follow-through, demotes the impractical action and says so", async () => {
+    // The engine has always scored feasibility from follow-through, the
+    // ranker has always applied it, and the caveat it writes names the
+    // channel — but nothing could record a follow-through, so the whole
+    // channel was unreachable from the product. This is the facade method
+    // that closes it.
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "adherence-loop" });
+    pulse.discover();
+    const recommendation = pulse.recommendations()[0];
+    expect(recommendation).toBeTruthy();
+    const before = pulse.recommendations()[0]!;
+    expect(before.caveats.join(" ")).not.toMatch(/followed through/i);
+
+    pulse.recordRecommendationAdherence(recommendation!.id, false);
+    pulse.recordRecommendationAdherence(recommendation!.id, false);
+    pulse.recordRecommendationAdherence(recommendation!.id, false);
+
+    // The observation is kept as an observation — not as an outcome.
+    const value = pulse.value.valueOf(recommendation!.id)!;
+    expect(value.adherenceHistory).toHaveLength(3);
+    expect(value.adherenceHistory.every((entry) => entry.followed === false)).toBe(true);
+    expect(value.outcome).toBeNull();
+    // A failure to follow through is not a failure to try: the stage must not
+    // claim the person did something they did not.
+    expect(value.stage).not.toBe("followed");
+
+    // The ranker now demotes it and names the channel that did it.
+    const after = pulse.recommendations()[0]!;
+    expect(after.caveats.join(" ")).toMatch(/followed through/i);
+    expect(after.factors.relevance).toBeLessThan(before.factors.relevance);
+  });
+
+  it("marks the recommendation as followed when the person says they did it", async () => {
+    const { pulse } = await createSyntheticPulse({ days: 180, seed: "adherence-loop" });
+    pulse.discover();
+    const recommendation = pulse.recommendations()[0];
+    expect(recommendation).toBeTruthy();
+
+    pulse.recordRecommendationAdherence(recommendation!.id, true);
+    const value = pulse.value.valueOf(recommendation!.id)!;
+    expect(value.adherenceHistory).toHaveLength(1);
+    expect(value.adherenceHistory[0]?.followed).toBe(true);
+    // Following through advances the lifecycle; not following through does not.
+    expect(value.stage).toBe("followed");
+    expect(value.adherenceScore).toBe(1);
   });
 });

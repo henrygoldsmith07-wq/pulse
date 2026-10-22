@@ -1233,6 +1233,26 @@ export class Pulse {
     this.persistRecommendationValue();
   }
 
+  /**
+   * Records one follow-through observation: did the person actually do the
+   * thing the recommendation asked for?
+   *
+   * This is the **feasibility channel** (channel 2 of the learning policy),
+   * and it had no way in. The engine computes a feasibility multiplier from
+   * the follow-through rate, the ranker applies it, and the caveat it writes
+   * — "Pulse re-ordered this suggestion from whether you followed through on
+   * it" — could never appear, because nothing could record a follow-through.
+   *
+   * It is deliberately separate from the *outcome* channel: "I did it" and
+   * "it helped" are different facts, and conflating them is exactly what the
+   * `RecommendationValueTracker` exists to prevent. The UI asks them as two
+   * separate questions.
+   */
+  recordRecommendationAdherence(id: string, followed: boolean, detail?: string): void {
+    this.value.recordAdherence(id, followed, detail);
+    this.persistRecommendationValue();
+  }
+
   recordRecommendationEvidence(
     id: string,
     evidence: Omit<RecommendationEvidenceUpdate, "recordedAt">,

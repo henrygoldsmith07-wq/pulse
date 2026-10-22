@@ -402,6 +402,31 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("asks whether the person followed through, and keeps the answer", () => {
+    // "I did it" and "it helped" are different facts, and the engine keeps
+    // them apart: the first feeds the feasibility channel (how practical this
+    // action is for this person), the second feeds the outcome channel. The
+    // feasibility channel had no way in, so the engine could never learn that
+    // it kept asking for something the person never did.
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const card = screen.getByText("Recommendation follow-up", { selector: "p" }).closest("article");
+    expect(card).toBeTruthy();
+    expect(within(card!).getByText("Did you actually do it?")).toBeTruthy();
+
+    fireEvent.click(within(card!).getByRole("button", { name: "No, I didn't" }));
+    const recommendation = pulse.recommendations()[0]!;
+    const value = pulse.value.valueOf(recommendation.id)!;
+    expect(value.adherenceHistory).toHaveLength(1);
+    expect(value.adherenceHistory[0]?.followed).toBe(false);
+    // The count is shown, so the number that changes the ranking is one the
+    // person can check.
+    expect(within(card!).getByText(/followed through 0 times out of 1/)).toBeTruthy();
+    cleanup();
+  });
+
   it("discloses the size of the search and the expected false discoveries", () => {
     render(<App pulse={pulse} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));

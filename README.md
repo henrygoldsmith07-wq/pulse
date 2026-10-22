@@ -55,6 +55,29 @@ replicated association can still produce a strong recommendation to run an
 test. "Go and find out whether this is real" is the honest next step when it
 is not known yet, and it is a real recommendation, not a consolation prize.
 
+### What a recommendation shows you
+
+A recommendation is the one thing in Pulse that asks you to change your
+behaviour, so it is the one thing that most needs to be arguable. The card
+carries all of it:
+
+- **What to do** — the instruction, matched to the rung the evidence allowed.
+- **What supports it** — the evidence blocks behind the claim.
+- **Keep in mind** — the causality note, the confidence limitations and the
+  uncontrolled confounders, shown rather than buried.
+- **Why am I seeing this?** — the engine's own working: where the suggestion
+  came from, the score arithmetic, the confidence, and the underlying insight.
+  It is built when you open it, not before.
+
+It then asks two different questions, because they are different facts. *Did
+it help?* is the outcome. *Did you actually do it?* is the follow-through, and
+it is kept in a separate channel: how practical an action turns out to be for
+you is a different kind of signal from whether it worked, and the engine
+scales the two separately. After enough follow-through observations, an action
+you keep not doing is demoted rather than asked again — and the card says
+which signal moved its ranking, because a ranking that adapts silently is one
+you cannot check.
+
 ## Running it
 
 ```bash

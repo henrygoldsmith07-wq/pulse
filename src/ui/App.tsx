@@ -272,6 +272,23 @@ export function App({ pulse, mode = "real" }: AppProps): React.JSX.Element {
     [pulse, refresh],
   );
 
+  /**
+   * One follow-through observation: did the person actually do it?
+   *
+   * Kept apart from the outcome on purpose. "I did it" and "it helped" are
+   * different facts — the engine scores feasibility from the first and
+   * evidence from the second, and asking one question for both would let a
+   * person who did the thing but got no benefit be recorded as a failure to
+   * follow through.
+   */
+  const onRecommendationAdherence = useCallback(
+    (recommendationId: string, followed: boolean) => {
+      pulse.recordRecommendationAdherence(recommendationId, followed);
+      refresh();
+    },
+    [pulse, refresh],
+  );
+
   const onRecommendationResponse = useCallback(
     (recommendationId: string, response: RecommendationResponse) => {
       pulse.respondToRecommendation(recommendationId, response);
@@ -670,6 +687,7 @@ export function App({ pulse, mode = "real" }: AppProps): React.JSX.Element {
               onFeedback={onFeedback}
               onRecommendationResponse={onRecommendationResponse}
               onRecommendationOutcome={onRecommendationOutcome}
+              onRecommendationAdherence={onRecommendationAdherence}
               recommendationWorking={
                 recommendations[0] ? (recommendationWorking[recommendations[0].id] ?? null) : null
               }
