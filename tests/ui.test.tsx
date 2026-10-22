@@ -11,7 +11,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { App } from "../src/ui/App.js";
 import { CausalMapPanel } from "../src/ui/CausalMapPanel.js";
@@ -359,6 +359,46 @@ describe("the app shell", () => {
     expect(value.outcome).toBeNull();
     expect(value.outcomeHistory).toHaveLength(0);
     expect(value.responseHistory.at(-1)?.note).toMatch(/user-reported|helped/i);
+    cleanup();
+  });
+
+  it("shows the instruction, the evidence and the limits on the recommendation it asks about", () => {
+    // The card is where Pulse asks for a change in behaviour, so it is the one
+    // surface that must not withhold the reasons the suggestion might be
+    // wrong. The engine has always computed all three; the card showed none.
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const card = screen.getByText("Recommendation follow-up", { selector: "p" }).closest("article");
+    expect(card).toBeTruthy();
+    // What to actually do.
+    expect(within(card!).getByText(/What to do:/)).toBeTruthy();
+    // The evidence that supports it.
+    expect(within(card!).getByText(/What supports it:/)).toBeTruthy();
+    // The limits, and the reason the limits exist at all.
+    expect(within(card!).getByText(/Keep in mind:/)).toBeTruthy();
+    cleanup();
+  });
+
+  it("shows the engine's working for a recommendation when it is asked for", () => {
+    // `pulse.explainRecommendation` had no caller in the UI. The working is
+    // the arithmetic that put the recommendation on the list — the one thing
+    // that makes a recommendation arguable rather than an instruction.
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Findings & brief" }));
+
+    const card = screen.getByText("Recommendation follow-up", { selector: "p" }).closest("article");
+    expect(card).toBeTruthy();
+    expect(within(card!).queryByText("Expected outcome")).toBeNull();
+
+    fireEvent.click(within(card!).getByText("Why am I seeing this?"));
+    // The engine's own steps, verbatim: the score arithmetic, the source, the
+    // confidence and the underlying insight.
+    expect(within(card!).getByText("Expected outcome")).toBeTruthy();
+    expect(within(card!).getByText("Source kind")).toBeTruthy();
+    expect(within(card!).getByText(/score 0\./)).toBeTruthy();
     cleanup();
   });
 
@@ -801,6 +841,30 @@ describe("the app shell", () => {
     expect(screen.getByRole("heading", { name: "Research export" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Download research export" })).toBeTruthy();
     expect(screen.getByText(/no free text/)).toBeTruthy();
+    cleanup();
+  });
+
+  it("shows the privacy audit trail, and says when there is nothing in it", async () => {
+    // The trail used to be a format with no writer, so the question it exists
+    // to answer — what did Pulse do with my data? — had no answer the user
+    // could reach. It is now written on the shipped paths and shown here.
+    const { pulse: fresh } = await createSyntheticPulse({ days: 20, seed: "ui-audit" });
+    fresh.connect("revise");
+    await fresh.flushAudit();
+
+    render(<App pulse={fresh} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Sources & privacy" }));
+
+    expect(screen.getByRole("heading", { name: "Privacy audit trail" })).toBeTruthy();
+    const trail = screen.getByRole("heading", { name: "Privacy audit trail" }).closest("section")!;
+    // The trail is written through a queue and read after the queue settles,
+    // so the entries arrive a tick after the view does.
+    await waitFor(() => expect(within(trail).getAllByText(/Consent granted/).length).toBeGreaterThan(0));
+    expect(trail.textContent).toMatch(/revise/);
+    // The chain is verified, and the verification is shown rather than
+    // assumed.
+    await waitFor(() => expect(within(trail).getByText(/Chain verified/)).toBeTruthy());
     cleanup();
   });
 

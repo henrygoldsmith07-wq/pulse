@@ -6,12 +6,23 @@
  * is de-identified and statistics-first: no raw events and no free text.
  */
 
+import { useEffect, useState } from "react";
 import type { Pulse } from "../../pulse.js";
 import type { Connector, SourceConsentStatus } from "../../connectors/types.js";
+import { auditActionLabel, type ChainVerification } from "../../privacy/audit.js";
 
-function downloadResearchExport(pulse: Pulse): void {
-  const payload = JSON.stringify(pulse.researchExport(), null, 2);
-  const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
+/**
+ * Downloads the research export and records that it happened.
+ *
+ * The recording is part of the download, not a separate button: an audit
+ * trail that logs exports only when someone remembers to is not a trail.
+ * The entry is written before the file is handed over, so an export that
+ * reached the user is always an export the trail knows about.
+ */
+async function downloadResearchExport(pulse: Pulse): Promise<void> {
+  const payload = pulse.researchExport();
+  await pulse.recordExportCreated({ format: "research", count: payload.coverage.eventCount });
+  const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = `pulse-research-export-${new Date().toISOString().slice(0, 10)}.json`;
@@ -55,13 +66,82 @@ function AppSideConsent({ connector }: { connector: Connector }): React.JSX.Elem
   );
 }
 
+/**
+ * The privacy audit trail, shown where the sources it describes are listed.
+ *
+ * The engine had a hash-chained audit format and nothing wrote to it, so
+ * "what did Pulse do with my data?" had no answer the user could reach. Now
+ * every connection, revocation, deletion, export and sync lands here, and
+ * the chain is verified on render: each entry carries the hash of the one
+ * before it, so a line that was altered or removed breaks the chain and is
+ * reported as broken instead of quietly vanishing.
+ */
+function AuditTrail({ pulse, revision }: { pulse: Pulse; revision: number }): React.JSX.Element {
+  const [chain, setChain] = useState<ChainVerification | null>(null);
+  const [entries, setEntries] = useState<ReturnType<Pulse["audit"]["list"]>>([]);
+
+  useEffect(() => {
+    let live = true;
+    // The trail is written through a queue, so a read taken the instant a
+    // button was pressed would miss the entry that button produced. Flush
+    // first, then read.
+    void (async () => {
+      await pulse.flushAudit();
+      const list = pulse.audit.list();
+      const verification = await pulse.audit.verifyChain();
+      if (!live) return;
+      setEntries([...list].reverse());
+      setChain(verification);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [pulse, revision]);
+
+  return (
+    <section className="card" aria-labelledby="audit-trail-title">
+      <h2 id="audit-trail-title">Privacy audit trail</h2>
+      <p className="muted">
+        Every source you connect, revoke or delete, every export you create and every sync is recorded here. Each entry
+        carries the hash of the one before it, so an entry that is altered or removed breaks the chain and is reported
+        rather than quietly disappearing.
+      </p>
+      {chain ? (
+        <p className={chain.valid ? "muted" : "warn"} role="status">
+          {chain.valid
+            ? `Chain verified — ${chain.length} ${chain.length === 1 ? "entry" : "entries"}, none altered.`
+            : `Chain broken at entry ${chain.brokenAt ?? "?"}. An entry was altered or removed.`}
+        </p>
+      ) : null}
+      {entries.length === 0 ? (
+        <p className="empty">Nothing has been recorded yet.</p>
+      ) : (
+        <ol className="audit-trail">
+          {entries.map((entry) => (
+            <li key={entry.seq}>
+              <span className="audit-trail__action">{auditActionLabel(entry.action)}</span>
+              <span className="muted">
+                {" "}
+                {entry.subjectId ?? "the whole ledger"} · {new Date(entry.at).toLocaleString()}
+              </span>
+              {typeof entry.meta?.count === "number" ? <span className="muted"> · {entry.meta.count} events</span> : null}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
 export function SourcesPanel({
   pulse,
   quality,
+  revision,
   onChange,
 }: {
   pulse: Pulse;
   quality: ReturnType<Pulse["quality"]>;
+  revision: number;
   onChange: () => void;
 }): React.JSX.Element {
   const connectors = pulse.listConnectors();
@@ -101,11 +181,13 @@ export function SourcesPanel({
           free text, no authored beliefs, and no sensitive sources.
         </p>
         <div className="actions">
-          <button type="button" onClick={() => downloadResearchExport(pulse)}>
+          <button type="button" onClick={() => { void downloadResearchExport(pulse); }}>
             Download research export
           </button>
         </div>
       </section>
+
+      <AuditTrail pulse={pulse} revision={revision} />
 
       <h2>Connected sources</h2>
       <p className="muted">

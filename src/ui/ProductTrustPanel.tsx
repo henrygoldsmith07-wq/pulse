@@ -13,6 +13,7 @@ import type { DiscoveryReport } from "../discovery/engine.js";
 import type { DiscoveryInboxItem } from "../discovery/inbox.js";
 import type { TodayBrief, TodayMatter } from "../reports/today.js";
 import type { SelfAssessment } from "../evaluate/self-assessment.js";
+import type { ProvenanceExplanation } from "../provenance/explain.js";
 import type { ScanSensitivity } from "../reports/sensitivity.js";
 
 export type FeedbackAction = "useful" | "not-useful" | "already-knew" | "bad-data" | "stop-investigating";
@@ -41,6 +42,14 @@ export interface ProductTrustPanelProps {
   onFeedback: (findingId: string, action: FeedbackAction) => void;
   onRecommendationResponse: (recommendationId: string, response: RecommendationResponse) => void;
   onRecommendationOutcome: (recommendationId: string, helped: boolean) => void;
+  /**
+   * The engine's working for the recommendation on show, once it has been
+   * asked for. Absent until "Why am I seeing this?" is opened, because
+   * building it re-ranks the recommendations and filters the event store.
+   */
+  recommendationWorking?: ProvenanceExplanation | null;
+  /** Asks the owner to build the recommendation's working; fired on first open only. */
+  onRequestRecommendationWorking?: (recommendationId: string) => void;
   onDesignExperiment: (finding: Finding) => void;
   onOpenAsk: () => void;
   /**
@@ -64,6 +73,8 @@ export function ProductTrustPanel({
   onFeedback,
   onRecommendationResponse,
   onRecommendationOutcome,
+  recommendationWorking = null,
+  onRequestRecommendationWorking,
   onDesignExperiment,
   onOpenAsk,
   onClassifyMissingDay,
@@ -227,9 +238,71 @@ export function ProductTrustPanel({
             <>
               <p>{primaryRecommendation.statement}</p>
               <p className="muted">{primaryRecommendation.rationale}</p>
+              {/*
+                What to actually do. The engine has always computed this — it is
+                the instruction that matches the action the evidence ladder
+                allowed, and it was never shown. A recommendation that asks for
+                a response without saying what it is asking for is not
+                actionable, and the response buttons sat under it doing nothing
+                for the reader.
+              */}
+              <p className="recommendation-card__step">
+                <strong>What to do:</strong> {primaryRecommendation.nextStep}
+              </p>
               <p className="muted recommendation-card__evidence">
                 Evidence: {primaryRecommendation.evidenceClass} · {primaryRecommendation.confidence.level} confidence · {primaryRecommendation.causalStatus}
               </p>
+              {primaryRecommendation.evidence.length ? (
+                <p className="muted recommendation-card__support">
+                  <strong>What supports it:</strong>{" "}
+                  {primaryRecommendation.evidence.map((reference) => reference.description).join("; ")}
+                </p>
+              ) : null}
+              {/*
+                The limits, shown rather than buried. The engine computes these
+                from the finding's causality note, its confidence limitations
+                and its uncontrolled confounders, and the card used to show
+                none of them — so the surface that asks "was this useful?" was
+                the one surface that withheld the reasons the suggestion might
+                be wrong. They are visible here, not behind a disclosure, for
+                the same reason the finding card's caveat is visible.
+              */}
+              {primaryRecommendation.caveats.length ? (
+                <div className="recommendation-card__caveats" role="note">
+                  <strong>Keep in mind:</strong>
+                  <ul>
+                    {primaryRecommendation.caveats.map((caveat) => (
+                      <li key={caveat}>{caveat}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {onRequestRecommendationWorking ? (
+                <details
+                  className="recommendation-card__working"
+                  onClick={() => onRequestRecommendationWorking(primaryRecommendation.id)}
+                >
+                  <summary>Why am I seeing this?</summary>
+                  {/*
+                    The engine's own working: the arithmetic that put this
+                    recommendation on the list, the source it came from, the
+                    confidence and causal status behind it, and the insight
+                    underneath. Built when the disclosure is first opened,
+                    because building it re-ranks the recommendations and
+                    filters the event store.
+                  */}
+                  {recommendationWorking ? (
+                    <dl className="recommendation-card__steps">
+                      {recommendationWorking.steps.map((step) => (
+                        <div key={`${step.label}:${step.detail}`}>
+                          <dt>{step.label}</dt>
+                          <dd>{step.detail}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : null}
+                </details>
+              ) : null}
               <fieldset className="recommendation-response">
                 <legend>What is your response?</legend>
                 <div className="actions actions--wrap">

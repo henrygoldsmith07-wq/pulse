@@ -44,6 +44,7 @@ import type { ExperimentResult } from "../experiments/analysis.js";
 import type { ExperimentDesign } from "../experiments/design.js";
 import type { ExperimentStoreAdapter } from "../pulse.js";
 import type { ConsentSnapshot } from "../privacy/consent.js";
+import type { AuditAdapter, AuditEntry } from "../privacy/audit.js";
 
 /** What the experiments store persists — designs and verdicts together. */
 export interface ExperimentPersistenceSnapshot {
@@ -102,6 +103,12 @@ export interface VaultAdapters {
   forqOutcomes: SnapshotAdapterOf<ForqLedgerSnapshot>;
   insightCollections: SnapshotAdapterOf<InsightCollectionsSnapshot>;
   experiments: ExperimentStoreAdapter;
+  /**
+   * The privacy audit trail. It is a separate store from the rest because it
+   * must outlive the things it records: if a deletion is what the trail is
+   * evidence of, the trail cannot live inside the data that was deleted.
+   */
+  audit: AuditAdapter;
 }
 
 /** Structural stand-in so the facade's union type is honoured without importing the full interface. */
@@ -155,6 +162,13 @@ export async function buildVaultAdapters(
   };
   const snapshotAdapter = <T>(storeName: string): SnapshotAdapterOf<T> =>
     createEncryptedBlobAdapter(createIdbBlobStorage(kv, storeName), passphrase);
+  // The audit trail is written through the same encrypted blob store, under
+  // its own key so it survives a source deletion.
+  const auditSnapshot = snapshotAdapter<AuditEntry[]>("audit-trail");
+  const auditAdapter: AuditAdapter = {
+    load: () => auditSnapshot.load(),
+    replaceAll: (entries) => auditSnapshot.save([...entries]),
+  };
   return {
     events: createIdbRecordAdapter(kv, { cipher: codec }) as unknown as RecordStoreAdapterLike,
     history: snapshotAdapter<InsightHistorySnapshot>("history"),
@@ -168,6 +182,7 @@ export async function buildVaultAdapters(
     forqOutcomes: snapshotAdapter<ForqLedgerSnapshot>("forq-outcomes"),
     insightCollections: snapshotAdapter<InsightCollectionsSnapshot>("insight-collections"),
     experiments: snapshotAdapter<ExperimentPersistenceSnapshot>("experiments"),
+    audit: auditAdapter,
     ai: createEncryptedAiSettingsStore(createIdbBlobStorage(kv, "ai-settings"), passphrase),
   };
 }
@@ -253,6 +268,7 @@ export async function createRealPulse(
     forqAdapter: adapters.forqOutcomes,
     collectionsAdapter: adapters.insightCollections,
     experimentsAdapter: adapters.experiments,
+    auditAdapter: adapters.audit,
     // AI mode is the user's explicit Settings choice (OFFLINE / BYOK / LOCAL);
     // nothing auto-configures from project secrets in a browser build.
   });
