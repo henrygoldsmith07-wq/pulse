@@ -257,6 +257,10 @@ describe("backup / export", () => {
 });
 
 describe("localStorage driver corruption handling", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   /** Installs a stubbed localStorage holding exactly the given raw string. */
   function storageWithRaw(raw: string): void {
     const backing = new Map<string, string>([["pulse.meta.version", raw]]);
@@ -264,6 +268,7 @@ describe("localStorage driver corruption handling", () => {
       getItem: (key: string) => backing.get(key) ?? null,
       setItem: (key: string, value: string) => void backing.set(key, value),
       removeItem: (key: string) => void backing.delete(key),
+      clear: () => backing.clear(),
       key: (index: number) => [...backing.keys()][index] ?? null,
       get length() {
         return backing.size;
