@@ -497,7 +497,14 @@ describe("connector lifecycle — round 2 hardening", () => {
       // JSON is parsed atomically; ONE truncated line aborts the whole file at
       // parse time. Loud failure beats a silently partial import; row-level
       // tolerance exists only after parsing succeeds.
-      expect(() => parseJsonRecords('{"date":"2025-06-10","mood":"7"}\n{"date":"2025-06-1')).toThrow();
+      expect(() => parseJsonRecords('{"date":"2025-06-10","mood":"7"}\n{"date":"2025-06-1')).toThrow(/Line 2:/);
+    });
+
+    it("reports the failing line number for a mid-file NDJSON error", () => {
+      // Atomicity is pinned above; this pins the *diagnostic* — the error
+      // names the line that could not be parsed, so a large paste can be
+      // fixed without bisecting it by hand.
+      expect(() => parseJsonRecords('{"date":"2025-06-10"}\n\n{oops}\n{"date":"2025-06-11"}')).toThrow(/Line 3:/);
     });
   });
 
