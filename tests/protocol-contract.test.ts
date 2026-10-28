@@ -207,6 +207,25 @@ describe("generic protocol connector", () => {
     const report = await pulse.sync("broken-app", { timezone: "UTC" });
     expect(report.warnings.length).toBeGreaterThan(0);
   });
+
+  it("rejects an export whose envelope belongs to another app", async () => {
+    const envelope = readFixture("forq-meal.json");
+    const connector = createProtocolSourceConnector({
+      app: "arise",
+      storageKey: "arise.pulse-export.v1",
+      storage: storageOf(JSON.stringify(envelope)),
+    });
+    const pulse = new Pulse({ timezone: "UTC" });
+    pulse.registerConnector(connector);
+    pulse.connect("arise");
+
+    const report = await pulse.sync("arise", { timezone: "UTC" });
+    expect(report.inserted).toBe(0);
+    expect(report.rejected).toBe(0);
+    expect(report.warnings).toContain(
+      'Skipped a record: Protocol export app "forq" does not match connector app "arise"',
+    );
+  });
 });
 
 
