@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   createMemoryKvDriver,
   createIndexedDbKvDriver,
+  createBrowserKvDriver,
   migrateToLatest,
   STORE_MIGRATIONS,
   createIdbBlobStorage,
@@ -252,6 +253,47 @@ describe("backup / export", () => {
 
   it("refuses foreign payloads", async () => {
     await expect(importKvBackup(createMemoryKvDriver(), { format: "other" } as never)).rejects.toThrow(/Not a Pulse KV backup/);
+  });
+});
+
+describe("localStorage driver corruption handling", () => {
+  /** Installs a stubbed localStorage holding exactly the given raw string. */
+  function storageWithRaw(raw: string): void {
+    const backing = new Map<string, string>([["pulse.meta.version", raw]]);
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => void backing.set(key, value),
+      removeItem: (key: string) => void backing.delete(key),
+      key: (index: number) => [...backing.keys()][index] ?? null,
+      get length() {
+        return backing.size;
+      },
+    });
+  }
+
+  it("get() treats an unparseable entry as absent instead of throwing", async () => {
+    storageWithRaw("{not json");
+    const kv = createBrowserKvDriver("pulse");
+    let read: unknown = "sentinel";
+    await kv.txn(["meta"], "readonly", async (txn) => {
+      read = await txn.get("meta", "version");
+    });
+    expect(read).toBeUndefined();
+  });
+
+  it("getAll() passes a corrupt entry through raw so integrity checks see it", async () => {
+    storageWithRaw("{not json");
+    const kv = createBrowserKvDriver("pulse");
+    const rows = await kv.getAll("meta");
+    expect(rows).toEqual([{ key: "version", value: "{not json" }]);
+  });
+
+  it("a corrupt version marker still migrates cleanly to the latest schema", async () => {
+    storageWithRaw("{not json");
+    const kv = createBrowserKvDriver("pulse");
+    expect(await migrateToLatest(kv)).toBe(1);
+    const after = await kv.getAll("meta");
+    expect(after.some((row) => row.key === "version" && row.value === 1)).toBe(true);
   });
 });
 
