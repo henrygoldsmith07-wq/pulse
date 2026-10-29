@@ -10,7 +10,7 @@
 import { normaliseEvent, type NormaliseContext } from "../events/normalise.js";
 import { validateEvent, type PulseEvent, type SourceId } from "../events/schema.js";
 import type { MemoryEventStore } from "../events/store.js";
-import { addDays, localDate, toInstant } from "../events/time.js";
+import { addDays, assertValidTimeZone, localDate, toInstant } from "../events/time.js";
 import { hash128 } from "../events/hash.js";
 import type { ConsentRegistry } from "../privacy/consent.js";
 import { CADENCE_STALENESS_HOURS, ConnectorError, type Connector, type HealthReport, type SyncPage } from "./types.js";
@@ -104,6 +104,23 @@ export class SyncEngine {
       return report;
     }
 
+    const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE;
+    const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
+    try {
+      assertValidTimeZone(options.timezone);
+      if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
+        throw new Error("pageSize must be a positive safe integer.");
+      }
+      if (!Number.isSafeInteger(maxPages) || maxPages < 1) {
+        throw new Error("maxPages must be a positive safe integer.");
+      }
+    } catch (error) {
+      report.error = error instanceof Error ? error.message : String(error);
+      report.health = { status: "failing", message: report.error, checkedAt: new Date(now()).toISOString() };
+      report.finishedAt = new Date(now()).toISOString();
+      return report;
+    }
+
     const existingCursor = this.store.getCursor(connector.id);
     const since = resolveSince(mode, options, existingCursor?.lastEventAt ?? null, connector, now());
 
@@ -118,8 +135,6 @@ export class SyncEngine {
 
     let cursor = mode === "backfill" ? null : (existingCursor?.cursor ?? null);
     let latestEventAt = existingCursor?.lastEventAt ?? null;
-    const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
-
     try {
       for (let page = 0; page < maxPages; page += 1) {
         const result: SyncPage = await connector.fetch({
@@ -127,7 +142,7 @@ export class SyncEngine {
           cursor,
           timezone: options.timezone,
           mode,
-          limit: options.pageSize ?? DEFAULT_PAGE_SIZE,
+          limit: pageSize,
         });
         report.pages += 1;
         report.fetched += result.records.length;
