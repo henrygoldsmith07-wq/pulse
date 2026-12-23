@@ -28,7 +28,9 @@ import type { MetricRegistry } from "../metrics/registry.js";
 import { sourcesOf } from "../metrics/registry.js";
 import { scoreSource } from "../quality/score.js";
 import { welchTTest } from "../statistics/comparisons.js";
+import { mean, stdDev } from "../statistics/descriptive.js";
 import { pairedTPower, twoSampleTPower } from "../statistics/power.js";
+import { pairBlocks, summariseBlocks } from "./analysis.js";
 import { adaptiveEndDate } from "./calendar.js";
 import {
   assignmentDateForOutcome,
@@ -98,7 +100,7 @@ export type StoppingConfigInput = {
 // ---------------------------------------------------------------------------
 
 export interface FutilityDetails {
-  /** Observed standardised effect (Hedges' g) at decision time. */
+  /** Observed standardised effect at decision time — Hedges' g for an independent comparison, Cohen's d_z for paired block means. */
   observedEffect: number;
   /** Power of the planned final comparison given that effect. */
   conditionalPower: number;
@@ -223,27 +225,56 @@ function evaluateFutility(
   // condition — do not stop on a half-empty comparison.
   if (groupA.length < 2 || groupB.length < 2) return null;
 
-  const comparison = welchTTest(
-    groupA.map((observation) => observation.value),
-    groupB.map((observation) => observation.value),
-  );
-  if (comparison.insufficient || !Number.isFinite(comparison.effect.value)) return null;
-
-  // Score conditional power with the formula for the analysis the planned
-  // sample will actually run. A crossover with at least four scheduled blocks
-  // is analysed as paired block means (analysis.ts computeComparison), and its
-  // planned sample is a number of pairs — the two-sample formula understates
-  // its power by sqrt(2) in the non-centrality and can stop a run early as
-  // futile while it still had power to answer. A crossover with fewer than
-  // four blocks degrades to the independent analysis, so the two-sample
-  // formula stays the honest one there.
+  // Score conditional power with the formula and the effect size for the
+  // analysis the planned sample will actually run. A crossover with at least
+  // four scheduled blocks is analysed as paired block means (analysis.ts
+  // computeComparison), and its planned sample is a number of pairs — the
+  // two-sample formula understates its power by sqrt(2) in the non-centrality
+  // and can stop a run early as futile while it still had power to answer. The
+  // paired formula also needs the paired effect size: the between-subject
+  // Hedges' g is standardised by the spread of raw sessions, while the paired
+  // analysis standardises by the spread of the block-mean differences (d_z).
+  // With a stable personal baseline the two diverge — a crossover whose block
+  // pairs differ consistently can have a small g and a large d_z — so from two
+  // complete pairs on the futility rule scores the same d_z the final analysis
+  // will report. With only one complete pair there is no spread of differences
+  // to standardise by yet, so the between-subject g remains the only effect
+  // estimate available. A crossover with fewer than four blocks degrades to
+  // the independent analysis, so the two-sample formula and Hedges' g stay the
+  // honest ones there.
   const scheduledBlocks = new Set(
     assignments.filter((assignment) => assignment.condition !== null).map((assignment) => assignment.block),
   ).size;
   const paired = design.type === "crossover" && scheduledBlocks >= 4;
-  const conditionalPower = paired
-    ? pairedTPower(comparison.effect.value, plannedN, 0.05)
-    : twoSampleTPower(comparison.effect.value, plannedN, 0.05);
+  let observedEffect: number;
+  let conditionalPower: number;
+  if (paired) {
+    const blocks = summariseBlocks(groupA, groupB, assignments, design);
+    const { a, b } = pairBlocks(blocks);
+    if (a.length >= 2) {
+      const differences = a.map((value, index) => value - b[index]!);
+      const meanDifference = mean(differences);
+      const spread = stdDev(differences);
+      observedEffect =
+        spread === 0 ? (meanDifference === 0 ? 0 : Math.sign(meanDifference) * Infinity) : meanDifference / spread;
+    } else {
+      const comparison = welchTTest(
+        groupA.map((observation) => observation.value),
+        groupB.map((observation) => observation.value),
+      );
+      if (comparison.insufficient || !Number.isFinite(comparison.effect.value)) return null;
+      observedEffect = comparison.effect.value;
+    }
+    conditionalPower = pairedTPower(observedEffect, plannedN, 0.05);
+  } else {
+    const comparison = welchTTest(
+      groupA.map((observation) => observation.value),
+      groupB.map((observation) => observation.value),
+    );
+    if (comparison.insufficient || !Number.isFinite(comparison.effect.value)) return null;
+    observedEffect = comparison.effect.value;
+    conditionalPower = twoSampleTPower(observedEffect, plannedN, 0.05);
+  }
   if (conditionalPower >= rule.conditionalPowerFloor) return null;
 
   return {
@@ -254,7 +285,7 @@ function evaluateFutility(
       `sessions per condition — below the pre-registered floor of ${(rule.conditionalPowerFloor * 100).toFixed(0)}% — ` +
       `so reaching significance is effectively impossible. Stopping early on futility — inconclusive, not refuted.`,
     details: {
-      observedEffect: comparison.effect.value,
+      observedEffect,
       conditionalPower,
       plannedNPerGroup: plannedN,
       floor: rule.conditionalPowerFloor,
