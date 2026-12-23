@@ -603,7 +603,7 @@ function appendLagNote(summary: string, design: ExperimentDesign): string {
   return `${summary} Outcomes were paired to the assignment ${lag === 1 ? "the day before" : `${lag} days before`} they were recorded.`;
 }
 
-function summariseBlocks(
+export function summariseBlocks(
   groupA: readonly MetricObservation[],
   groupB: readonly MetricObservation[],
   effectiveAssignments: readonly Assignment[],
@@ -733,7 +733,7 @@ function achievedPowerFor(
  * pairs are used — an unmatched trailing block would import exactly the time
  * trend the crossover exists to remove.
  */
-function pairBlocks(blocks: ExperimentResult["blocks"]): { a: number[]; b: number[] } {
+export function pairBlocks(blocks: ExperimentResult["blocks"]): { a: number[]; b: number[] } {
   const a: number[] = [];
   const b: number[] = [];
   const byBlock = new Map<number, { condition: "A" | "B"; mean: number }>();

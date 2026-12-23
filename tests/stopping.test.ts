@@ -182,6 +182,46 @@ function sessionsOnFirstAssignedDays(
   return events;
 }
 
+/**
+ * Sessions on the first `count` assigned days, with a value per block: the
+ * block's base value plus alternating jitter so every block has the same
+ * within-block spread. Lets a test set the paired block means directly.
+ */
+function sessionsWithBlockValues(
+  d: ExperimentDesign,
+  count: number,
+  valueForBlock: (block: number, condition: "A" | "B") => number,
+  jitter = 0.01,
+): PulseEvent[] {
+  const events: PulseEvent[] = [];
+  const seenInBlock = new Map<number, number>();
+  let emitted = 0;
+  for (const assignment of d.assignments) {
+    if (assignment.condition === null) continue;
+    if (emitted >= count) break;
+    const index = seenInBlock.get(assignment.block) ?? 0;
+    seenInBlock.set(assignment.block, index + 1);
+    const base = valueForBlock(assignment.block, assignment.condition);
+    const value = index % 2 === 0 ? base + jitter : base - jitter;
+    emitted += 1;
+    events.push(
+      normaliseEvent(
+        {
+          source: "revise",
+          sourceEventId: `stopping-${assignment.date}`,
+          type: "revise.attempt",
+          category: "study",
+          occurredAt: `${assignment.date}T15:00:00Z`,
+          metrics: { accuracy: value, marks_awarded: Math.round(value * 10), marks_available: 10, response_ms: 120_000 },
+          attributes: { method: "practice" },
+        },
+        ctx,
+      ),
+    );
+  }
+  return events;
+}
+
 describe("pre-registration on the design", () => {
   it("stores no rules when stopping is not requested", () => {
     const design = designed(undefined);
@@ -233,6 +273,44 @@ describe("futility stopping", () => {
     const events = sessionsOnFirstAssignedDays(design, 14, 0.55, 0.5, 0.1);
     const stop = evaluateStopping(design, events, { registry, today: "2025-07-14", timezone: "UTC" });
     expect(stop).toBeNull();
+  });
+
+  it("scores a crossover's futility with the paired effect size, not the between-subject g", () => {
+    // A 24-day crossover with 3-day blocks has 8 blocks (4 pairs); by day 12
+    // two complete pairs are observed. The paired differences are consistent
+    // (0 and 0.2, d_z ≈ 0.71) while the between-subject spread is wide
+    // (g ≈ 0.24): paired power at 8 planned pairs is ~49% (above the 20%
+    // floor), while the between-subject g gives ~9% and would stop the run as
+    // futile. The run must continue.
+    const xDesign = {
+      ...design({ id: "x-paired-effect", startDate: "2025-07-01", endDate: "2025-07-24", minSamplePerCondition: 8, blockDays: 3 }),
+      stopping: { futility: { conditionalPowerFloor: 0.2, minSampleFraction: 0.5 } },
+    };
+    const events = sessionsWithBlockValues(xDesign, 12, (block, condition) => {
+      if (block < 2) return 0.9;
+      return condition === "A" ? 0.3 : 0.1;
+    });
+    const stop = evaluateStopping(xDesign, events, { registry, today: "2025-07-12", timezone: "UTC" });
+    expect(stop).toBeNull();
+  });
+
+  it("stops a crossover whose paired effect size is small even when the between-subject g looks large", () => {
+    // Two complete pairs whose differences disagree (0.5 and -0.2, d_z ≈ 0.30)
+    // while the between-subject spread is narrow (g ≈ 0.67): the paired formula
+    // at 8 planned pairs gives ~12% conditional power (below the 20% floor)
+    // while the between-subject g gives ~45% and would let a futile run
+    // continue. The run must stop.
+    const xDesign = {
+      ...design({ id: "x-paired-effect-stop", startDate: "2025-07-01", endDate: "2025-07-24", minSamplePerCondition: 8, blockDays: 3 }),
+      stopping: { futility: { conditionalPowerFloor: 0.2, minSampleFraction: 0.5 } },
+    };
+    const events = sessionsWithBlockValues(xDesign, 12, (block, condition) => {
+      if (block < 2) return condition === "A" ? 0.9 : 0.4;
+      return condition === "A" ? 0.4 : 0.6;
+    });
+    const stop = evaluateStopping(xDesign, events, { registry, today: "2025-07-12", timezone: "UTC" });
+    expect(stop).not.toBeNull();
+    expect(stop!.rule).toBe("futility");
   });
 
   it("still stops an independent design whose conditional power is below the floor", () => {
