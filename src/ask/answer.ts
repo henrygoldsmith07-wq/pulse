@@ -11,11 +11,11 @@
 
 import type { PulseEvent } from "../events/schema.js";
 import type { MetricRegistry } from "../metrics/registry.js";
-import { dailySeries, groupByAttribute, observationsFor, timeBucket } from "../metrics/compute.js";
+import { clusterBySitting, dailySeries, groupByAttribute, observationsFor, timeBucket } from "../metrics/compute.js";
 import { analyseTrend } from "../timeseries/trend.js";
 import { summariseStreaks } from "../timeseries/baseline.js";
 import { mean, round, summarise } from "../statistics/descriptive.js";
-import { compareGroups } from "../statistics/comparisons.js";
+import { kruskalWallis, mannWhitneyU, welchTTest } from "../statistics/comparisons.js";
 import type { Finding } from "../discovery/finding.js";
 import type { Recommendation } from "../recommendations/rank.js";
 import type { Hypothesis } from "../hypotheses/tracker.js";
@@ -244,7 +244,32 @@ function answerBestTime(context: AskContext, parse: ParsedQuestion, base: Base):
 
   const best = ranked[0]!;
   const rest = observations.filter((observation) => timeBucket(observation.localMinutes) !== best.key).map((o) => o.value);
-  const comparison = compareGroups(best.values, rest);
+
+  // Discovery's time-of-day safeguard, applied here so Ask cannot claim more
+  // than the engine would publish for the same question:
+  //  1. the winner is chosen from the data, so a selection-free Kruskal-Wallis
+  //     omnibus across every part of the day runs first;
+  //  2. the contrast runs on sitting-level cluster means, not raw sessions —
+  //     a dozen reviews in one sitting are one observation, not twelve;
+  //  3. the p-value pays a Bonferroni price for the number of parts of the day
+  //     that could have won.
+  const omnibus = kruskalWallis(usable.map(([, values]) => values));
+  const bestObservations = observations.filter((observation) => timeBucket(observation.localMinutes) === best.key);
+  const restObservations = observations.filter((observation) => timeBucket(observation.localMinutes) !== best.key);
+  const clusteredBest = clusterBySitting(bestObservations).values;
+  const clusteredRest = clusterBySitting(restObservations).values;
+  const comparison =
+    clusteredBest.length >= 15 && clusteredRest.length >= 15
+      ? welchTTest(clusteredBest, clusteredRest)
+      : mannWhitneyU(clusteredBest, clusteredRest);
+  const correctedP = Number.isFinite(comparison.pValue) ? Math.min(1, comparison.pValue * usable.length) : NaN;
+  const omnibusPasses = Number.isFinite(omnibus.pValue) && omnibus.pValue <= 0.05;
+
+  const reading = !omnibusPasses
+    ? `Across the ${usable.length} parts of the day the groups are not distinguishable overall (omnibus p = ${Number.isFinite(omnibus.pValue) ? round(omnibus.pValue, 3) : "n/a"}), so that peak is within the range chance could produce.`
+    : comparison.insufficient
+      ? "The difference is not large enough relative to the noise to call it real."
+      : `That gap is ${correctedP < 0.05 ? "unlikely to be chance" : "within the range chance could produce"} after correcting for having compared ${usable.length} parts of the day (omnibus p = ${round(omnibus.pValue, 3)}, corrected p = ${round(correctedP, 3)}, ${comparison.effect.label}).`;
 
   const supporting = context.findings.filter(
     (finding) => finding.tags.includes("time-of-day") && finding.metricIds.includes(metricId),
@@ -252,9 +277,7 @@ function answerBestTime(context: AskContext, parse: ParsedQuestion, base: Base):
 
   const statement = [
     `Your ${definition.name.toLowerCase()} is highest in the ${best.key.replace(/-/g, " ")} (${formatValue(best.mean, definition.format)} across ${best.n} sessions), against ${formatValue(mean(rest), definition.format)} at other times.`,
-    comparison.insufficient
-      ? "The difference is not large enough relative to the noise to call it real."
-      : `That gap is ${comparison.pValue < 0.05 ? "unlikely to be chance" : "within the range chance could produce"} (p = ${round(comparison.pValue, 3)}, ${comparison.effect.label}).`,
+    reading,
     "This is an observed pattern in when you happened to work, not proof that the time itself is responsible.",
   ].join(" ");
 
@@ -262,9 +285,16 @@ function answerBestTime(context: AskContext, parse: ParsedQuestion, base: Base):
     ...base,
     statement,
     findings: supporting,
-    evidence: [{ description: `${observations.length} timed sessions across ${ranked.length} parts of the day`, sampleSize: observations.length, metricIds: [metricId] }],
+    evidence: [
+      {
+        description: `${observations.length} timed sessions across ${ranked.length} parts of the day (${clusteredBest.length + clusteredRest.length} independent sitting clusters)`,
+        sampleSize: clusteredBest.length + clusteredRest.length,
+        metricIds: [metricId],
+      },
+    ],
     caveats: [
       "Sessions at different times may also differ in what you were working on and how tired you were.",
+      "The contrast runs on sitting-level cluster means, and the winning part of the day pays a correction for having been chosen from the results.",
       ...(comparison.insufficient ? [comparison.insufficient] : []),
     ],
   };

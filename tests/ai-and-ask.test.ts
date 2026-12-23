@@ -12,8 +12,11 @@ import { factsFromExperiment, factsFromFinding, mergeFacts } from "../src/ai/fac
 import { buildNarrativeRequest } from "../src/ui/panels/AskPanel.js";
 import { maskAttributeValues, sanitiseFreeText } from "../src/privacy/redaction.js";
 import { parseQuestion } from "../src/ask/intents.js";
-import { askWithClassifier } from "../src/ask/answer.js";
+import { ask, askWithClassifier } from "../src/ask/answer.js";
 import type { ClassifierClient } from "../src/ask/classifier.js";
+import { normaliseEvent, type NormaliseContext } from "../src/events/normalise.js";
+import { addDays } from "../src/events/time.js";
+import type { PulseEvent } from "../src/events/schema.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
 import { createSyntheticPulse } from "../src/synthetic/harness.js";
 import type { Pulse } from "../src/pulse.js";
@@ -205,6 +208,79 @@ describe("question parsing", () => {
     const parsed = parseQuestion("What is the airspeed velocity of an unladen swallow?", registry);
     expect(parsed.intent).toBe("unknown");
     expect(parsed.parseConfidence).toBe(0);
+  });
+});
+
+function timedAccuracyEvent(sourceEventId: string, date: string, hour: number, accuracy: number): PulseEvent {
+  const ctx: NormaliseContext = {
+    connectorId: "revise",
+    connectorVersion: "1.0.0",
+    syncId: "sync-ask-best-time",
+    ingestMode: "synthetic",
+    timezone: "UTC",
+    now: () => Date.parse("2025-08-20T12:00:00Z"),
+  };
+  return normaliseEvent(
+    {
+      source: "revise",
+      sourceEventId,
+      type: "revise.attempt",
+      category: "study",
+      occurredAt: `${date}T${String(hour).padStart(2, "0")}:00:00Z`,
+      metrics: { accuracy, marks_awarded: Math.round(accuracy * 10), marks_available: 10, response_ms: 120_000 },
+      attributes: { method: "practice" },
+    },
+    ctx,
+  );
+}
+
+describe("Ask Pulse best-time safeguard", () => {
+  it("does not let repeated sessions in one sitting carry a best-time claim", () => {
+    // One morning sitting of ten high reviews and one afternoon sitting of ten
+    // low reviews: raw sessions would treat each sitting as ten independent
+    // observations and call the gap significant. On sitting-level cluster
+    // means, with the correction for picking the best part of the day, it is
+    // not a difference Pulse will call real.
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      const morning = day === 0 ? 0.9 : 0.6;
+      const afternoon = day === 1 ? 0.3 : 0.6;
+      const morningRepeats = day === 0 ? 10 : 1;
+      const afternoonRepeats = day === 1 ? 10 : 1;
+      for (let i = 0; i < morningRepeats; i += 1) events.push(timedAccuracyEvent(`m-${day}-${i}`, date, 9, morning));
+      for (let i = 0; i < afternoonRepeats; i += 1) events.push(timedAccuracyEvent(`a-${day}-${i}`, date, 14, afternoon));
+    }
+
+    const answer = ask("When do I revise most effectively?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("best-time");
+    expect(answer.declined).toBe(false);
+    expect(answer.statement).toMatch(/highest in the/);
+    expect(answer.statement).not.toMatch(/unlikely to be chance/);
+    expect(answer.statement).toMatch(/within the range chance could produce|not distinguishable overall/);
+    expect(answer.statement).toMatch(/correcting for having compared 2 parts of the day|omnibus/);
+    // The sample is independent sitting clusters, not the 60 raw sessions.
+    expect(answer.evidence[0]!.sampleSize).toBe(42);
+    expect(answer.caveats.join(" ")).toMatch(/sitting-level cluster means/);
+  });
+
+  it("still calls a consistent sitting-level difference real", () => {
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      const jitter = day % 2 === 0 ? 0.03 : -0.03;
+      events.push(timedAccuracyEvent(`m-${day}`, date, 9, 0.85 + jitter));
+      events.push(timedAccuracyEvent(`a-${day}`, date, 14, 0.55 - jitter));
+    }
+
+    const answer = ask("When do I revise most effectively?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("best-time");
+    expect(answer.statement).toMatch(/unlikely to be chance/);
+    expect(answer.statement).toMatch(/corrected p/);
+    expect(answer.statement).toMatch(/not proof that the time itself is responsible/);
+    expect(answer.evidence[0]!.sampleSize).toBe(42);
   });
 });
 
