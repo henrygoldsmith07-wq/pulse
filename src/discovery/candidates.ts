@@ -447,8 +447,12 @@ function compareBestGroupAgainstRest(
   labels: { a: (index: number) => string; b: string },
   minRestObservations: number,
 ): EvaluatedCandidate | { skipped: string } {
-  const values = groups.map((group) => group.map((observation) => observation.value));
-  const omnibus = kruskalWallis(values);
+  // The omnibus is the gate the contrast has to pass, so it must rest on the
+  // same independent unit as the contrast: sitting-level cluster means, not
+  // raw sessions. A dozen reviews in one sitting would otherwise count as
+  // twelve observations in the gate and let a pseudo-replicated group pass it.
+  const clustered = groups.map((group) => clusterBySitting(group).values);
+  const omnibus = kruskalWallis(clustered);
   if (omnibus.insufficient) return { skipped: omnibus.insufficient };
   if (!Number.isFinite(omnibus.pValue)) return { skipped: "The group comparison could not be evaluated." };
   if (omnibus.pValue > OMNIBUS_ALPHA) {
@@ -461,8 +465,8 @@ function compareBestGroupAgainstRest(
   }
 
   let bestIndex = 0;
-  for (let i = 1; i < values.length; i += 1) {
-    if (mean(values[i]!) > mean(values[bestIndex]!)) bestIndex = i;
+  for (let i = 1; i < clustered.length; i += 1) {
+    if (mean(clustered[i]!) > mean(clustered[bestIndex]!)) bestIndex = i;
   }
   const best = groups[bestIndex]!;
   const rest = groups.flatMap((group, index) => (index === bestIndex ? [] : group));
@@ -495,7 +499,7 @@ function compareBestGroupAgainstRest(
     clusterCountA: daysA,
     clusterCountB: daysB,
     observationCount: best.length + rest.length,
-    relativeDifference: relativeDiff(mean(best.map((observation) => observation.value)), mean(rest.map((observation) => observation.value))),
+    relativeDifference: relativeDiff(comparison.meanA, comparison.meanB),
     selection: {
       groupsSearched: groups.length,
       omnibusPValue: omnibus.pValue,

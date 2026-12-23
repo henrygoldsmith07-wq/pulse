@@ -12,7 +12,7 @@
 import type { PulseEvent } from "../events/schema.js";
 import { addDays } from "../events/time.js";
 import type { MetricRegistry } from "../metrics/registry.js";
-import { clusterBySitting, dailySeries, groupByAttribute, observationsFor, timeBucket } from "../metrics/compute.js";
+import { clusterBySitting, dailySeries, groupByAttribute, observationsFor, timeBucket, type MetricObservation } from "../metrics/compute.js";
 import { analyseTrend } from "../timeseries/trend.js";
 import { summariseStreaks } from "../timeseries/baseline.js";
 import { mean, round, summarise } from "../statistics/descriptive.js";
@@ -229,19 +229,22 @@ function answerBestTime(context: AskContext, parse: ParsedQuestion, base: Base):
     );
   }
 
-  const buckets = new Map<string, number[]>();
+  const buckets = new Map<string, MetricObservation[]>();
   for (const observation of observations) {
     const key = timeBucket(observation.localMinutes);
     const bucket = buckets.get(key);
-    if (bucket) bucket.push(observation.value);
-    else buckets.set(key, [observation.value]);
+    if (bucket) bucket.push(observation);
+    else buckets.set(key, [observation]);
   }
-  const usable = [...buckets.entries()].filter(([, values]) => values.length >= 8);
+  const usable = [...buckets.entries()].filter(([, items]) => items.length >= 8);
   if (usable.length < 2) return decline(base, "Your sessions are concentrated in one part of the day, so there is nothing to compare.");
 
   const ranked = usable
-    .map(([key, values]) => ({ key, n: values.length, mean: mean(values), values }))
-    .sort((a, b) => (definition.direction === "lower-better" ? a.mean - b.mean : b.mean - a.mean));
+    .map(([key, items]) => {
+      const clusters = clusterBySitting(items).values;
+      return { key, n: items.length, mean: mean(items.map((o) => o.value)), clusterMean: mean(clusters), clusters };
+    })
+    .sort((a, b) => (definition.direction === "lower-better" ? a.clusterMean - b.clusterMean : b.clusterMean - a.clusterMean));
 
   const best = ranked[0]!;
   const rest = observations.filter((observation) => timeBucket(observation.localMinutes) !== best.key).map((o) => o.value);
@@ -249,12 +252,14 @@ function answerBestTime(context: AskContext, parse: ParsedQuestion, base: Base):
   // Discovery's time-of-day safeguard, applied here so Ask cannot claim more
   // than the engine would publish for the same question:
   //  1. the winner is chosen from the data, so a selection-free Kruskal-Wallis
-  //     omnibus across every part of the day runs first;
+  //     omnibus across every part of the day runs first — on sitting-level
+  //     cluster means, the same independent unit the contrast uses, so a dozen
+  //     reviews in one sitting cannot carry the gate;
   //  2. the contrast runs on sitting-level cluster means, not raw sessions —
   //     a dozen reviews in one sitting are one observation, not twelve;
   //  3. the p-value pays a Bonferroni price for the number of parts of the day
   //     that could have won.
-  const omnibus = kruskalWallis(usable.map(([, values]) => values));
+  const omnibus = kruskalWallis(ranked.map((row) => row.clusters));
   const bestObservations = observations.filter((observation) => timeBucket(observation.localMinutes) === best.key);
   const restObservations = observations.filter((observation) => timeBucket(observation.localMinutes) !== best.key);
   const clusteredBest = clusterBySitting(bestObservations).values;
