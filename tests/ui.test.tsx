@@ -1010,6 +1010,15 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("keeps the inspector's lag table inside a horizontal scroll container", () => {
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Inspector" }));
+    const table = screen.getByRole("table", { name: /Multiple-testing-adjusted forward lag results/ });
+    expect(table.parentElement?.className).toContain("inspector__table-scroll");
+    cleanup();
+  });
+
   it("never shows a causal claim for an observational finding", () => {
     render(<App pulse={pulse} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
