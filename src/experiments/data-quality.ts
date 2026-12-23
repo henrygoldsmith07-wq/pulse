@@ -1,6 +1,6 @@
 import { observationsFor } from "../metrics/compute.js";
 import type { MetricRegistry } from "../metrics/registry.js";
-import type { Assignment, ExperimentDesign } from "./design.js";
+import { assignmentDateForOutcome, type Assignment, type ExperimentDesign } from "./design.js";
 import type { PulseEvent } from "../events/schema.js";
 
 export const MISSING_DATA_REASONS = [
@@ -79,10 +79,15 @@ export function detectInvalidExperimentDays(
   registry: MetricRegistry,
 ): InvalidExperimentDay[] {
   const observations = observationsFor(events, registry.require(design.targetMetricId));
+  // An outcome dated X reflects the assignment of X - lag (P1 #11), the same
+  // pairing the analysis and stopping rules use. Comparing the landing date
+  // to the assignment date would shift every missing day by the lag: a
+  // next-morning outcome would leave its assignment day looking unmeasured
+  // while the day it landed on looked measured.
   const measuredDates = new Set(
     observations
-      .filter((observation) => observation.localDate >= design.startDate && observation.localDate <= design.endDate)
-      .map((observation) => observation.localDate),
+      .map((observation) => assignmentDateForOutcome(design, observation.localDate))
+      .filter((date) => date >= design.startDate && date <= design.endDate),
   );
 
   return design.assignments

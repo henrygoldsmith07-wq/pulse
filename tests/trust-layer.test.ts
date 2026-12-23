@@ -95,6 +95,23 @@ function experimentDesign(): ExperimentDesign {
   };
 }
 
+function accuracyRegistry(): MetricRegistry {
+  return new MetricRegistry().register({
+    id: "study.accuracy",
+    name: "Accuracy",
+    description: "Study accuracy",
+    category: "study",
+    source: "revise",
+    eventTypes: ["revise.attempt"],
+    metricKey: "accuracy",
+    unit: "percent",
+    aggregation: "mean",
+    direction: "higher-better",
+    role: "outcome",
+    minSampleForInsight: 1,
+  });
+}
+
 describe("Pulse evidence trust layer", () => {
   it("schedules contradicted claims ahead of fresh and stable claims", () => {
     const queue = buildReplicationSchedule(
@@ -110,26 +127,38 @@ describe("Pulse evidence trust layer", () => {
   });
 
   it("flags assigned experiment days with an explicit missing-data classification", () => {
-    const registry = new MetricRegistry().register({
-      id: "study.accuracy",
-      name: "Accuracy",
-      description: "Study accuracy",
-      category: "study",
-      source: "revise",
-      eventTypes: ["revise.attempt"],
-      metricKey: "accuracy",
-      unit: "percent",
-      aggregation: "mean",
-      direction: "higher-better",
-      role: "outcome",
-      minSampleForInsight: 1,
-    });
-
-    const invalidDays = detectInvalidExperimentDays(experimentDesign(), [event("2025-07-01")], registry);
+    const invalidDays = detectInvalidExperimentDays(experimentDesign(), [event("2025-07-01")], accuracyRegistry());
 
     expect(invalidDays).toEqual([
       { date: "2025-07-02", condition: "B", reason: "missing-measurement", defaultClassification: "connector-gap" },
     ]);
+  });
+
+  it("pairs lagged outcomes to their assignment day when flagging missing days", () => {
+    // A next-morning outcome dated X reflects the assignment of X - 1: the
+    // outcome for 07-01 lands on 07-02 and the outcome for 07-02 lands on
+    // 07-03, after the stored window. Neither assignment day is missing.
+    const design = { ...experimentDesign(), outcomeLagDays: 1 };
+    const invalidDays = detectInvalidExperimentDays(design, [event("2025-07-02"), event("2025-07-03")], accuracyRegistry());
+    expect(invalidDays).toEqual([]);
+  });
+
+  it("flags the assignment day whose lagged outcome never arrived, not the day before", () => {
+    // Only 07-01's outcome arrived (on 07-02); 07-02's outcome (due 07-03)
+    // never did. The missing day is 07-02, not 07-01.
+    const design = { ...experimentDesign(), outcomeLagDays: 1 };
+    const invalidDays = detectInvalidExperimentDays(design, [event("2025-07-02")], accuracyRegistry());
+    expect(invalidDays).toEqual([
+      { date: "2025-07-02", condition: "B", reason: "missing-measurement", defaultClassification: "connector-gap" },
+    ]);
+  });
+
+  it("does not count an outcome dated before the first assignment as measuring it", () => {
+    // With a one-day lag, an outcome dated 07-01 reflects the day before the
+    // run, so neither assignment day has its own measurement.
+    const design = { ...experimentDesign(), outcomeLagDays: 1 };
+    const invalidDays = detectInvalidExperimentDays(design, [event("2025-07-01")], accuracyRegistry());
+    expect(invalidDays.map((day) => day.date)).toEqual(["2025-07-01", "2025-07-02"]);
   });
 
   it("keeps source reliability separate from unattributed device reliability", () => {
