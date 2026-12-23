@@ -223,6 +223,45 @@ describe("futility stopping", () => {
     expect(stop).toBeNull();
   });
 
+  it("scores a crossover's conditional power with the paired formula, not the two-sample one", () => {
+    // A 28-day crossover with 7-day blocks is analysed as paired block means
+    // (analysis.ts), and its planned sample is a number of pairs. At g ≈ 0.44
+    // and 8 planned pairs the paired conditional power is 21.5% — above the
+    // 20% floor — while the two-sample formula says 13.4% and would stop the
+    // run as futile. The run must continue.
+    const design = designed({ futility: {} });
+    const events = sessionsOnFirstAssignedDays(design, 14, 0.55, 0.5, 0.1);
+    const stop = evaluateStopping(design, events, { registry, today: "2025-07-14", timezone: "UTC" });
+    expect(stop).toBeNull();
+  });
+
+  it("still stops an independent design whose conditional power is below the floor", () => {
+    // Same data and planned sample on an A/B design: the final analysis is
+    // two-sample, so the two-sample formula is the honest one and the run stops.
+    const abDesign = {
+      ...design({ id: "ab-run", startDate: "2025-07-01", endDate: "2025-07-28", minSamplePerCondition: 8, type: "ab" }),
+      stopping: { futility: { conditionalPowerFloor: 0.2, minSampleFraction: 0.5 } },
+    };
+    const events = sessionsOnFirstAssignedDays(abDesign, 14, 0.55, 0.5, 0.1);
+    const stop = evaluateStopping(abDesign, events, { registry, today: "2025-07-14", timezone: "UTC" });
+    expect(stop).not.toBeNull();
+    expect(stop!.rule).toBe("futility");
+  });
+
+  it("uses the two-sample formula for a crossover too short to pair", () => {
+    // A 21-day crossover with 7-day blocks has only three blocks, so the final
+    // analysis degrades to the independent comparison; the paired formula
+    // would overstate its power. Same data, below the floor on the honest one.
+    const shortDesign = {
+      ...design({ id: "short-x", startDate: "2025-07-01", endDate: "2025-07-21", minSamplePerCondition: 8 }),
+      stopping: { futility: { conditionalPowerFloor: 0.2, minSampleFraction: 0.5 } },
+    };
+    const events = sessionsOnFirstAssignedDays(shortDesign, 14, 0.55, 0.5, 0.1);
+    const stop = evaluateStopping(shortDesign, events, { registry, today: "2025-07-14", timezone: "UTC" });
+    expect(stop).not.toBeNull();
+    expect(stop!.rule).toBe("futility");
+  });
+
   it("does not stop on early noise — the sample fraction gate", () => {
     const design = designed({ futility: {} });
     // Only 3 of the planned 16 sessions observed: far below the 50% gate.
