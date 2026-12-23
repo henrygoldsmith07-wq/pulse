@@ -147,6 +147,12 @@
   margin-top: 1rem;
 }
 
+/* The lag table has six columns and cannot shrink below its content; on a
+   narrow screen it scrolls inside the card instead of widening the page. */
+.inspector__table-scroll {
+  overflow-x: auto;
+}
+
 .inspector__details summary {
   cursor: pointer;
   font-weight: 700;

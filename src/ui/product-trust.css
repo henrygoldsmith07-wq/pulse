@@ -235,6 +235,7 @@
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 12px;
+  min-width: 0;
   padding: 1rem;
 }
 

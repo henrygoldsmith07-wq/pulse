@@ -334,31 +334,33 @@ function InspectorReport({ report }: { report: StatisticalInspection }): React.J
             Positive lags test whether the exposure comes before the outcome. Precedence is informative, but it does not establish causation.
           </p>
           {report.primary.lags.length ? (
-            <table>
-              <caption className="visually-hidden">Multiple-testing-adjusted forward lag results</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Lag</th>
-                  <th scope="col">Paired days</th>
-                  <th scope="col">Spearman r</th>
-                  <th scope="col">Raw p</th>
-                  <th scope="col">Adjusted p</th>
-                  <th scope="col">Result</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.primary.lags.map((lag) => (
-                  <tr key={lag.lagDays}>
-                    <th scope="row">{lag.lagDays === 0 ? "Same day" : `+${lag.lagDays} day(s)`}</th>
-                    <td>{lag.n}</td>
-                    <td>{format(lag.r)}</td>
-                    <td>{format(lag.pValue, 3)}</td>
-                    <td>{format(lag.adjustedP, 3)}</td>
-                    <td>{lag.significant ? "Survives correction" : "Does not survive correction"}</td>
+            <div className="inspector__table-scroll">
+              <table>
+                <caption className="visually-hidden">Multiple-testing-adjusted forward lag results</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Lag</th>
+                    <th scope="col">Paired days</th>
+                    <th scope="col">Spearman r</th>
+                    <th scope="col">Raw p</th>
+                    <th scope="col">Adjusted p</th>
+                    <th scope="col">Result</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {report.primary.lags.map((lag) => (
+                    <tr key={lag.lagDays}>
+                      <th scope="row">{lag.lagDays === 0 ? "Same day" : `+${lag.lagDays} day(s)`}</th>
+                      <td>{lag.n}</td>
+                      <td>{format(lag.r)}</td>
+                      <td>{format(lag.pValue, 3)}</td>
+                      <td>{format(lag.adjustedP, 3)}</td>
+                      <td>{lag.significant ? "Survives correction" : "Does not survive correction"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <p className="empty">No tested lag has enough paired days.</p>
           )}
