@@ -28,7 +28,7 @@ import type { MetricRegistry } from "../metrics/registry.js";
 import { sourcesOf } from "../metrics/registry.js";
 import { scoreSource } from "../quality/score.js";
 import { welchTTest } from "../statistics/comparisons.js";
-import { twoSampleTPower } from "../statistics/power.js";
+import { pairedTPower, twoSampleTPower } from "../statistics/power.js";
 import { adaptiveEndDate } from "./calendar.js";
 import {
   assignmentDateForOutcome,
@@ -187,7 +187,7 @@ export function evaluateStopping(
   }
 
   if (config.futility) {
-    const stop = evaluateFutility(design, config.futility, groupA, groupB, today);
+    const stop = evaluateFutility(design, config.futility, groupA, groupB, assignments, today);
     if (stop) return stop;
   }
   if (config.adherence) {
@@ -213,6 +213,7 @@ function evaluateFutility(
   rule: FutilityRuleConfig,
   groupA: readonly MetricObservation[],
   groupB: readonly MetricObservation[],
+  assignments: readonly Assignment[],
   today: string,
 ): StopDecision | null {
   const plannedN = design.minSamplePerCondition;
@@ -228,7 +229,21 @@ function evaluateFutility(
   );
   if (comparison.insufficient || !Number.isFinite(comparison.effect.value)) return null;
 
-  const conditionalPower = twoSampleTPower(comparison.effect.value, plannedN, 0.05);
+  // Score conditional power with the formula for the analysis the planned
+  // sample will actually run. A crossover with at least four scheduled blocks
+  // is analysed as paired block means (analysis.ts computeComparison), and its
+  // planned sample is a number of pairs — the two-sample formula understates
+  // its power by sqrt(2) in the non-centrality and can stop a run early as
+  // futile while it still had power to answer. A crossover with fewer than
+  // four blocks degrades to the independent analysis, so the two-sample
+  // formula stays the honest one there.
+  const scheduledBlocks = new Set(
+    assignments.filter((assignment) => assignment.condition !== null).map((assignment) => assignment.block),
+  ).size;
+  const paired = design.type === "crossover" && scheduledBlocks >= 4;
+  const conditionalPower = paired
+    ? pairedTPower(comparison.effect.value, plannedN, 0.05)
+    : twoSampleTPower(comparison.effect.value, plannedN, 0.05);
   if (conditionalPower >= rule.conditionalPowerFloor) return null;
 
   return {
