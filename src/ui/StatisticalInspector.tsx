@@ -288,6 +288,10 @@ function InspectorReport({ report }: { report: StatisticalInspection }): React.J
             <dd>{correlation ? `${format(correlation.r)} · p ${format(correlation.pValue, 3)}` : "Not estimable"}</dd>
           </div>
           <div>
+            <dt>Dependence-widened p</dt>
+            <dd>{report.correction.dependenceWidened ? format(report.correction.dependenceWidenedP, 3) : "Not applied"}</dd>
+          </div>
+          <div>
             <dt>Corrected p-value</dt>
             <dd>{Number.isFinite(report.correction.adjustedP) ? format(report.correction.adjustedP, 3) : "—"}</dd>
           </div>
@@ -343,6 +347,7 @@ function InspectorReport({ report }: { report: StatisticalInspection }): React.J
                     <th scope="col">Paired days</th>
                     <th scope="col">Spearman r</th>
                     <th scope="col">Raw p</th>
+                    <th scope="col">Dependence-widened p</th>
                     <th scope="col">Adjusted p</th>
                     <th scope="col">Result</th>
                   </tr>
@@ -354,6 +359,7 @@ function InspectorReport({ report }: { report: StatisticalInspection }): React.J
                       <td>{lag.n}</td>
                       <td>{format(lag.r)}</td>
                       <td>{format(lag.pValue, 3)}</td>
+                      <td>{format(lag.dependenceWidenedP, 3)}</td>
                       <td>{format(lag.adjustedP, 3)}</td>
                       <td>{lag.significant ? "Survives correction" : "Does not survive correction"}</td>
                     </tr>

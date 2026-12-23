@@ -23,7 +23,7 @@ import { gradeConfidence } from "../statistics/confidence.js";
 import { causalityCaveat } from "../statistics/confidence.js";
 import { magnitudeForD, type EffectSize } from "../statistics/effects.js";
 import { isAdequatelyPowered } from "../statistics/power.js";
-import { effectiveSampleSize, widenTwoSidedPForDependence } from "../statistics/robustness.js";
+import { AR_WIDEN_LAG1_RHO, effectiveSampleSize, widenTwoSidedPForDependence } from "../statistics/robustness.js";
 import { autocorrelationControl, effectStability, outlierSensitivity } from "../statistics/safeguards.js";
 import type { SourceQuality } from "../quality/score.js";
 import { qualityForSources } from "../quality/score.js";
@@ -49,15 +49,6 @@ import { negativeOutcomeCheck } from "./rigour.js";
 import { phrase, proposeNextAction } from "./phrasing.js";
 import { checkHoldout, checkReplication } from "./holdout.js";
 import { agreementLimitationsFor, type SourceAgreementReport } from "./source-agreement.js";
-
-/**
- * Lag-1 autocorrelation above which nominal p-values are treated as
- * anti-conservative and widened by the ESS inflation factor before family
- * correction. At rho ≤ 0.5 the inflation factor stays within the noise of
- * the ESS estimate itself, so no widening is applied — ordinary weakly
- * autocorrelated data keeps exactly the behaviour it always had.
- */
-const AR_WIDEN_LAG1_RHO = 0.5;
 
 export interface DiscoveryOptions {
   registry: MetricRegistry;

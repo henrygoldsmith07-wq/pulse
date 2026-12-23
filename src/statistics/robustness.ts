@@ -127,6 +127,18 @@ export function effectiveSampleSize(
 }
 
 /**
+ * Lag-1 autocorrelation above which nominal p-values are treated as
+ * anti-conservative and widened by the ESS inflation factor before family
+ * correction. At rho ≤ 0.5 the inflation factor stays within the noise of
+ * the ESS estimate itself, so no widening is applied — ordinary weakly
+ * autocorrelated data keeps exactly the behaviour it always had.
+ *
+ * Shared by discovery (engine.ts) and the statistical inspector so the two
+ * surfaces cannot disagree about when a series is dependent enough to widen.
+ */
+export const AR_WIDEN_LAG1_RHO = 0.5;
+
+/**
  * Widens a two-sided p-value for the standard error that serial dependence
  * inflates.
  *
