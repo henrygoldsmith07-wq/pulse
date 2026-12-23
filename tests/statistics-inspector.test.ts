@@ -90,6 +90,11 @@ function registry(): MetricRegistry {
   return new MetricRegistry().registerAll([outcomeDefinition, exposureDefinition, negativeControlDefinition]);
 }
 
+function eventWith(index: number, outcome: number, exposure: number): PulseEvent {
+  const base = event(index);
+  return { ...base, metrics: { ...base.metrics, outcome, exposure } };
+}
+
 describe("user-controlled statistical inspector", () => {
   it("reports the selected pair, controls, holdout and robustness diagnostics", () => {
     const report = buildStatisticalInspection(
@@ -170,6 +175,52 @@ describe("user-controlled statistical inspector", () => {
     expect(report.robustness.timestamps.uncertainDays).toBe(1);
     expect(report.robustness.timestamps.excludedDays).toBe(1);
     expect(report.checks.find((check) => check.id === "timestamps")?.summary).toMatch(/Excluded 1/);
+  });
+
+  it("widens p-values for serial dependence before the family correction", () => {
+    // A smooth, strongly autocorrelated outcome (lag-1 rho ≈ 0.95) paired with
+    // a moderately correlated exposure: the raw Spearman p is below 0.05, but
+    // the outcome series carries only a few independent observations, so the
+    // honest p — the same widening discovery applies — is far above 0.05.
+    const events = Array.from({ length: 30 }, (_, index) =>
+      eventWith(
+        index,
+        50 + 0.6 * index + 3 * Math.sin(index * 0.7) + ((index * 5) % 3) * 0.5,
+        index + 12 * Math.sin(index * 0.9) + ((index * 7) % 5) * 2,
+      ),
+    );
+    const report = buildStatisticalInspection(
+      { events, registry: registry() },
+      { outcomeMetricId: outcomeDefinition.id, exposureMetricId: exposureDefinition.id },
+    );
+
+    expect(report.primary.autocorrelation?.effectiveSampleSize).toBeLessThan(10);
+    expect(report.correction.dependenceWidened).toBe(true);
+    expect(report.correction.rawP).toBeLessThan(0.05);
+    expect(report.correction.dependenceWidenedP).toBeGreaterThan(report.correction.rawP);
+    expect(report.correction.dependenceWidenedP).toBeGreaterThan(0.05);
+    expect(report.correction.adjustedP).toBeGreaterThan(0.05);
+    expect(report.correction.significant).toBe(false);
+    expect(report.checks.find((check) => check.id === "autocorrelation")?.detail).toMatch(/widened/);
+    expect(report.checks.find((check) => check.id === "multiple-testing")?.summary).toMatch(/does not survive/);
+    const sameDay = report.primary.lags.find((lag) => lag.lagDays === 0);
+    expect(sameDay?.dependenceWidenedP).toBeGreaterThan(sameDay?.pValue ?? 0);
+  });
+
+  it("does not widen p-values when the outcome series is not strongly autocorrelated", () => {
+    // Alternating outcome: lag-1 rho is negative, so the series carries at
+    // least its nominal information and the raw p is already the honest one.
+    const events = Array.from({ length: 30 }, (_, index) =>
+      eventWith(index, 50 + (index % 2) * 2 + ((index * 7) % 5) * 0.3, index),
+    );
+    const report = buildStatisticalInspection(
+      { events, registry: registry() },
+      { outcomeMetricId: outcomeDefinition.id, exposureMetricId: exposureDefinition.id },
+    );
+
+    expect(report.correction.dependenceWidened).toBe(false);
+    expect(report.correction.dependenceWidenedP).toBe(report.correction.rawP);
+    expect(report.checks.find((check) => check.id === "autocorrelation")?.detail).toMatch(/not widened/);
   });
 
   it("returns honest not-available diagnostics for a thin series", () => {

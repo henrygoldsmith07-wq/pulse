@@ -21,6 +21,7 @@ import type { SourceQuality } from "../quality/score.js";
 import { crossCorrelate, type CrossCorrelationResult } from "../timeseries/lag.js";
 import { pearson, spearman, type CorrelationResult } from "./correlation.js";
 import { mean, median, variance } from "./descriptive.js";
+import { AR_WIDEN_LAG1_RHO, widenTwoSidedPForDependence } from "./robustness.js";
 import {
   autocorrelationControl,
   checkMinimumSamples,
@@ -169,7 +170,10 @@ export interface InspectorLag {
   lagDays: number;
   n: number;
   r: number;
+  /** Raw Spearman p-value for this lag. */
   pValue: number;
+  /** The raw p widened for serial dependence in the outcome series, before family correction. */
+  dependenceWidenedP: number;
   adjustedP: number;
   significant: boolean;
 }
@@ -194,7 +198,12 @@ export interface StatisticalInspection {
     method: MultipleTestingMethod;
     alpha: number;
     familySize: number;
+    /** Raw Spearman p-value of the selected association. */
     rawP: number;
+    /** The selected p widened for serial dependence in the outcome series, before family correction. */
+    dependenceWidenedP: number;
+    /** True when the outcome series was autocorrelated enough to widen p-values. */
+    dependenceWidened: boolean;
     adjustedP: number;
     significant: boolean;
     discoveries: number;
@@ -265,6 +274,21 @@ export function buildStatisticalInspection(
   const autocorrelation = pair.outcome.length
     ? autocorrelationControl(pair.outcome, normalised.autocorrelationLag)
     : null;
+  // Serial dependence widens the p-values before the family correction, the
+  // same rule discovery applies (engine.ts): a daily series whose lag-1
+  // autocorrelation clears AR_WIDEN_LAG1_RHO carries fewer independent
+  // observations than its length, so its nominal p-values are anti-conservative.
+  // The inspector already measured the standard-error multiplier; applying it
+  // here keeps the corrected p-value from claiming a significance discovery
+  // would have widened away. Findings from other scans keep their own p-values:
+  // they were corrected against their own outcome series, not this one.
+  const lag1Rho = autocorrelation?.coefficients.find((point) => point.lag === 1)?.coefficient ?? 0;
+  const dependenceInflation =
+    autocorrelation && autocorrelation.n >= 8 && lag1Rho > AR_WIDEN_LAG1_RHO
+      ? autocorrelation.n / autocorrelation.effectiveSampleSize
+      : 1;
+  const dependenceWidened = dependenceInflation > 1;
+  const widenForDependence = (p: number): number => widenTwoSidedPForDependence(p, dependenceInflation);
   const reliabilityItems = pair.dates.map((date, index) => ({
     value: pair.outcome[index]!,
     reliability: Math.min(
@@ -326,10 +350,10 @@ export function buildStatisticalInspection(
   );
 
   const familyItems = [
-    { id: "selected", pValue: selectedCorrelation?.pValue ?? NaN },
+    { id: "selected", pValue: widenForDependence(selectedCorrelation?.pValue ?? NaN) },
     ...(lagScan?.lags ?? [])
       .filter((lag) => lag.lagDays > 0)
-      .map((lag) => ({ id: `lag-${lag.lagDays}`, pValue: lag.correlation.pValue })),
+      .map((lag) => ({ id: `lag-${lag.lagDays}`, pValue: widenForDependence(lag.correlation.pValue) })),
     ...(input.findings ?? [])
       .filter((finding) => finding.test?.pValue !== undefined)
       .map((finding) => ({ id: finding.id, pValue: finding.test?.pValue ?? NaN })),
@@ -346,6 +370,7 @@ export function buildStatisticalInspection(
       n: lag.n,
       r: lag.correlation.r,
       pValue: lag.correlation.pValue,
+      dependenceWidenedP: widenForDependence(lag.correlation.pValue),
       adjustedP: lag.lagDays === 0 ? selectedCorrection?.adjustedP ?? NaN : corrected?.adjustedP ?? NaN,
       significant: lag.lagDays === 0 ? selectedCorrection?.significant ?? false : corrected?.significant ?? false,
     };
@@ -365,6 +390,8 @@ export function buildStatisticalInspection(
     sampleGate,
     selectedCorrelation,
     autocorrelation,
+    dependenceWidened,
+    dependenceInflation,
     correction: selectedCorrection,
     correctionSummary: correction.summary,
     lagScan,
@@ -400,7 +427,9 @@ export function buildStatisticalInspection(
       method: normalised.correction,
       alpha: normalised.alpha,
       familySize: correction.summary.familySize,
-      rawP: selectedCorrection?.pValue ?? NaN,
+      rawP: selectedCorrelation?.pValue ?? NaN,
+      dependenceWidenedP: selectedCorrection?.pValue ?? NaN,
+      dependenceWidened,
       adjustedP: selectedCorrection?.adjustedP ?? NaN,
       significant: selectedCorrection?.significant ?? false,
       discoveries: correction.summary.discoveries,
@@ -701,6 +730,8 @@ interface CheckInput {
   sampleGate: ReturnType<typeof checkMinimumSamples>;
   selectedCorrelation: CorrelationResult | null;
   autocorrelation: AutocorrelationControl | null;
+  dependenceWidened: boolean;
+  dependenceInflation: number;
   correction: { adjustedP: number; significant: boolean } | undefined;
   correctionSummary: { familySize: number; discoveries: number };
   lagScan: CrossCorrelationResult | null;
@@ -734,7 +765,7 @@ function buildChecks(input: CheckInput): InspectorCheck[] {
         ? "The selected association survives the chosen correction"
         : "The selected association does not survive the chosen correction"
       : "No estimable p-value is available",
-    detail: `Family size ${input.correctionSummary.familySize}; ${input.correctionSummary.discoveries} discovery(ies) at the selected level`,
+    detail: `Family size ${input.correctionSummary.familySize}; ${input.correctionSummary.discoveries} discovery(ies) at the selected level${input.dependenceWidened ? "; p-values were widened for serial dependence first" : ""}`,
   });
 
   checks.push({
@@ -749,7 +780,10 @@ function buildChecks(input: CheckInput): InspectorCheck[] {
       ? `Effective sample size is about ${Math.round(input.autocorrelation.effectiveSampleSize)} of ${input.autocorrelation.n}`
       : "No outcome series is available",
     detail: input.autocorrelation
-      ? `Checked through lag ${input.autocorrelation.maxLag}; standard-error multiplier ${input.autocorrelation.standardErrorMultiplier.toFixed(2)}`
+      ? `Checked through lag ${input.autocorrelation.maxLag}; standard-error multiplier ${input.autocorrelation.standardErrorMultiplier.toFixed(2)}` +
+        (input.dependenceWidened
+          ? ` — lag-1 autocorrelation clears ${AR_WIDEN_LAG1_RHO}, so p-values were widened by ×${Math.sqrt(input.dependenceInflation).toFixed(2)} before correction`
+          : ` — lag-1 autocorrelation is at or below ${AR_WIDEN_LAG1_RHO}, so p-values were not widened`)
       : "Select a metric pair with at least one observed day",
   });
 

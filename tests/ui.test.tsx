@@ -1019,6 +1019,15 @@ describe("the app shell", () => {
     cleanup();
   });
 
+  it("shows the dependence-widened p-value in the inspector", () => {
+    render(<App pulse={pulse} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Library/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Inspector" }));
+    expect(screen.getByRole("columnheader", { name: "Dependence-widened p" })).toBeTruthy();
+    expect(screen.getAllByText("Dependence-widened p").length).toBeGreaterThanOrEqual(2);
+    cleanup();
+  });
+
   it("never shows a causal claim for an observational finding", () => {
     render(<App pulse={pulse} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Discover/ }));
