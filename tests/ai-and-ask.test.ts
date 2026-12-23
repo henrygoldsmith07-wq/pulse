@@ -284,6 +284,100 @@ describe("Ask Pulse best-time safeguard", () => {
   });
 });
 
+function ariseWorkoutEvent(sourceEventId: string, date: string, hour: number): PulseEvent {
+  const ctx: NormaliseContext = {
+    connectorId: "arise",
+    connectorVersion: "1.0.0",
+    syncId: "sync-ask-precedes",
+    ingestMode: "synthetic",
+    timezone: "UTC",
+    now: () => Date.parse("2025-08-20T12:00:00Z"),
+  };
+  return normaliseEvent(
+    {
+      source: "arise",
+      sourceEventId,
+      type: "arise.workout",
+      category: "exercise",
+      occurredAt: `${date}T${String(hour).padStart(2, "0")}:00:00Z`,
+      metrics: { duration_minutes: 30, total_volume_kg: 500, total_reps: 40, sets_completed: 5, mean_rpe: 6, exercise_count: 3 },
+      attributes: {},
+    },
+    ctx,
+  );
+}
+
+function forqMealEvent(sourceEventId: string, date: string, hour: number): PulseEvent {
+  const ctx: NormaliseContext = {
+    connectorId: "forq",
+    connectorVersion: "1.0.0",
+    syncId: "sync-ask-precedes",
+    ingestMode: "synthetic",
+    timezone: "UTC",
+    now: () => Date.parse("2025-08-20T12:00:00Z"),
+  };
+  return normaliseEvent(
+    {
+      source: "forq",
+      sourceEventId,
+      type: "forq.meal",
+      category: "wellbeing",
+      occurredAt: `${date}T${String(hour).padStart(2, "0")}:00:00Z`,
+      metrics: { energy_kcal: 500, protein_g: 30, carbs_g: 60, fat_g: 20, plan_match: 1 },
+      attributes: {},
+    },
+    ctx,
+  );
+}
+
+describe("Ask Pulse preceding-behaviours safeguard", () => {
+  it("counts days, not events, and names the source that precedes the most strong days", () => {
+    // Seven strong days (accuracy 0.9) and 23 ordinary days (0.5). Arise has
+    // 25 events on one day before the first strong day; forq has one meal on
+    // the day before each strong day. Counting events would let the chatty
+    // single day win and would claim it appeared before "100% of them"; the
+    // day-level rate is 1 of 7 strong days for arise against 7 of 7 for forq.
+    const start = "2025-07-01";
+    const strongDays = new Set([2, 6, 10, 14, 18, 22, 26]);
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 30; day += 1) {
+      events.push(timedAccuracyEvent(`o-${day}`, addDays(start, day), 12, strongDays.has(day) ? 0.9 : 0.5));
+    }
+    for (let i = 0; i < 25; i += 1) events.push(ariseWorkoutEvent(`w-${i}`, addDays(start, 1), 8));
+    for (const day of strongDays) events.push(forqMealEvent(`f-${day}`, addDays(start, day - 1), 12));
+
+    const answer = ask("Which behaviours tend to precede my strongest days?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("precedes-strong-days");
+    expect(answer.declined).toBe(false);
+    expect(answer.statement).toMatch(/Activity from forq/);
+    expect(answer.statement).toMatch(/before 100% of your strongest days \(7 of 7\)/);
+    expect(answer.statement).toMatch(/0% of other days \(0 of 23\)/);
+    expect(answer.statement).not.toMatch(/Activity from arise/);
+    expect(answer.statement).not.toMatch(/across 25 events/);
+  });
+
+  it("uses the calendar day before a strong day, not the next observed outcome day", () => {
+    // The outcome has a gap on day 10; day 11 is strong. Arise is active on
+    // day 9 — two calendar days before — which the old "next observed day"
+    // walk credited as preceding day 11. No source is active on day 10, so
+    // nothing stands out.
+    const start = "2025-07-01";
+    const strongDays = new Set([2, 6, 11, 15, 19, 23, 27]);
+    const events: PulseEvent[] = [];
+    for (let day = 0; day <= 30; day += 1) {
+      if (day === 10) continue;
+      events.push(timedAccuracyEvent(`o-${day}`, addDays(start, day), 12, strongDays.has(day) ? 0.9 : 0.5));
+    }
+    for (let i = 0; i < 25; i += 1) events.push(ariseWorkoutEvent(`w-${i}`, addDays(start, 9), 8));
+
+    const answer = ask("Which behaviours tend to precede my strongest days?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("precedes-strong-days");
+    expect(answer.declined).toBe(true);
+    expect(answer.statement).not.toMatch(/arise/);
+    expect(answer.statement).toMatch(/not have enough activity|nothing stands out/);
+  });
+});
+
 describe("Ask Pulse answers", () => {
   let pulse: Pulse;
 

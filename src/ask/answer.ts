@@ -10,6 +10,7 @@
  */
 
 import type { PulseEvent } from "../events/schema.js";
+import { addDays } from "../events/time.js";
 import type { MetricRegistry } from "../metrics/registry.js";
 import { clusterBySitting, dailySeries, groupByAttribute, observationsFor, timeBucket } from "../metrics/compute.js";
 import { analyseTrend } from "../timeseries/trend.js";
@@ -430,33 +431,66 @@ function answerPrecedingBehaviours(context: AskContext, parse: ParsedQuestion, b
 
   const threshold = [...observed].sort((a, b) => b - a)[Math.floor(observed.length * 0.2)]!;
   const strongDates = new Set(series.dates.filter((_, i) => (series.values[i] ?? NaN) >= threshold));
+  const otherDates = series.dates.filter((date) => !strongDates.has(date));
 
-  // Which sources were active on the day before a strong day, versus otherwise?
-  const bySource = new Map<string, { strong: number; other: number }>();
-  const dateIndex = new Map(series.dates.map((date, i) => [date, i]));
+  // Which sources were active on the calendar day before a strong day, versus
+  // the day before any other observed day? Counting events would let one busy
+  // day from a chatty source outweigh a source that shows up before every
+  // strong day, and "the next observed outcome day" is not "the next day" when
+  // the outcome has gaps — so the comparison is day-level and calendar-exact.
+  const sourceDates = new Map<string, Set<string>>();
   for (const event of context.events) {
-    const index = dateIndex.get(event.localDate);
-    if (index === undefined) continue;
-    const nextDate = series.dates[index + 1];
-    if (!nextDate) continue;
-    const bucket = bySource.get(String(event.source)) ?? { strong: 0, other: 0 };
-    if (strongDates.has(nextDate)) bucket.strong += 1;
-    else bucket.other += 1;
-    bySource.set(String(event.source), bucket);
+    const source = String(event.source);
+    const dates = sourceDates.get(source);
+    if (dates) dates.add(event.localDate);
+    else sourceDates.set(source, new Set([event.localDate]));
   }
 
-  const leaders = [...bySource.entries()]
-    .filter(([, counts]) => counts.strong + counts.other >= 20)
-    .map(([source, counts]) => ({ source, share: counts.strong / (counts.strong + counts.other), n: counts.strong + counts.other }))
-    .sort((a, b) => b.share - a.share);
+  const strongTotal = strongDates.size;
+  const otherTotal = otherDates.length;
+  const candidates = [...sourceDates.entries()]
+    // The outcome's own source is the outcome being measured, not a behaviour
+    // that precedes it.
+    .filter(([source]) => source !== String(definition.source))
+    .map(([source, dates]) => {
+      const strongWith = [...strongDates].filter((date) => dates.has(addDays(date, -1))).length;
+      const otherWith = otherDates.filter((date) => dates.has(addDays(date, -1))).length;
+      const rateStrong = strongTotal > 0 ? strongWith / strongTotal : NaN;
+      const rateOther = otherTotal > 0 ? otherWith / otherTotal : NaN;
+      const lift = rateOther > 0 ? rateStrong / rateOther : rateStrong > 0 ? Infinity : NaN;
+      return { source, strongWith, otherWith, rateStrong, rateOther, lift, days: strongWith + otherWith };
+    })
+    .filter((row) => row.days >= 5 && Number.isFinite(row.rateStrong) && Number.isFinite(row.rateOther));
+  const leaders = candidates
+    .filter((row) => row.lift > 1)
+    .sort((a, b) => {
+      if (a.lift !== b.lift) return b.lift - a.lift;
+      if (a.rateStrong !== b.rateStrong) return b.rateStrong - a.rateStrong;
+      return a.source.localeCompare(b.source);
+    });
 
-  if (leaders.length === 0) return decline(base, "I do not have enough activity from other sources on the days before your strongest days.");
+  if (leaders.length === 0) {
+    return decline(
+      base,
+      candidates.length === 0
+        ? "I do not have enough activity from other sources on the days before your strongest days."
+        : "No source was more common on the day before your strongest days than on other days, so nothing stands out.",
+    );
+  }
 
   const top = leaders[0]!;
+  const liftText = Number.isFinite(top.lift) ? `, ${top.lift.toFixed(1)}× as often` : "";
   return {
     ...base,
-    statement: `Your strongest ${definition.name.toLowerCase()} days are the top 20% (at or above ${formatValue(threshold, definition.format)}). Activity from ${top.source} on the preceding day is the most over-represented signal, appearing before ${Math.round(top.share * 100)}% of them across ${top.n} events. This is a description of what tends to co-occur, not a mechanism.`,
-    evidence: leaders.map((row) => ({ description: `${row.source}: ${row.n} events on preceding days`, sampleSize: row.n, metricIds: [metricId] })),
+    statement:
+      `Your strongest ${definition.name.toLowerCase()} days are the top 20% (at or above ${formatValue(threshold, definition.format)}). ` +
+      `Activity from ${top.source} on the preceding calendar day is the most over-represented signal: it appears before ${Math.round(top.rateStrong * 100)}% of your strongest days (${top.strongWith} of ${strongTotal}) against ${Math.round(top.rateOther * 100)}% of other days (${top.otherWith} of ${otherTotal})${liftText}. ` +
+      `This is a description of what tends to co-occur, not a mechanism.`,
+    evidence: leaders.map((row) => ({
+      description: `${row.source}: active the day before ${row.strongWith} of ${strongTotal} strongest days vs ${row.otherWith} of ${otherTotal} other days`,
+      sampleSize: strongTotal + otherTotal,
+      metricIds: [metricId],
+    })),
     caveats: [
       "Days when you do more of everything will show up here regardless of any real effect.",
       "Nothing about this comparison was controlled — it is a starting point for a question, not an answer.",
