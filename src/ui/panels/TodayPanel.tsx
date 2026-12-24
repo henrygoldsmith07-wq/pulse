@@ -77,7 +77,6 @@ export function TodayPanel({
     <section className="today" aria-labelledby="today-heading">
       <header className="today__header">
         <h2 id="today-heading">{greeting}</h2>
-        <p className="muted">What changed, what matters, and what to do next.</p>
       </header>
 
       {answer.dataCaveat ? (

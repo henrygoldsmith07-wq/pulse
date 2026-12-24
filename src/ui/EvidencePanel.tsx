@@ -153,9 +153,13 @@ function ClaimCard({ assessment }: { assessment: ClaimAssessment }): React.JSX.E
   return (
     <article className="card">
       <header className="finding__header">
-        <span className={`pill pill--status-${status}`}>{STATUS_LABEL[status]}</span>
-        <span className={`pill pill--confidence-${confidence.level}`}>Confidence: {confidence.level}</span>
-        {claim.derivedFrom ? <span className="pill">Derived</span> : <span className="pill">Authored</span>}
+        {status === "contested" || status === "refuted" ? (
+          <span className={`pill pill--status-${status}`}>{STATUS_LABEL[status]}</span>
+        ) : (
+          <span className="finding__meta">{STATUS_LABEL[status]}</span>
+        )}
+        <span className="finding__meta">Confidence: {confidence.level}</span>
+        <span className="finding__meta">{claim.derivedFrom ? "Derived" : "Authored"}</span>
       </header>
 
       <p className="finding__statement">{claim.statement}</p>
@@ -332,8 +336,8 @@ function SightingRow({ sighting, finding }: { sighting: ContradictionSighting; f
 function EvidenceRow({ node, verdict }: { node: EvidenceNode; verdict: "supports" | "refutes" | "unresolved" }): React.JSX.Element {
   return (
     <li>
-      <span className={`pill pill--${node.evidenceClass}`}>{node.evidenceClass}</span>{" "}
-      <span className={`pill pill--confidence-${node.confidence.level}`}>{node.confidence.level}</span>{" "}
+      <span className="finding__meta">{node.evidenceClass}</span>{" "}
+      <span className="finding__meta">{node.confidence.level}</span>{" "}
       <strong>{verdict}</strong>
       <p className="muted">{node.statement}</p>
       <p className="muted">

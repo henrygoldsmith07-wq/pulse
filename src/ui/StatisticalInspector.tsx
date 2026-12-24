@@ -52,12 +52,8 @@ export function StatisticalInspector({ pulse, revision }: StatisticalInspectorPr
 
   return (
     <section role="tabpanel" id="panel-inspector" aria-labelledby="tab-inspector" tabIndex={-1}>
-      <p className="eyebrow">User-controlled analysis</p>
-      <h2>User-controlled advanced statistical inspector</h2>
-      <p className="muted">
-        Re-run the safeguards on a metric pair from your local data. This is a diagnostic view: it never edits findings,
-        promotes a correlation to a claim, or sends data anywhere.
-      </p>
+      <h2>Statistical inspector</h2>
+      <p className="muted">Re-run the safeguards on a metric pair. This view never edits findings or sends data anywhere.</p>
 
       <form
         className="inspector__controls card"
@@ -264,7 +260,6 @@ function InspectorReport({ report }: { report: StatisticalInspection }): React.J
       <section className="inspector__summary card" aria-labelledby="inspector-result-heading">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">Current run</p>
             <h3 id="inspector-result-heading">
               {report.outcome.name}
               {report.exposure ? ` against ${report.exposure.name}` : " series"}
@@ -313,7 +308,6 @@ function InspectorReport({ report }: { report: StatisticalInspection }): React.J
       <section aria-labelledby="inspector-checks-heading">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">Safeguard ledger</p>
             <h3 id="inspector-checks-heading">What the controls found</h3>
           </div>
           <span className="muted">{report.checks.filter((check) => check.status === "pass").length} checks passed</span>
@@ -329,7 +323,6 @@ function InspectorReport({ report }: { report: StatisticalInspection }): React.J
         <section className="card" aria-labelledby="inspector-lag-heading">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">Temporal structure</p>
               <h3 id="inspector-lag-heading">Forward lag scan</h3>
             </div>
             <span className="muted">Peak: {report.primary.bestLagDays === null ? "not estimable" : `${report.primary.bestLagDays} day(s)`}</span>
