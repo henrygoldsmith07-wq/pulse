@@ -67,12 +67,21 @@ export function deviationDetailForReason(reason: MissingDataReason): string {
 
 export interface InvalidExperimentDay {
   date: string;
-  condition: Assignment["condition"];
+  condition: "A" | "B";
   reason: "missing-measurement";
   defaultClassification: MissingDataReason;
 }
 
-/** Finds assigned days whose target measure never arrived in the run window. */
+/**
+ * Finds assigned days — days that carry a condition — whose target measure
+ * never arrived in the run window.
+ *
+ * Baseline and washout days assign no condition, so they cannot be failed:
+ * the analysis excludes them from adherence and the comparison, and the
+ * deviation report counts only condition days as assigned. Flagging them here
+ * would inflate the invalid-day count and, because the panel shows the first
+ * two, push real missed assigned days out of view.
+ */
 export function detectInvalidExperimentDays(
   design: ExperimentDesign,
   events: readonly PulseEvent[],
@@ -91,7 +100,10 @@ export function detectInvalidExperimentDays(
   );
 
   return design.assignments
-    .filter((assignment) => !measuredDates.has(assignment.date))
+    .filter(
+      (assignment): assignment is Assignment & { condition: "A" | "B" } =>
+        assignment.condition !== null && !measuredDates.has(assignment.date),
+    )
     .map((assignment) => ({
       date: assignment.date,
       condition: assignment.condition,

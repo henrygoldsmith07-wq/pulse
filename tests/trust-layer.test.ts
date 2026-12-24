@@ -95,6 +95,26 @@ function experimentDesign(): ExperimentDesign {
   };
 }
 
+function designWithBaselineAndWashout(): ExperimentDesign {
+  return {
+    ...experimentDesign(),
+    type: "crossover",
+    durationDays: 4,
+    blockDays: 1,
+    washoutDays: 1,
+    baselineDays: 1,
+    endDate: "2025-07-06",
+    assignments: [
+      { date: "2025-07-01", condition: null, block: 0 },
+      { date: "2025-07-02", condition: "A", block: 0 },
+      { date: "2025-07-03", condition: "B", block: 0 },
+      { date: "2025-07-04", condition: null, block: 0 },
+      { date: "2025-07-05", condition: "A", block: 1 },
+      { date: "2025-07-06", condition: "B", block: 1 },
+    ],
+  };
+}
+
 function accuracyRegistry(): MetricRegistry {
   return new MetricRegistry().register({
     id: "study.accuracy",
@@ -159,6 +179,24 @@ describe("Pulse evidence trust layer", () => {
     const design = { ...experimentDesign(), outcomeLagDays: 1 };
     const invalidDays = detectInvalidExperimentDays(design, [event("2025-07-01")], accuracyRegistry());
     expect(invalidDays.map((day) => day.date)).toEqual(["2025-07-01", "2025-07-02"]);
+  });
+
+  it("does not flag baseline or washout days as invalid experiment days", () => {
+    // Baseline (07-01) and washout (07-04) assign no condition, so they cannot
+    // be failed; every assigned day has its measurement.
+    const design = designWithBaselineAndWashout();
+    const events = ["2025-07-02", "2025-07-03", "2025-07-05", "2025-07-06"].map(event);
+    expect(detectInvalidExperimentDays(design, events, accuracyRegistry())).toEqual([]);
+  });
+
+  it("flags only the missed assigned day when baseline and washout days are unmeasured", () => {
+    // 07-05 is the only assigned day without a measurement; the unmeasured
+    // baseline and washout days must not crowd it out of the invalid-day list.
+    const design = designWithBaselineAndWashout();
+    const events = ["2025-07-02", "2025-07-03", "2025-07-06"].map(event);
+    expect(detectInvalidExperimentDays(design, events, accuracyRegistry())).toEqual([
+      { date: "2025-07-05", condition: "A", reason: "missing-measurement", defaultClassification: "connector-gap" },
+    ]);
   });
 
   it("keeps source reliability separate from unattributed device reliability", () => {
