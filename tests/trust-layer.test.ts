@@ -185,7 +185,7 @@ describe("Pulse evidence trust layer", () => {
     // Baseline (07-01) and washout (07-04) assign no condition, so they cannot
     // be failed; every assigned day has its measurement.
     const design = designWithBaselineAndWashout();
-    const events = ["2025-07-02", "2025-07-03", "2025-07-05", "2025-07-06"].map(event);
+    const events = ["2025-07-02", "2025-07-03", "2025-07-05", "2025-07-06"].map((date) => event(date));
     expect(detectInvalidExperimentDays(design, events, accuracyRegistry())).toEqual([]);
   });
 
@@ -193,7 +193,7 @@ describe("Pulse evidence trust layer", () => {
     // 07-05 is the only assigned day without a measurement; the unmeasured
     // baseline and washout days must not crowd it out of the invalid-day list.
     const design = designWithBaselineAndWashout();
-    const events = ["2025-07-02", "2025-07-03", "2025-07-06"].map(event);
+    const events = ["2025-07-02", "2025-07-03", "2025-07-06"].map((date) => event(date));
     expect(detectInvalidExperimentDays(design, events, accuracyRegistry())).toEqual([
       { date: "2025-07-05", condition: "A", reason: "missing-measurement", defaultClassification: "connector-gap" },
     ]);
