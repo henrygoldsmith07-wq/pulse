@@ -9,7 +9,7 @@
 
 import { describe, expect, it } from "vitest";
 import { HypothesisTracker, type Hypothesis } from "../src/hypotheses/tracker.js";
-import { buildAssignments, conditionForDate, designExperiment } from "../src/experiments/design.js";
+import { buildAssignments, conditionForDate, designExperiment, type ExperimentDesign } from "../src/experiments/design.js";
 import { analyseExperiment } from "../src/experiments/analysis.js";
 import { createDefaultRegistry } from "../src/metrics/catalogue.js";
 import { normaliseEvent, type NormaliseContext } from "../src/events/normalise.js";
@@ -97,6 +97,21 @@ function eventsForRun(
     }
   }
   return events;
+}
+
+function attemptEvent(sourceEventId: string, date: string, accuracy: number): PulseEvent {
+  return normaliseEvent(
+    {
+      source: "revise",
+      sourceEventId,
+      type: "revise.attempt",
+      category: "study",
+      occurredAt: `${date}T15:00:00Z`,
+      metrics: { accuracy, marks_awarded: Math.round(accuracy * 10), marks_available: 10, response_ms: 120_000 },
+      attributes: { method: "practice" },
+    },
+    { ...ctx, now: () => Date.parse("2025-07-11T12:00:00Z") },
+  );
 }
 
 describe("hypothesis tracking", () => {
@@ -308,6 +323,52 @@ describe("experiment analysis", () => {
     const crossEvents = eventsForRun(dates, conditionOf, { A: 0.75, B: 0.6 }, { perDay: 3, seed: "cross" });
     const crossResult = analyseExperiment(design, crossEvents, { registry, predictedEffect: 0.45, now: clock });
     expect(crossResult.comparison?.test).toBe("paired_t");
+  });
+
+  it("quotes the paired block means in the summary, not raw session means", () => {
+    // Intervention has one block of 100 low sessions and four blocks of one
+    // high session; control is 0.5 in every block. The paired block means
+    // favour the intervention (0.8 vs 0.5), so the verdict is supported — but
+    // the raw session mean is lower under the intervention (0.42 vs 0.5). The
+    // summary must quote the block means the verdict rests on, not "lower
+    // under Intervention" next to "supported".
+    const start = "2025-07-01";
+    const assignments = Array.from({ length: 10 }, (_, block) => ({
+      date: addDays(start, block),
+      condition: (block % 2 === 0 ? "A" : "B") as "A" | "B",
+      block,
+    }));
+    const pairedDesign: ExperimentDesign = {
+      ...design,
+      id: "exp-paired-summary",
+      startDate: start,
+      endDate: "2025-07-10",
+      durationDays: 10,
+      blockDays: 1,
+      washoutDays: 0,
+      baselineDays: 0,
+      minSamplePerCondition: 2,
+      assignments,
+    };
+    const events: PulseEvent[] = [];
+    for (const assignment of assignments) {
+      if (assignment.condition === "B") {
+        events.push(attemptEvent(`${assignment.date}-b`, assignment.date, 0.5));
+      } else if (assignment.block === 2) {
+        for (let i = 0; i < 100; i += 1) events.push(attemptEvent(`${assignment.date}-a-${i}`, assignment.date, 0.4));
+      } else {
+        events.push(attemptEvent(`${assignment.date}-a`, assignment.date, 0.9));
+      }
+    }
+    const result = analyseExperiment(pairedDesign, events, {
+      registry,
+      predictedEffect: 0.5,
+      now: () => Date.parse("2025-07-11T12:00:00Z"),
+    });
+    expect(result.verdict).toBe("supported");
+    expect(result.summary).toMatch(/60\.0% higher under Intervention/);
+    expect(result.summary).not.toMatch(/lower under Intervention/);
+    expect(result.summary).toMatch(/5 paired blocks/);
   });
 
   it("says a before/after design cannot separate the change from anything else", () => {
