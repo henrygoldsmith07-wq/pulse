@@ -30,6 +30,11 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { evaluateCandidate, type Candidate } from "../src/discovery/candidates.js";
+import { normaliseEvent, type NormaliseContext } from "../src/events/normalise.js";
+import type { PulseEvent } from "../src/events/schema.js";
+import { addDays } from "../src/events/time.js";
+import { createDefaultRegistry } from "../src/metrics/catalogue.js";
 import { kruskalWallis } from "../src/statistics/comparisons.js";
 
 /** Deterministic pseudo-random generator so these tests never flake. */
@@ -98,5 +103,85 @@ describe("kruskalWallis", () => {
     expect(result.meanB).toBeNaN();
     expect(result.difference).toBeNaN();
     expect(result.effect.value).toBeNaN();
+  });
+});
+
+const registry = createDefaultRegistry();
+const ctx: NormaliseContext = {
+  connectorId: "revise",
+  connectorVersion: "1.0.0",
+  syncId: "sync-selection-bias",
+  ingestMode: "synthetic",
+  timezone: "UTC",
+  now: () => Date.parse("2025-08-20T12:00:00Z"),
+};
+
+function timedAccuracyEvent(sourceEventId: string, date: string, hour: number, accuracy: number): PulseEvent {
+  return normaliseEvent(
+    {
+      source: "revise",
+      sourceEventId,
+      type: "revise.attempt",
+      category: "study",
+      occurredAt: `${date}T${String(hour).padStart(2, "0")}:00:00Z`,
+      metrics: { accuracy, marks_awarded: Math.round(accuracy * 10), marks_available: 10, response_ms: 120_000 },
+      attributes: { method: "practice" },
+    },
+    ctx,
+  );
+}
+
+const timeOfDayCandidate: Candidate = {
+  id: "time-of-day",
+  kind: "time-of-day",
+  outcomeMetricId: "study.accuracy",
+  question: "Does question accuracy depend on the time of day?",
+};
+
+describe("selection-bias safeguards on sitting clusters", () => {
+  it("runs the time-of-day omnibus on sitting clusters, not raw sessions", () => {
+    // One morning sitting of ten high reviews and one afternoon sitting of ten
+    // low reviews: raw sessions would treat each sitting as ten independent
+    // observations and let the omnibus gate pass. On sitting-level cluster
+    // means the groups are indistinguishable overall, so the candidate is
+    // skipped outright.
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      const morning = day === 0 ? 0.9 : 0.6;
+      const afternoon = day === 1 ? 0.3 : 0.6;
+      const morningRepeats = day === 0 ? 10 : 1;
+      const afternoonRepeats = day === 1 ? 10 : 1;
+      for (let i = 0; i < morningRepeats; i += 1) events.push(timedAccuracyEvent(`m-${day}-${i}`, date, 9, morning));
+      for (let i = 0; i < afternoonRepeats; i += 1) events.push(timedAccuracyEvent(`a-${day}-${i}`, date, 14, afternoon));
+    }
+
+    const result = evaluateCandidate(timeOfDayCandidate, { events, registry });
+    expect(result.skipped).toMatch(/indistinguishable overall/);
+  });
+
+  it("picks the winning group by sitting-level mean, not raw session mean", () => {
+    // Morning has one sitting of twenty high sessions and twenty low sittings:
+    // its raw session mean (0.55) beats afternoon's (0.50), but its sitting
+    // mean (0.23) is far below afternoon's. The winner must be the group the
+    // clustered contrast actually favours, so the reported difference is
+    // positive and the label names the afternoon.
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      if (day === 0) {
+        for (let i = 0; i < 20; i += 1) events.push(timedAccuracyEvent(`m-${day}-${i}`, date, 9, 0.9));
+      } else {
+        events.push(timedAccuracyEvent(`m-${day}`, date, 9, 0.2));
+      }
+      events.push(timedAccuracyEvent(`a-${day}`, date, 14, 0.5));
+    }
+
+    const result = evaluateCandidate(timeOfDayCandidate, { events, registry });
+    expect(result.skipped).toBeUndefined();
+    expect(result.groupALabel).toMatch(/afternoon/);
+    expect(result.comparison!.difference).toBeGreaterThan(0);
   });
 });

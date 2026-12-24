@@ -265,6 +265,29 @@ describe("Ask Pulse best-time safeguard", () => {
     expect(answer.caveats.join(" ")).toMatch(/sitting-level cluster means/);
   });
 
+  it("runs the best-time omnibus on sitting clusters, not raw sessions", () => {
+    // Same pseudo-replicated fixture as above: raw sessions would make the
+    // omnibus p tiny and let the answer say the groups differ overall. On
+    // sitting-level cluster means the omnibus does not pass, so the answer says
+    // the parts of the day are not distinguishable overall.
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      const morning = day === 0 ? 0.9 : 0.6;
+      const afternoon = day === 1 ? 0.3 : 0.6;
+      const morningRepeats = day === 0 ? 10 : 1;
+      const afternoonRepeats = day === 1 ? 10 : 1;
+      for (let i = 0; i < morningRepeats; i += 1) events.push(timedAccuracyEvent(`m-${day}-${i}`, date, 9, morning));
+      for (let i = 0; i < afternoonRepeats; i += 1) events.push(timedAccuracyEvent(`a-${day}-${i}`, date, 14, afternoon));
+    }
+
+    const answer = ask("When do I revise most effectively?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("best-time");
+    expect(answer.statement).toMatch(/not distinguishable overall/);
+    expect(answer.statement).not.toMatch(/omnibus p = 0\.000/);
+  });
+
   it("still calls a consistent sitting-level difference real", () => {
     const start = "2025-07-01";
     const events: PulseEvent[] = [];
