@@ -682,3 +682,32 @@ describe("what may leave the device", () => {
     expect(long.endsWith("…")).toBe(true);
   });
 });
+
+describe("Ask Pulse best-time statement", () => {
+  it("reports sitting-level means in the best-time statement, not raw session means", () => {
+    // Morning has one sitting of twenty high sessions and twenty low sittings:
+    // its raw session mean (0.55) beats afternoon's (0.50), but its sitting
+    // mean (0.23) is far below afternoon's. The answer names the afternoon as
+    // highest, so the numbers it quotes must be the sitting-level means the
+    // ranking and contrast use — not a raw mean that contradicts the ranking.
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      if (day === 0) {
+        for (let i = 0; i < 20; i += 1) events.push(timedAccuracyEvent(`m-${day}-${i}`, date, 9, 0.9));
+      } else {
+        events.push(timedAccuracyEvent(`m-${day}`, date, 9, 0.2));
+      }
+      events.push(timedAccuracyEvent(`a-${day}`, date, 14, 0.5));
+    }
+
+    const answer = ask("When do I revise most effectively?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("best-time");
+    expect(answer.declined).toBe(false);
+    expect(answer.statement).toMatch(/highest in the afternoon/);
+    expect(answer.statement).toMatch(/50\.0%/);
+    expect(answer.statement).toMatch(/23\.3%/);
+    expect(answer.statement).not.toMatch(/55\.0%/);
+  });
+});

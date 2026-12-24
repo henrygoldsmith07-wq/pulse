@@ -242,12 +242,11 @@ function answerBestTime(context: AskContext, parse: ParsedQuestion, base: Base):
   const ranked = usable
     .map(([key, items]) => {
       const clusters = clusterBySitting(items).values;
-      return { key, n: items.length, mean: mean(items.map((o) => o.value)), clusterMean: mean(clusters), clusters };
+      return { key, n: items.length, clusterMean: mean(clusters), clusters };
     })
     .sort((a, b) => (definition.direction === "lower-better" ? a.clusterMean - b.clusterMean : b.clusterMean - a.clusterMean));
 
   const best = ranked[0]!;
-  const rest = observations.filter((observation) => timeBucket(observation.localMinutes) !== best.key).map((o) => o.value);
 
   // Discovery's time-of-day safeguard, applied here so Ask cannot claim more
   // than the engine would publish for the same question:
@@ -282,7 +281,7 @@ function answerBestTime(context: AskContext, parse: ParsedQuestion, base: Base):
   );
 
   const statement = [
-    `Your ${definition.name.toLowerCase()} is highest in the ${best.key.replace(/-/g, " ")} (${formatValue(best.mean, definition.format)} across ${best.n} sessions), against ${formatValue(mean(rest), definition.format)} at other times.`,
+    `Your ${definition.name.toLowerCase()} is highest in the ${best.key.replace(/-/g, " ")} (${formatValue(best.clusterMean, definition.format)} across ${best.clusters.length} sittings, ${best.n} sessions), against ${formatValue(mean(clusteredRest), definition.format)} at other times (${clusteredRest.length} sittings, ${restObservations.length} sessions).`,
     reading,
     "This is an observed pattern in when you happened to work, not proof that the time itself is responsible.",
   ].join(" ");
