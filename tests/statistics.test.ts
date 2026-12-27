@@ -22,6 +22,7 @@ import {
 import { mad, mean, median, quantile, rank, stdDev, summarise, variance } from "../src/statistics/descriptive.js";
 import {
   compareGroups,
+  exactWilcoxonSignedRank,
   mannWhitneyU,
   pairedTTest,
   twoProportionTest,
@@ -204,6 +205,25 @@ describe("group comparisons", () => {
     const result = wilcoxonSignedRank(before, after);
     expect(result.pValue).toBeLessThan(0.05);
     expect(wilcoxonSignedRank([1, 2, 3], [2, 3, 4]).insufficient).toMatch(/at least 6/);
+  });
+
+  it("computes the exact signed-rank p-value for four or five pairs", () => {
+    const five = exactWilcoxonSignedRank([0, 0, 0, 0, 0], [1, 2, 3, 4, 5]);
+    expect(five.test).toBe("wilcoxon_signed_rank");
+    expect(five.pValue).toBeCloseTo(2 / 32, 10);
+    expect(five.effect.value).toBeCloseTo(1, 10);
+
+    const four = exactWilcoxonSignedRank([0, 0, 0, 0], [1, 2, 3, 4]);
+    expect(four.pValue).toBeCloseTo(2 / 16, 10);
+
+    // Four positive differences and one negative on the largest rank: W+ = 10
+    // of 15, and ten of the 32 sign patterns reach 10 or more.
+    const mixed = exactWilcoxonSignedRank([0, 0, 0, 0, 0], [1, 2, 3, 4, -5]);
+    expect(mixed.pValue).toBeCloseTo(20 / 32, 10);
+    expect(mixed.effect.value).toBeGreaterThan(0);
+
+    expect(exactWilcoxonSignedRank([1, 1, 1], [1, 1, 1]).insufficient).toMatch(/non-zero/);
+    expect(exactWilcoxonSignedRank([1, 2, 3, 4, 5, 6], [2, 3, 4, 5, 6, 7]).insufficient).toMatch(/below six/);
   });
 
   it("compares proportions with an interval on the difference", () => {
