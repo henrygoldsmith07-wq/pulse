@@ -102,7 +102,6 @@
   align-items: flex-start;
   background: var(--card);
   border: 1px solid var(--line);
-  border-left: 4px solid var(--line);
   border-radius: var(--radius);
   display: grid;
   gap: 0.75rem;
@@ -110,12 +109,8 @@
   padding: 0.75rem 0.9rem;
 }
 
-.inspector__check--pass {
-  border-left-color: var(--ok);
-}
-
 .inspector__check--caution {
-  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 7%, var(--card));
 }
 
 .inspector__check-status {

@@ -145,11 +145,7 @@ export function CausalMapPanel({
     <section className="causal-map" aria-labelledby="causal-map-title">
       <div className="causal-map__intro">
         <div>
-          <p className="causal-map__eyebrow">Personal causal map</p>
           <h3 id="causal-map-title">See what might move what.</h3>
-          <p className="causal-map__lede">
-            Pulse keeps relationships visible, labels how much to trust them, and turns unknowns into small experiments.
-          </p>
         </div>
         <div className="causal-map__summary" role="group" aria-label="Causal map summary">
           <div>
@@ -248,7 +244,6 @@ export function CausalMapPanel({
         <section className="causal-map__detail" aria-labelledby="causal-map-detail-title" aria-live="polite">
           <div className="causal-map__detail-header">
             <div>
-              <p className="causal-map__eyebrow">Selected relationship</p>
               <h4 id="causal-map-detail-title">
                 {selected.from} <span aria-hidden="true">→</span> {selected.to}
               </h4>

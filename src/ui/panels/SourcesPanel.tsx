@@ -153,7 +153,6 @@ export function SourcesPanel({
       <section className="connector-dashboard" aria-labelledby="connector-dashboard-title">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">Connector health dashboard</p>
             <h2 id="connector-dashboard-title">Are the inputs still telling the truth?</h2>
           </div>
           <span className="status status--controlled">{dashboard.summary.healthy}/{dashboard.summary.connected} healthy</span>

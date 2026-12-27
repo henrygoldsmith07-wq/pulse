@@ -491,7 +491,6 @@ export function App({ pulse, mode = "real" }: AppProps): React.JSX.Element {
           <img src="/logo.svg" alt="" width={28} height={28} className="app__logo" aria-hidden="true" />
           <h1>Pulse</h1>
         </div>
-        <p className="app__tagline">Evidence about you, with its working shown.</p>
         {mode === "demo" ? (
           <p className="app__demo-badge" role="status">
             <strong>Demo</strong> — a synthetic person with planted effects, not your data.
@@ -1040,9 +1039,11 @@ function HistoryPanel({
           >
             <header className="history-entry__header">
               <h3>{entry.title}</h3>
-              <span className={`pill pill--replication-${entry.latestStatus}`}>
-                {REPLICATION_LABEL[entry.latestStatus]}
-              </span>
+              {entry.latestStatus === "contradicted" ? (
+                <span className="pill pill--replication-contradicted">{REPLICATION_LABEL[entry.latestStatus]}</span>
+              ) : (
+                <span className="finding__meta">{REPLICATION_LABEL[entry.latestStatus]}</span>
+              )}
             </header>
             <p className="muted">
               First seen {formatDay(entry.firstSeenAt)} · last seen {formatDay(entry.lastSeenAt)} · {entry.appearances}{" "}
@@ -1592,16 +1593,20 @@ function EvidenceSearchPanel({
                       hit.title
                     )}
                   </h3>
-                  <span className={`pill pill--kind-${hit.kind}`}>{EVIDENCE_HIT_LABEL[hit.kind]}</span>
+                  <span className="finding__meta">{EVIDENCE_HIT_LABEL[hit.kind]}</span>
                 </header>
                 <p>{hit.summary}</p>
                 {hit.finding ? (
                   <p className="muted">
                     {hit.finding.replicationStatus ? (
                       <>
-                        <span className={`pill pill--replication-${hit.finding.replicationStatus}`}>
-                          {REPLICATION_LABEL[hit.finding.replicationStatus]}
-                        </span>{" "}
+                        {hit.finding.replicationStatus === "contradicted" ? (
+                          <span className="pill pill--replication-contradicted">
+                            {REPLICATION_LABEL[hit.finding.replicationStatus]}
+                          </span>
+                        ) : (
+                          <span className="finding__meta">{REPLICATION_LABEL[hit.finding.replicationStatus]}</span>
+                        )}{" "}
                       </>
                     ) : null}
                     {hit.finding.effect.label} · {hit.finding.sampleDescription}
@@ -1776,7 +1781,7 @@ function ScanDetail({
     >
       <header className="history-entry__header">
         <h3>Discovery scan {scan.scanId}</h3>
-        <span className="pill pill--kind-rejection">Scan record</span>
+        <span className="finding__meta">Scan record</span>
       </header>
       <p className="muted">
         {formatDay(scan.at)} · {scan.eventCount} event(s) analysed

@@ -199,9 +199,7 @@ export function ProductTrustPanel({
     <section className="today-panel" aria-labelledby="today-title">
       <div className="today-panel__hero">
         <div>
-          <p className="eyebrow">Today · evidence control room</p>
-          <h2 id="today-title">Know what changed. Know what to do next.</h2>
-          <p className="muted">A calm view of the signals, caveats and follow-ups that deserve your attention today.</p>
+          <h2 id="today-title">Today</h2>
         </div>
         <button type="button" className="ask-launch" onClick={onOpenAsk}>
           <span className="ask-launch__key">{ASK_SHORTCUT_LABEL}</span>
@@ -226,10 +224,9 @@ export function ProductTrustPanel({
         <article className="focus-card">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">Plain-English evidence summary</p>
               <h3>{primaryFinding ? primaryFinding.title : "No claim needs your attention"}</h3>
             </div>
-            {primaryFinding ? <span className={`pill pill--confidence-${primaryFinding.confidence.level}`}>{primaryFinding.confidence.level}</span> : null}
+            {primaryFinding ? <span className="finding__meta">{primaryFinding.confidence.level}</span> : null}
           </div>
           {primaryFinding ? (
             <>
@@ -382,7 +379,7 @@ export function ProductTrustPanel({
 
       {notice ? <p className="toast" role="status">{notice}<button type="button" onClick={() => setNotice(null)} aria-label="Dismiss message">×</button></p> : null}
 
-      <TrustSection title="Insight Collections" kicker="Keep related evidence together">
+      <TrustSection title="Insight Collections">
         <div className="collection-toolbar">
           <form className="collection-form" onSubmit={createCollection}>
             <label htmlFor="new-collection-name">New collection</label>
@@ -414,22 +411,22 @@ export function ProductTrustPanel({
       </TrustSection>
 
       <div className="trust-grid">
-        <TrustSection title="Confidence change history" kicker="Every scan leaves a trail">
+        <TrustSection title="Confidence change history">
           {history.length ? history.slice(-4).reverse().map((entry) => {
             const latest = entry.episodes[entry.episodes.length - 1];
-            return <div className="history-row" key={entry.signature}><span className={`history-row__dot history-row__dot--${latest?.change ?? "unchanged"}`} /><div><strong>{entry.title}</strong><span className="muted">{latest?.change ?? "unchanged"} · {entry.appearances} appearance{entry.appearances === 1 ? "" : "s"}</span></div><span className="pill">{entry.latestStatus}</span></div>;
+            return <div className="history-row" key={entry.signature}><span className={`history-row__dot history-row__dot--${latest?.change ?? "unchanged"}`} /><div><strong>{entry.title}</strong><span className="muted">{latest?.change ?? "unchanged"} · {entry.appearances} appearance{entry.appearances === 1 ? "" : "s"}</span></div><span className="finding__meta">{entry.latestStatus}</span></div>;
           }) : <p className="empty-inline">The first scan starts the confidence history.</p>}
         </TrustSection>
 
-        <TrustSection title="Contradictory evidence" kicker="Opposing directions stay visible">
+        <TrustSection title="Contradictory evidence">
           {pulse.contradictions.list().length ? pulse.contradictions.list().slice(0, 3).map((record) => <div className="ledger-row" key={record.id}><span className="status status--uncontrolled">Contested</span><div><strong>{record.outcomeMetricId} × {record.exposureMetricId}</strong><span className="muted">{record.sightings.length} sightings · {record.evidence}</span></div></div>) : <p className="empty-inline">No opposing directions detected in the current evidence set.</p>}
         </TrustSection>
 
-        <TrustSection title="Automatic replication tracking" kicker="The next check is scheduled, not forgotten">
-          {schedule.length ? schedule.slice(0, 3).map((entry) => <div className="ledger-row" key={entry.findingId}><span className={`status status--${entry.priority === "urgent" ? "uncontrolled" : "controlled"}`}>{entry.priority}</span><div><strong>{entry.title}</strong><span className="muted">Due {entry.dueDate} · {entry.rationale}</span></div><button type="button" onClick={() => setNotice(`Replication check for “${entry.title}” is scheduled for ${entry.dueDate}.`)}>Schedule</button></div>) : <p className="empty-inline">New findings will appear here when there is enough evidence to revisit them.</p>}
+        <TrustSection title="Automatic replication tracking">
+          {schedule.length ? schedule.slice(0, 3).map((entry) => <button type="button" className="ledger-row ledger-row--action" key={entry.findingId} onClick={() => setNotice(`Replication check for “${entry.title}” is scheduled for ${entry.dueDate}.`)}>{entry.priority === "urgent" ? <span className="status status--uncontrolled">{entry.priority}</span> : <span className="finding__meta">{entry.priority}</span>}<div><strong>{entry.title}</strong><span className="muted">Due {entry.dueDate} · {entry.rationale}</span></div></button>) : <p className="empty-inline">New findings will appear here when there is enough evidence to revisit them.</p>}
         </TrustSection>
 
-        <TrustSection title="Full measurement lineage" kicker="From source to insight">
+        <TrustSection title="Full measurement lineage">
           {measurement ? <>
             <button type="button" className="lineage-toggle" onClick={() => setLineageOpen(!lineageOpen)} aria-expanded={lineageOpen} aria-controls="trust-lineage">{lineageOpen ? "Hide lineage" : "Show one recent measurement"}</button>
             {lineageOpen ? <dl className="lineage" id="trust-lineage"><div><dt>Source</dt><dd>{measurement.source}</dd></div><div><dt>Event</dt><dd>{measurement.type}</dd></div><div><dt>Recorded</dt><dd>{measurement.occurredAt}</dd></div><div><dt>Local day</dt><dd>{measurement.localDate}</dd></div><div><dt>Connector</dt><dd>{measurement.provenance.connectorId} v{measurement.provenance.connectorVersion}</dd></div><div><dt>Sync</dt><dd>{measurement.provenance.syncId}</dd></div><div><dt>Raw record</dt><dd><code>{measurement.provenance.rawHash}</code></dd></div></dl> : null}
@@ -438,7 +435,7 @@ export function ProductTrustPanel({
       </div>
 
       <div className="trust-grid trust-grid--wide">
-        <TrustSection title="Experiment integrity" kicker="Adherence and invalid days are part of the result">
+        <TrustSection title="Experiment integrity">
           {designs.length ? designs.slice(0, 2).map((design) => {
             const invalid = invalidDays.filter((day) => day.title === design.title);
             const result = results.find((candidate) => candidate.experimentId === design.id);
@@ -450,7 +447,7 @@ export function ProductTrustPanel({
                     <strong>{design.title}</strong>
                     <span className="muted">{result ? `${Math.round(result.adherence.adherence * 100)}% adherence` : "In progress"} · {invalid.length} invalid day{invalid.length === 1 ? "" : "s"}</span>
                   </div>
-                  <span className="pill">{result?.verdict ?? "running"}</span>
+                  <span className="finding__meta">{result?.verdict ?? "running"}</span>
                 </div>
                 {invalid.slice(0, 2).map((day) => {
                   const recorded = reportedReasons.get(`${design.id}|${day.date}`);
@@ -483,20 +480,20 @@ export function ProductTrustPanel({
           }) : <p className="empty-inline">Start an experiment to detect invalid days before analysis.</p>}
         </TrustSection>
 
-        <TrustSection title="Reliability profiles" kicker="Quality is explained by source and device">
+        <TrustSection title="Reliability profiles">
           <ReliabilityList label="Sources" profiles={profiles.sources.slice(0, 3)} />
           <ReliabilityList label="Devices" profiles={profiles.devices.slice(0, 3)} />
         </TrustSection>
 
-        <TrustSection title="Pulse's report card on itself" kicker="Where it has earned the right to advise you — and where it hasn't">
+        <TrustSection title="Pulse's report card on itself">
           <SelfAssessmentCard report={selfAssessment} />
         </TrustSection>
 
-        <TrustSection title="What this data could have shown" kicker="Telling 'no effect' apart from 'not yet visible'">
+        <TrustSection title="What this data could have shown">
           <ScanSensitivityCard report={sensitivity} />
         </TrustSection>
 
-        <TrustSection title="Research measurement loop" kicker="Instrumented now; live-user results stay honest">
+        <TrustSection title="Research measurement loop">
           <div className="study-grid"><StudyMetric label="Longitudinal user study" value={`${pulse.events().length} events`} detail="Synthetic benchmark ready; no live-user claim" /><StudyMetric label="False-positive measurement" value={discovery.familySize ? `${discovery.expectedFalseDiscoveries.toFixed(1)} expected` : "Awaiting scan"} detail={`${discovery.familySize} comparisons in this scan`} /><StudyMetric label="Recommendation utility" value={funnel.measured ? `${Math.round(funnel.helpRate * 100)}% helped` : "Awaiting outcomes"} detail={`${funnel.measured} measured`} /><StudyMetric label="Experiment completion" value={designs.length ? `${Math.round(experimentCompletion * 100)}%` : "Not started"} detail={`${results.length} of ${designs.length} runs analysed`} /></div>
           <p className="muted study-note">These measures are deliberately visible so a real longitudinal study can report false positives, useful recommendations and completed experiments without turning synthetic data into product evidence.</p>
         </TrustSection>
@@ -511,11 +508,11 @@ function TodayDecisionBrief({ brief }: { brief: TodayBrief }): React.JSX.Element
     <article className={`decision-brief decision-brief--${brief.dataState.status}`} aria-labelledby="today-brief-title">
       <div className="decision-brief__header">
         <div>
-          <p className="eyebrow">Decision brief · {brief.date}</p>
+          <p className="finding__meta">{brief.date}</p>
           <h3 id="today-brief-title">{brief.headline}</h3>
           <p className="muted">{brief.dataState.message}</p>
         </div>
-        <span className={`pill pill--${brief.dataState.status}`}>{brief.dataState.status === "ready" ? "Enough recent data" : brief.dataState.status === "partial" ? "Partial coverage" : "Waiting for data"}</span>
+        <span className="finding__meta">{brief.dataState.status === "ready" ? "Enough recent data" : brief.dataState.status === "partial" ? "Partial coverage" : "Waiting for data"}</span>
       </div>
 
       <div className="decision-brief__grid">
@@ -559,10 +556,9 @@ function DiscoveryInbox({ items }: { items: DiscoveryInboxItem[] }): React.JSX.E
     <section className="trust-section discovery-inbox" aria-labelledby="discovery-inbox-title">
       <div className="section-heading">
         <div>
-          <p className="eyebrow">Discovery inbox · lifecycle view</p>
           <h3 id="discovery-inbox-title">Insights with a next state</h3>
         </div>
-          <span className="status status--controlled">{items.length} shown</span>
+          <span className="finding__meta">{items.length} shown</span>
       </div>
       {items.length ? (
         <>
@@ -572,7 +568,7 @@ function DiscoveryInbox({ items }: { items: DiscoveryInboxItem[] }): React.JSX.E
           <ol className="discovery-inbox__list">
             {items.map((item) => <li key={item.id} className={`discovery-inbox__item discovery-inbox__item--${item.state}`}>
               <div><strong>{item.finding.title}</strong><span className="muted">{item.finding.statement}</span><small>{item.stateReason}</small></div>
-              <span className="pill">{lifecycleLabel(item.state)} · {item.confidence.level}</span>
+              <span className="finding__meta">{lifecycleLabel(item.state)} · {item.confidence.level}</span>
             </li>)}
           </ol>
         </>
@@ -597,8 +593,8 @@ function EvidenceDisclosure({ finding, onFeedback }: { finding: Finding; onFeedb
   return <div className="evidence-disclosure"><p><strong>What supports it:</strong> {finding.evidence.map((reference) => reference.description).join("; ")}</p><p><strong>Confidence changed because:</strong> {finding.confidence.reasons[0] ?? "The engine has not recorded a change yet."}</p>{finding.confidence.limitations.length ? <p className="warn"><strong>Still limiting it:</strong> {finding.confidence.limitations.join("; ")}</p> : null}<fieldset className="finding__feedback"><legend>Help Pulse tune what it shows you</legend><button type="button" onClick={() => onFeedback(finding.id, "already-knew")}>Already knew this</button><button type="button" onClick={() => onFeedback(finding.id, "bad-data")}>Bad data</button><button type="button" onClick={() => onFeedback(finding.id, "stop-investigating")}>Stop investigating this</button></fieldset></div>;
 }
 
-function TrustSection({ title, kicker, children }: { title: string; kicker: string; children: React.ReactNode }): React.JSX.Element {
-  return <section className="trust-section"><div className="section-heading"><div><p className="eyebrow">{kicker}</p><h3>{title}</h3></div></div>{children}</section>;
+function TrustSection({ title, children }: { title: string; children: React.ReactNode }): React.JSX.Element {
+  return <section className="trust-section"><div className="section-heading"><div><h3>{title}</h3></div></div>{children}</section>;
 }
 
 /**
@@ -647,7 +643,7 @@ function SelfAssessmentCard({ report }: { report: SelfAssessment }): React.JSX.E
                 <td>{gradeLabel[subsystem.insights.grade] ?? subsystem.insights.grade}</td>
                 <td>{gradeLabel[subsystem.experiments.grade] ?? subsystem.experiments.grade}</td>
                 <td>
-                  <span className={subsystem.canRecommend.allowed ? "pill pill--confidence-high" : "pill"}>
+                  <span className="finding__meta">
                     {subsystem.canRecommend.allowed ? "Earned" : "Not yet earned"}
                   </span>
                   <small className="muted">{subsystem.canRecommend.reason}</small>
@@ -707,7 +703,7 @@ function ScanSensitivityCard({ report }: { report: ScanSensitivity }): React.JSX
                 <td>{outcome.observedDays}</td>
                 <td>{Number.isFinite(outcome.detectableEffect) ? `${outcome.detectableEffect.toFixed(2)} SD` : "—"}</td>
                 <td>
-                  <span className={outcome.canDetectFloor ? "pill pill--confidence-high" : "pill"}>
+                  <span className="finding__meta">
                     {outcome.canDetectFloor ? "Yes" : "Not yet"}
                   </span>
                 </td>
@@ -726,7 +722,7 @@ function ScanSensitivityCard({ report }: { report: ScanSensitivity }): React.JSX
   );
 }
 
-function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {  return <div className="reliability-list"><h4>{label}</h4>{profiles.length ? profiles.map((profile) => <div className="reliability-row" key={`${profile.kind}-${profile.id}`}><div><strong>{profile.name}</strong><span className="muted">{profile.eventCount} events · {profile.status}</span></div>{profile.score === null ? <span className="pill">Unrated</span> : <span className="reliability-score">{Math.round(profile.score * 100)}%</span>}</div>) : <p className="empty-inline">No profiles available yet.</p>}</div>;
+function ReliabilityList({ label, profiles }: { label: string; profiles: ReliabilityProfile[] }): React.JSX.Element {  return <div className="reliability-list"><h4>{label}</h4>{profiles.length ? profiles.map((profile) => <div className="reliability-row" key={`${profile.kind}-${profile.id}`}><div><strong>{profile.name}</strong><span className="muted">{profile.eventCount} events · {profile.status}</span></div>{profile.score === null ? <span className="finding__meta">Unrated</span> : <span className="reliability-score">{Math.round(profile.score * 100)}%</span>}</div>) : <p className="empty-inline">No profiles available yet.</p>}</div>;
 }
 
 function StudyMetric({ label, value, detail }: { label: string; value: string; detail: string }): React.JSX.Element {

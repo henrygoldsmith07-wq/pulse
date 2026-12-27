@@ -98,12 +98,14 @@ export function FindingCard({
       aria-labelledby={headingId}
     >
       <header className="finding__header">
-        <span className={`pill pill--${finding.evidenceClass}`}>{EVIDENCE_LABEL[finding.evidenceClass]}</span>
-        <span className={`pill pill--confidence-${finding.confidence.level}`}>
-          Confidence: {CONFIDENCE_LABEL[finding.confidence.level]}
-        </span>
-        <span className={`pill pill--replication-${replicationStatus}`}>{REPLICATION_LABEL[replicationStatus]}</span>
-        {finding.tags.includes("confirmatory") ? <span className="pill pill--confirmatory">Confirmatory</span> : finding.tags.includes("exploratory") ? <span className="pill pill--exploratory" title="Exploratory — needs a holdout to confirm">Exploratory</span> : null}
+        <span className="finding__meta">{EVIDENCE_LABEL[finding.evidenceClass]}</span>
+        <span className="finding__meta">Confidence: {CONFIDENCE_LABEL[finding.confidence.level]}</span>
+        {replicationStatus === "contradicted" ? (
+          <span className="pill pill--replication-contradicted">{REPLICATION_LABEL[replicationStatus]}</span>
+        ) : (
+          <span className="finding__meta">{REPLICATION_LABEL[replicationStatus]}</span>
+        )}
+        {finding.tags.includes("exploratory") ? <span className="pill pill--exploratory" title="Exploratory — needs a holdout to confirm">Exploratory</span> : null}
       </header>
 
       <h3 id={headingId} className="finding__title">
