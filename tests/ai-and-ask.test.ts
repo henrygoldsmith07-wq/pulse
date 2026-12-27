@@ -211,7 +211,7 @@ describe("question parsing", () => {
   });
 });
 
-function timedAccuracyEvent(sourceEventId: string, date: string, hour: number, accuracy: number): PulseEvent {
+function timedAccuracyEvent(sourceEventId: string, date: string, hour: number, accuracy: number, method = "practice"): PulseEvent {
   const ctx: NormaliseContext = {
     connectorId: "revise",
     connectorVersion: "1.0.0",
@@ -228,7 +228,7 @@ function timedAccuracyEvent(sourceEventId: string, date: string, hour: number, a
       category: "study",
       occurredAt: `${date}T${String(hour).padStart(2, "0")}:00:00Z`,
       metrics: { accuracy, marks_awarded: Math.round(accuracy * 10), marks_available: 10, response_ms: 120_000 },
-      attributes: { method: "practice" },
+      attributes: { method },
     },
     ctx,
   );
@@ -303,6 +303,80 @@ describe("Ask Pulse best-time safeguard", () => {
     expect(answer.statement).toMatch(/unlikely to be chance/);
     expect(answer.statement).toMatch(/corrected p/);
     expect(answer.statement).toMatch(/not proof that the time itself is responsible/);
+    expect(answer.evidence[0]!.sampleSize).toBe(42);
+  });
+});
+
+describe("Ask Pulse best-method safeguard", () => {
+  it("does not let repeated sessions in one sitting carry a best-method claim", () => {
+    // One sitting of ten high practice sessions and one sitting of ten low
+    // interleaved sessions: raw sessions would treat each sitting as ten
+    // independent observations and call practice the better method. On
+    // sitting-level cluster means the omnibus does not pass, so the answer
+    // says the methods are not distinguishable overall.
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      const practice = day === 0 ? 0.9 : 0.6;
+      const interleaved = day === 1 ? 0.3 : 0.6;
+      const practiceRepeats = day === 0 ? 10 : 1;
+      const interleavedRepeats = day === 1 ? 10 : 1;
+      for (let i = 0; i < practiceRepeats; i += 1) events.push(timedAccuracyEvent(`p-${day}-${i}`, date, 9, practice, "practice"));
+      for (let i = 0; i < interleavedRepeats; i += 1) events.push(timedAccuracyEvent(`i-${day}-${i}`, date, 14, interleaved, "interleaved"));
+    }
+
+    const answer = ask("Which study method works best for me?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("best-method");
+    expect(answer.declined).toBe(false);
+    expect(answer.statement).toMatch(/not distinguishable overall/);
+    expect(answer.statement).not.toMatch(/unlikely to be chance/);
+    expect(answer.statement).not.toMatch(/omnibus p = 0\.000/);
+    // The sample is independent sitting clusters, not the 60 raw sessions.
+    expect(answer.evidence[0]!.sampleSize).toBe(42);
+    expect(answer.caveats.join(" ")).toMatch(/sitting-level cluster means/);
+  });
+
+  it("picks the winning method by sitting-level mean, not raw session mean", () => {
+    // Practice has one sitting of twenty high sessions and twenty low sittings:
+    // its raw session mean (0.55) beats interleaved's (0.50), but its sitting
+    // mean (0.23) is far below interleaved's. The winner must be the method
+    // the clustered contrast actually favours.
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      if (day === 0) {
+        for (let i = 0; i < 20; i += 1) events.push(timedAccuracyEvent(`p-${day}-${i}`, date, 9, 0.9, "practice"));
+      } else {
+        events.push(timedAccuracyEvent(`p-${day}`, date, 9, 0.2, "practice"));
+      }
+      events.push(timedAccuracyEvent(`i-${day}`, date, 14, 0.5, "interleaved"));
+    }
+
+    const answer = ask("Which study method works best for me?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("best-method");
+    expect(answer.declined).toBe(false);
+    expect(answer.statement).toMatch(/interleaved comes out ahead/);
+    expect(answer.statement).not.toMatch(/practice comes out ahead/);
+  });
+
+  it("still calls a consistent sitting-level difference real", () => {
+    const start = "2025-07-01";
+    const events: PulseEvent[] = [];
+    for (let day = 0; day < 21; day += 1) {
+      const date = addDays(start, day);
+      const jitter = day % 2 === 0 ? 0.03 : -0.03;
+      events.push(timedAccuracyEvent(`p-${day}`, date, 9, 0.85 + jitter, "practice"));
+      events.push(timedAccuracyEvent(`i-${day}`, date, 14, 0.55 - jitter, "interleaved"));
+    }
+
+    const answer = ask("Which study method works best for me?", { events, registry, findings: [] });
+    expect(answer.intent).toBe("best-method");
+    expect(answer.declined).toBe(false);
+    expect(answer.statement).toMatch(/unlikely to be chance/);
+    expect(answer.statement).toMatch(/corrected p/);
+    expect(answer.statement).toMatch(/practice comes out ahead/);
     expect(answer.evidence[0]!.sampleSize).toBe(42);
   });
 });

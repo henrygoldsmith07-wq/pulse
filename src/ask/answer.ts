@@ -365,18 +365,70 @@ function answerBestMethod(context: AskContext, parse: ParsedQuestion, base: Base
   // short, and free of the control characters a newline would need to forge
   // a new instruction.
   const ranked = usable
-    .map(([method, items]) => ({ method: sanitiseFreeText(method), n: items.length, mean: mean(items.map((o) => o.value)) }))
-    .sort((a, b) => (definition.direction === "lower-better" ? a.mean - b.mean : b.mean - a.mean));
+    .map(([method, items]) => {
+      const clusters = clusterBySitting(items).values;
+      return {
+        method,
+        label: sanitiseFreeText(method),
+        n: items.length,
+        clusterMean: mean(clusters),
+        clusters,
+      };
+    })
+    .sort((a, b) => (definition.direction === "lower-better" ? a.clusterMean - b.clusterMean : b.clusterMean - a.clusterMean));
 
   const best = ranked[0]!;
-  const worst = ranked[ranked.length - 1]!;
+
+  // Discovery's attribute-split safeguard, applied here so Ask cannot claim
+  // more than the engine would publish for the same question:
+  //  1. the winner is chosen from the data, so a selection-free Kruskal-Wallis
+  //     omnibus across every method runs first — on sitting-level cluster
+  //     means, the same independent unit the contrast uses, so a dozen reviews
+  //     in one sitting cannot carry the gate;
+  //  2. the contrast runs on sitting-level cluster means, not raw sessions — a
+  //     dozen reviews in one sitting are one observation, not twelve;
+  //  3. the p-value pays a Bonferroni price for the number of methods that
+  //     could have won.
+  const omnibus = kruskalWallis(ranked.map((row) => row.clusters));
+  const bestObservations = observations.filter((observation) => String(observation.attributes.method) === best.method);
+  const restObservations = observations.filter((observation) => String(observation.attributes.method) !== best.method);
+  const clusteredBest = clusterBySitting(bestObservations).values;
+  const clusteredRest = clusterBySitting(restObservations).values;
+  const comparison =
+    clusteredBest.length >= 15 && clusteredRest.length >= 15
+      ? welchTTest(clusteredBest, clusteredRest)
+      : mannWhitneyU(clusteredBest, clusteredRest);
+  const correctedP = Number.isFinite(comparison.pValue) ? Math.min(1, comparison.pValue * usable.length) : NaN;
+  const omnibusPasses = Number.isFinite(omnibus.pValue) && omnibus.pValue <= 0.05;
+
+  const reading = !omnibusPasses
+    ? `Across the ${usable.length} methods the groups are not distinguishable overall (omnibus p = ${Number.isFinite(omnibus.pValue) ? round(omnibus.pValue, 3) : "n/a"}), so that lead is within the range chance could produce.`
+    : comparison.insufficient
+      ? "The difference is not large enough relative to the noise to call it real."
+      : `That gap is ${correctedP < 0.05 ? "unlikely to be chance" : "within the range chance could produce"} after correcting for having compared ${usable.length} methods (omnibus p = ${round(omnibus.pValue, 3)}, corrected p = ${round(correctedP, 3)}, ${comparison.effect.label}).`;
+
+  const statement = [
+    `On ${definition.name.toLowerCase()}, ${best.label} comes out ahead at ${formatValue(best.clusterMean, definition.format)} across ${best.clusters.length} sittings (${best.n} sessions), against ${formatValue(mean(clusteredRest), definition.format)} across the other methods (${clusteredRest.length} sittings, ${restObservations.length} sessions).`,
+    reading,
+    "You chose which method to use each time, so the methods were not applied to comparable material — treat this as a lead to test, not a verdict.",
+  ].join(" ");
 
   return {
     ...base,
-    statement: `On ${definition.name.toLowerCase()}, ${best.method} comes out ahead at ${formatValue(best.mean, definition.format)} across ${best.n} sessions, against ${formatValue(worst.mean, definition.format)} for ${worst.method} (${worst.n} sessions). You chose which method to use each time, so the methods were not applied to comparable material — treat this as a lead to test, not a verdict.`,
+    statement,
     findings: context.findings.filter((finding) => finding.tags.includes("attribute-split") && finding.metricIds.includes(metricId)),
-    evidence: ranked.map((row) => ({ description: `${row.method}: ${row.n} sessions`, sampleSize: row.n, metricIds: [metricId] })),
-    caveats: ["You likely picked easier or harder material for different methods, which alone could produce this gap."],
+    evidence: [
+      {
+        description: `${observations.length} sessions across ${ranked.length} methods (${clusteredBest.length + clusteredRest.length} independent sitting clusters)`,
+        sampleSize: clusteredBest.length + clusteredRest.length,
+        metricIds: [metricId],
+      },
+    ],
+    caveats: [
+      "You likely picked easier or harder material for different methods, which alone could produce this gap.",
+      "The contrast runs on sitting-level cluster means, and the winning method pays a correction for having been chosen from the results.",
+      ...(comparison.insufficient ? [comparison.insufficient] : []),
+    ],
   };
 }
 
