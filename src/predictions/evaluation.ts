@@ -247,7 +247,11 @@ export function intervalCoverage(
 // --- 4. drift ------------------------------------------------------------------
 
 export interface DriftStatus {
-  /** late-half MAE ÷ early-half MAE. 1 is stationary; above 1 is worsening. */
+  /**
+   * late-half MAE ÷ early-half MAE. 1 is stationary; above 1 is worsening.
+   * Infinity when the early half had zero error and the late half did not;
+   * 1 when both halves were error-free.
+   */
   ratio: number;
   /** Same ratio over the last k days versus the k before them. */
   trailingRatio: number;
@@ -276,22 +280,33 @@ export function driftStatus(
   }
 
   const maeOf = (values: readonly number[]): number => values.reduce((acc, v) => acc + Math.abs(v), 0) / Math.max(1, values.length);
+  // A zero-error window has no finite ratio: later errors against a perfect
+  // window are an unbounded worsening (Infinity), and zero against zero is
+  // unchanged (1). Returning NaN here made the reading print "NaN×" whenever
+  // the other monitor flagged drift, and called a perfect-then-wrong model
+  // "steady".
+  const ratioOf = (later: number, earlier: number): number => {
+    if (earlier > 0) return later / earlier;
+    return later > 0 ? Infinity : 1;
+  };
 
   const half = Math.floor(n / 2);
   const early = maeOf(errorsChronological.slice(0, half));
   const late = maeOf(errorsChronological.slice(half));
-  const ratio = early > 0 ? late / early : NaN;
+  const ratio = ratioOf(late, early);
 
   const k = opts.trailingWindow ?? Math.min(Math.max(7, Math.floor(n / 4)), Math.floor(half));
   const priorK = maeOf(errorsChronological.slice(Math.max(0, n - 2 * k), n - k));
   const lastK = maeOf(errorsChronological.slice(n - k));
-  const trailingRatio = priorK > 0 ? lastK / priorK : NaN;
+  const trailingRatio = ratioOf(lastK, priorK);
 
-  const drifted =
-    (Number.isFinite(ratio) && ratio >= flagRatio) || (Number.isFinite(trailingRatio) && trailingRatio >= flagRatio);
+  const drifted = ratio >= flagRatio || trailingRatio >= flagRatio;
 
+  const worstRatio = Math.max(ratio, trailingRatio);
   const reading = drifted
-    ? `The model is getting worse on recent days — recent errors run ${(Math.max(ratio, trailingRatio)).toFixed(2)}× the earlier rate. Trust its forecasts less until this settles.`
+    ? Number.isFinite(worstRatio)
+      ? `The model is getting worse on recent days — recent errors run ${worstRatio.toFixed(2)}× the earlier rate. Trust its forecasts less until this settles.`
+      : "The model is getting worse on recent days — the earlier comparison window had zero error and the recent window does not. Trust its forecasts less until this settles."
     : "Forecast errors have stayed steady over time; no sign yet that the pattern the model learned is wearing out.";
 
   return { ratio, trailingRatio, drifted, reading };
