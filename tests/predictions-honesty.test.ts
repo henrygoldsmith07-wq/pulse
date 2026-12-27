@@ -196,6 +196,41 @@ describe("drift status", () => {
     expect(Number.isNaN(result.ratio)).toBe(true);
     expect(result.reading).toMatch(/few/i);
   });
+
+  it("never prints NaN when the earlier window had zero error", () => {
+    // A perfect early half followed by real errors: the halves ratio is
+    // unbounded, and the trailing window's prior half is also zero.
+    const errors = [...Array.from({ length: 20 }, () => 0), ...Array.from({ length: 20 }, () => 4)];
+    const result = driftStatus(errors);
+    expect(result.drifted).toBe(true);
+    expect(result.ratio).toBe(Infinity);
+    expect(result.reading).not.toMatch(/NaN/);
+    expect(result.reading).toMatch(/zero error/i);
+  });
+
+  it("keeps a finite halves ratio when only the trailing prior window is zero", () => {
+    // Early half MAE 1, trailing prior window zero, trailing window 3: the
+    // halves ratio is finite (1.5) and flags drift; the trailing ratio is
+    // unbounded. The reading must not print NaN.
+    const errors = [
+      ...Array.from({ length: 20 }, () => 1),
+      ...Array.from({ length: 10 }, () => 0),
+      ...Array.from({ length: 10 }, () => 3),
+    ];
+    const result = driftStatus(errors);
+    expect(result.drifted).toBe(true);
+    expect(result.ratio).toBeCloseTo(1.5, 5);
+    expect(result.trailingRatio).toBe(Infinity);
+    expect(result.reading).not.toMatch(/NaN/);
+  });
+
+  it("treats a perfect model as steady rather than unknown", () => {
+    const result = driftStatus(Array.from({ length: 40 }, () => 0));
+    expect(result.drifted).toBe(false);
+    expect(result.ratio).toBe(1);
+    expect(result.trailingRatio).toBe(1);
+    expect(result.reading).toMatch(/steady/i);
+  });
 });
 
 describe("concept drift check", () => {
