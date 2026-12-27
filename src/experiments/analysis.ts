@@ -763,14 +763,24 @@ function buildSummary(
   groupA: readonly MetricObservation[],
   groupB: readonly MetricObservation[],
 ): string {
-  const meanA = mean(groupA.map((o) => o.value));
-  const meanB = mean(groupB.map((o) => o.value));
+  // The verdict rests on `comparison`, so the summary quotes the same means:
+  // for a paired crossover those are the block means, not the raw session
+  // means. With unequal sessions per block the raw means can point the other
+  // way and make a supported verdict read "lower under Intervention".
+  const rawMeanA = mean(groupA.map((o) => o.value));
+  const rawMeanB = mean(groupB.map((o) => o.value));
+  const meanA = Number.isFinite(comparison.meanA) ? comparison.meanA : rawMeanA;
+  const meanB = Number.isFinite(comparison.meanB) ? comparison.meanB : rawMeanB;
   const relative = meanB !== 0 ? ((meanA - meanB) / Math.abs(meanB)) * 100 : NaN;
   const change = Number.isFinite(relative)
     ? `${Math.abs(relative).toFixed(1)}% ${relative >= 0 ? "higher" : "lower"}`
     : `${(meanA - meanB).toFixed(3)} different`;
 
-  const head = `Across ${groupA.length} sessions under ${design.conditionA.label} and ${groupB.length} under ${design.conditionB.label}, ${design.targetMetricId} was ${change} under ${design.conditionA.label}`;
+  const paired = comparison.test === "paired_t";
+  const sample = paired
+    ? `${comparison.nA} paired blocks (${groupA.length} sessions under ${design.conditionA.label} and ${groupB.length} under ${design.conditionB.label})`
+    : `${groupA.length} sessions under ${design.conditionA.label} and ${groupB.length} under ${design.conditionB.label}`;
+  const head = `Across ${sample}, ${design.targetMetricId} was ${change} under ${design.conditionA.label}`;
   const ci = comparison.differenceCi
     ? ` (95% CI ${comparison.differenceCi.low.toFixed(3)} to ${comparison.differenceCi.high.toFixed(3)})`
     : "";
