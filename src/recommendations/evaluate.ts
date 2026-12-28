@@ -147,15 +147,20 @@ const ATTRIBUTION_RELATIVE_FLOOR = 0.01;
  * arithmetic drifts as the windows move apart.
  */
 function assessAttribution(
-  preValues: readonly number[],
+  prePoints: readonly { value: number; day: number }[],
+  trendSpanDays: number,
   outcomeMean: number,
   baselineMean: number,
   direction: string,
   evaluationWindowDays: number,
 ): AttributionAssessment {
-  const trendN = preValues.length;
-  const x = preValues.map((_, index) => index);
-  const trendPerDay = trendN >= MIN_TREND_DAYS ? theilSenSlope(x, preValues) : NaN;
+  const trendN = prePoints.length;
+  // Day offsets, not observation indices: a missing day is a gap in time, not
+  // a shorter interval. Compressing gaps into consecutive x steps overstated
+  // the per-day slope and anchored the extrapolation on the wrong day.
+  const x = prePoints.map((point) => point.day);
+  const y = prePoints.map((point) => point.value);
+  const trendPerDay = trendN >= MIN_TREND_DAYS ? theilSenSlope(x, y) : NaN;
 
   if (!Number.isFinite(trendPerDay)) {
     return {
@@ -170,17 +175,17 @@ function assessAttribution(
 
   // Anchor the fitted line through the pre-period's own centre of mass, then
   // extrapolate to the midpoint of the outcome window. That midpoint sits
-  // (evaluationWindowDays + 1) / 2 days after the first outcome day, which is
-  // one day past the last pre-period day.
+  // (evaluationWindowDays + 3) / 2 days after the last pre-period day, which
+  // is the last day of the trend series even when the final days are missing.
   const meanX = mean(x);
-  const meanY = mean(preValues);
+  const meanY = mean(y);
   const intercept = meanY - trendPerDay * meanX;
-  const daysFromPrePeriodStart = (trendN - 1) + (evaluationWindowDays + 3) / 2;
+  const daysFromPrePeriodStart = (trendSpanDays - 1) + (evaluationWindowDays + 3) / 2;
   const counterfactualValue = intercept + trendPerDay * daysFromPrePeriodStart;
   const trendAdjustedDelta = outcomeMean - counterfactualValue;
 
   // The margin is scaled to how much this metric normally moves on its own.
-  const noise = mad(preValues);
+  const noise = mad(y);
   const level = Math.abs(baselineMean) > 0 ? Math.abs(baselineMean) : 1;
   const margin = Math.max(ATTRIBUTION_MARGIN * noise, ATTRIBUTION_RELATIVE_FLOOR * level);
 
@@ -333,9 +338,12 @@ export function evaluateOutcomeFromStore(
   // days stay missing — an invented zero would manufacture a downward slope.
   const trendStart = addDays(baseStart, -TREND_LOOKBACK_DAYS);
   const trendSeries = dailySeries(allEvents, definition, { fillGaps: true, from: trendStart, to: baseEnd });
-  const preValues = trendSeries.values.filter((value) => Number.isFinite(value));
+  const trendPoints = trendSeries.values
+    .map((value, day) => ({ value, day }))
+    .filter((point) => Number.isFinite(point.value));
   const attribution = assessAttribution(
-    preValues,
+    trendPoints,
+    trendSeries.values.length,
     outcomeMean,
     baselineMean,
     options.direction,

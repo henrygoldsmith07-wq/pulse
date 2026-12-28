@@ -29,13 +29,21 @@ async function attributionFor(
     evaluationWindowDays = 7,
     baselineWindowDays = 7,
     totalDays = 60,
-  }: { acceptedAt?: string; evaluationWindowDays?: number; baselineWindowDays?: number; totalDays?: number } = {},
+    skip,
+  }: {
+    acceptedAt?: string;
+    evaluationWindowDays?: number;
+    baselineWindowDays?: number;
+    totalDays?: number;
+    skip?: (dayIndex: number) => boolean;
+  } = {},
 ): Promise<{ attribution: AttributionAssessment | null; evaluable: boolean; delta: number | null }> {
   const nowMs = Date.parse(`${acceptedAt}T12:00:00Z`);
   const p = new Pulse({ timezone: TZ, now: () => nowMs });
 
   const events = [];
   for (let i = 0; i < totalDays; i += 1) {
+    if (skip?.(i)) continue;
     const date = new Date(Date.parse("2025-01-01T00:00:00Z") + i * 86_400_000).toISOString().slice(0, 10);
     const accuracy = accuracyFor(i);
     events.push(
@@ -144,6 +152,23 @@ describe("recommendation outcome attribution vs. prior trend", () => {
     // Either the evaluation itself is too thin (no attribution at all), or the
     // trend reports itself unavailable. Both are honest; neither invents one.
     if (attribution) expect(attribution.verdict).toBe("unavailable");
+  });
+
+  it("keeps the trend on calendar days when the pre-period has gaps", async () => {
+    // The metric climbs steadily across the whole period, so the action gets
+    // no credit. Every other day of the trend look-back (days 17–37) is
+    // missing: the trend must still be fitted per calendar day and
+    // extrapolated from the last pre-period day, not from the last observed
+    // one. Compressing the gaps into consecutive steps overstated the slope
+    // and pushed the counterfactual past the outcome, reading as
+    // "counter-indicated" for a metric that simply continued its trend.
+    const { attribution, evaluable } = await attributionFor((i) => 0.5 + i * 0.008, {
+      skip: (i) => i >= 17 && i < 38 && i % 2 === 1,
+    });
+    expect(evaluable).toBe(true);
+    expect(attribution).not.toBeNull();
+    expect(attribution!.verdict).toBe("no-clear-attribution");
+    expect(Math.abs(attribution!.trendAdjustedDelta)).toBeLessThan(0.02);
   });
 
   it("never uses causal language in the attribution reading", async () => {
