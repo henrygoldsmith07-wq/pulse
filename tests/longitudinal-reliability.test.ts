@@ -64,6 +64,17 @@ describe("longitudinal data robustness", () => {
     expect(diag.travelDays).toContain("2025-06-12");
   });
 
+  it("reports the DST day length in the timezone the day was recorded in", async () => {
+    const pulse = new Pulse({ timezone: "UTC", now: () => Date.parse("2025-11-01T12:00:00Z") });
+    const before = mkEvent({ occurredAt: "2025-10-25T09:00:00Z", timezone: "Europe/London", localDate: "2025-10-25" });
+    const dstDay = mkEvent({ occurredAt: "2025-10-26T09:00:00Z", timezone: "Europe/London", localDate: "2025-10-26" });
+    await pulse.store.put([before, dstDay]);
+    const diag = pulse.longitudinalDiagnostics();
+    expect(diag.dstTransitionDays).toContain("2025-10-26");
+    expect(diag.diagnostics.some((d) => d.includes("that day is 25h long"))).toBe(true);
+    expect(diag.diagnostics.some((d) => d.includes("that day is 24h long"))).toBe(false);
+  });
+
   it("surfaces missing days as diagnostics, not as zero", async () => {
     const pulse = new Pulse({ timezone: "UTC", now: () => Date.parse("2025-06-20T12:00:00Z") });
     const a = mkEvent({ occurredAt: "2025-06-10T10:00:00Z", localDate: "2025-06-10" });
