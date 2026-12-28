@@ -60,7 +60,7 @@ export function rollingBaseline(series: DailySeries, options: BaselineOptions = 
     const windowStart = addDays(current.date, -windowDays);
     let window = observed
       .slice(0, i)
-      .filter((point) => Number.isFinite(point.value) && point.date > windowStart);
+      .filter((point) => Number.isFinite(point.value) && point.date >= windowStart);
 
     if (options.dayOfWeekAdjusted) {
       const sameDay = window.filter((point) => point.dow === current.dow);

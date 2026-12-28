@@ -283,6 +283,11 @@ describe("baselines and anomalies", () => {
     expect(points.every((point) => Number.isNaN(point.expected))).toBe(true);
   });
 
+  it("uses the full trailing window of days it names", () => {
+    const points = rollingBaseline(series(Array.from({ length: 40 }, () => 1)), { minObservations: 5 });
+    expect(points[points.length - 1]!.windowSize).toBe(28);
+  });
+
   it("detects a genuine spike and ignores ordinary variation", () => {
     const rng = createRng("anomaly");
     const values = Array.from({ length: 60 }, () => normalDeviate(rng, 10, 1));
