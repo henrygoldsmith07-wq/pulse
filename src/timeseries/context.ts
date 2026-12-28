@@ -135,7 +135,7 @@ export function contextAwareBaseline(
     const current = observed[index]!;
     if (!Number.isFinite(current.value)) continue;
     const start = addDays(current.date, -windowDays);
-    const prior = observed.slice(0, index).filter((item) => Number.isFinite(item.value) && item.date > start);
+    const prior = observed.slice(0, index).filter((item) => Number.isFinite(item.value) && item.date >= start);
     const currentExplicit = explicitFamilies(current.labels);
     const currentCalendar = current.labels.filter((label) => label === "weekday" || label === "weekend" || label.startsWith("season:"));
     const contextPrior = currentExplicit.length
