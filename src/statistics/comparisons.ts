@@ -265,6 +265,68 @@ export function wilcoxonSignedRank(before: readonly number[], after: readonly nu
   };
 }
 
+/**
+ * Exact Wilcoxon signed-rank for small paired samples.
+ *
+ * The normal approximation in `wilcoxonSignedRank` needs at least six
+ * non-zero differences before its p-value can be trusted, which leaves a
+ * four- or five-block crossover with no paired cross-check at all. Below that
+ * threshold the null distribution of W+ is small enough to enumerate every
+ * sign assignment (2^n ≤ 32 for n ≤ 5), so the p-value is exact rather than
+ * approximated. Zero differences are dropped, as in the signed-rank test.
+ */
+export function exactWilcoxonSignedRank(before: readonly number[], after: readonly number[]): ComparisonResult {
+  assertFinite(before, "before");
+  assertFinite(after, "after");
+  if (before.length !== after.length) throw new Error("exactWilcoxonSignedRank requires equal-length series");
+
+  const diffs = after.map((v, i) => v - before[i]!).filter((d) => d !== 0);
+  const n = diffs.length;
+  if (n === 0) {
+    return insufficientResult("wilcoxon_signed_rank", 0, 0, "No non-zero differences");
+  }
+  if (n > 5) {
+    return insufficientResult("wilcoxon_signed_rank", n, n, "Exact enumeration is only defined below six non-zero differences");
+  }
+
+  const ranks = rank(diffs.map(Math.abs));
+  let wPlus = 0;
+  for (let i = 0; i < n; i += 1) if (diffs[i]! > 0) wPlus += ranks[i]!;
+
+  // Two-sided exact p: double the smaller tail of the enumerated W+ distribution.
+  const total = 2 ** n;
+  let atLeast = 0;
+  let atMost = 0;
+  for (let mask = 0; mask < total; mask += 1) {
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) if (mask & (1 << i)) sum += ranks[i]!;
+    if (sum >= wPlus) atLeast += 1;
+    if (sum <= wPlus) atMost += 1;
+  }
+  const pValue = Math.min(1, (2 * Math.min(atLeast, atMost)) / total);
+
+  // Matched-pairs rank-biserial: (W+ − W−) / (W+ + W−), bounded on [-1, 1].
+  const meanW = (n * (n + 1)) / 4;
+  const rb = meanW > 0 ? (wPlus - meanW) / meanW : NaN;
+
+  return {
+    test: "wilcoxon_signed_rank",
+    statistic: wPlus,
+    pValue,
+    nA: n,
+    nB: n,
+    meanA: mean(after),
+    meanB: mean(before),
+    difference: mean(after) - mean(before),
+    effect: {
+      kind: "rank_biserial",
+      value: rb,
+      magnitude: magnitudeForR(rb),
+      label: `${rb >= 0 ? "+" : ""}${rb.toFixed(2)} rank effect`,
+    },
+  };
+}
+
 /** Two-proportion z-test with a Wilson-style interval on the difference. */
 export function twoProportionTest(
   successesA: number,

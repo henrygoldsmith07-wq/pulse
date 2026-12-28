@@ -371,6 +371,51 @@ describe("experiment analysis", () => {
     expect(result.summary).toMatch(/5 paired blocks/);
   });
 
+  it("cross-checks a four- or five-block crossover on the paired block means, not raw sessions", () => {
+    // Same fixture as the summary test: the paired block means favour the
+    // intervention (0.8 vs 0.5) while the raw session mean is lower (0.42 vs
+    // 0.5) because one block carries 100 low sessions. The secondary
+    // cross-check must stay paired — an unpaired rank test on raw sessions
+    // reads the 100-session block as the whole intervention and reports a
+    // disagreement that is an artefact of unequal block sizes.
+    const start = "2025-07-01";
+    const assignments = Array.from({ length: 10 }, (_, block) => ({
+      date: addDays(start, block),
+      condition: (block % 2 === 0 ? "A" : "B") as "A" | "B",
+      block,
+    }));
+    const pairedDesign: ExperimentDesign = {
+      ...design,
+      id: "exp-paired-crosscheck",
+      startDate: start,
+      endDate: "2025-07-10",
+      durationDays: 10,
+      blockDays: 1,
+      washoutDays: 0,
+      baselineDays: 0,
+      minSamplePerCondition: 2,
+      assignments,
+    };
+    const events: PulseEvent[] = [];
+    for (const assignment of assignments) {
+      if (assignment.condition === "B") {
+        events.push(attemptEvent(`${assignment.date}-b`, assignment.date, 0.5));
+      } else if (assignment.block === 2) {
+        for (let i = 0; i < 100; i += 1) events.push(attemptEvent(`${assignment.date}-a-${i}`, assignment.date, 0.4));
+      } else {
+        events.push(attemptEvent(`${assignment.date}-a`, assignment.date, 0.9));
+      }
+    }
+    const result = analyseExperiment(pairedDesign, events, {
+      registry,
+      predictedEffect: 0.5,
+      now: () => Date.parse("2025-07-11T12:00:00Z"),
+    });
+    expect(result.secondaryComparison?.test).toBe("wilcoxon_signed_rank");
+    expect(result.secondaryComparison?.effect.value).toBeGreaterThan(0);
+    expect(result.reasons.join(" ")).not.toMatch(/disagree on the direction/);
+  });
+
   it("says a before/after design cannot separate the change from anything else", () => {
     const baDesign = designExperiment(makeHypothesis(), { startDate: "2025-07-07", type: "before-after", sessionsPerWeek: 6, now: clock });
     const baDates = baDesign.assignments.map((assignment) => assignment.date);

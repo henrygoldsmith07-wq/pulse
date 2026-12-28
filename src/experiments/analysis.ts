@@ -22,7 +22,7 @@ import type { DeviationEntry, DeviationReport } from "./governance.js";
 import { deriveDeviations } from "./governance.js";
 import { observationsFor, type MetricObservation } from "../metrics/compute.js";
 import type { MetricRegistry } from "../metrics/registry.js";
-import { mannWhitneyU, pairedTTest, welchTTest, wilcoxonSignedRank, type ComparisonResult } from "../statistics/comparisons.js";
+import { exactWilcoxonSignedRank, mannWhitneyU, pairedTTest, welchTTest, wilcoxonSignedRank, type ComparisonResult } from "../statistics/comparisons.js";
 import { mean, slope } from "../statistics/descriptive.js";
 import { intervalCrossesZero, type Interval } from "../statistics/effects.js";
 import { gradeConfidence, causalityCaveat, type ConfidenceAssessment } from "../statistics/confidence.js";
@@ -665,8 +665,10 @@ function secondaryNote(spec: ExperimentOutcome, comparison: ComparisonResult, ad
  * four blocks pairs consecutive A and B block means; anything else compares
  * the raw sessions. A second method always accompanies the first, so a
  * verdict is never the artefact of one test's assumptions. Wilcoxon needs six
- * pairs; below that, an unpaired rank test on the raw sessions is the honest
- * cross-check available.
+ * pairs for its normal approximation; below that the exact signed-rank
+ * distribution is enumerated on the same block means, so the cross-check
+ * stays paired instead of falling back to an unpaired test on raw sessions
+ * that unequal block sizes can dominate.
  */
 function computeComparison(
   design: ExperimentDesign,
@@ -682,7 +684,7 @@ function computeComparison(
       const secondary =
         a.length >= 6
           ? wilcoxonSignedRank(b, a)
-          : mannWhitneyU(groupA.map((o) => o.value), groupB.map((o) => o.value));
+          : exactWilcoxonSignedRank(b, a);
       // The pair count is the sample the power calculation must use: n paired
       // observations, not n per group.
       return { comparison, secondary, design: { kind: "paired", nPairs: a.length } };
