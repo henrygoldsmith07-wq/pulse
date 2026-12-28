@@ -219,6 +219,7 @@ export function diagnoseLongitudinal(
   const sortedByTime = [...events].sort((a, b) => toInstant(a.occurredAt) - toInstant(b.occurredAt));
   const timezoneShifts: TimezoneShift[] = [];
   const dstTransitionDays: string[] = [];
+  const dstDayLengths = new Map<string, number>();
   let prevTz: string | null = null;
   const seenDaysForDst = new Set<string>();
   for (const ev of sortedByTime) {
@@ -238,7 +239,10 @@ export function diagnoseLongitudinal(
     if (!seenDaysForDst.has(ev.localDate)) {
       seenDaysForDst.add(ev.localDate);
       const len = localDayLengthHours(ev.localDate, ev.timezone);
-      if (len !== 24) dstTransitionDays.push(ev.localDate);
+      if (len !== 24) {
+        dstTransitionDays.push(ev.localDate);
+        dstDayLengths.set(ev.localDate, len);
+      }
     }
   }
 
@@ -308,7 +312,7 @@ export function diagnoseLongitudinal(
   else diagnostics.push("No multi-day gaps detected in this window.");
   if (deviceChanges.length) diagnostics.push(`${deviceChanges.length} device change(s) detected — continuity is tracked by metric, not by device.`);
   if (timezoneShifts.length) diagnostics.push(`${timezoneShifts.length} timezone shift(s); wall-clock analysis stays correct.`);
-  if (dstTransitionDays.length) diagnostics.push(`DST transition on ${dstTransitionDays[0]} — that day is ${localDayLengthHours(dstTransitionDays[0]!, timezone)}h long.`);
+  if (dstTransitionDays.length) diagnostics.push(`DST transition on ${dstTransitionDays[0]} — that day is ${dstDayLengths.get(dstTransitionDays[0]!)!}h long.`);
   if (travelDays.length) diagnostics.push(`${travelDays.length} travel day(s) flagged — baselines exclude travel context.`);
   if (reExportedCount > 0) diagnostics.push(`${reExportedCount} re-exported measurement(s) will be deduplicated before analysis.`);
   if (delayedSyncCount > 0) diagnostics.push(`${delayedSyncCount} event(s) arrived >7 days late — late data still counts once received.`);
