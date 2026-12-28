@@ -347,7 +347,7 @@ export function effectStability(
     blocks,
     directionAgreement,
     minimumRetention,
-    stable: directionAgreement && minimumRetention >= (options.retentionThreshold ?? 0.67),
+    stable: blocks.length > 0 && directionAgreement && minimumRetention >= (options.retentionThreshold ?? 0.67),
   };
 }
 

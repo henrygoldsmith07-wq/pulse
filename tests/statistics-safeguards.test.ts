@@ -70,6 +70,12 @@ describe("P1 statistical safeguards", () => {
     expect(stable.stable).toBe(true);
   });
 
+  it("does not call an effect stable when no time block can be estimated", () => {
+    const small = effectStability([1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]);
+    expect(small.blocks).toHaveLength(0);
+    expect(small.stable).toBe(false);
+  });
+
   it("checks confounder sensitivity and negative controls", () => {
     const exposure = Array.from({ length: 20 }, (_, index) => index + 1);
     const outcome = exposure.map((value) => value * 2 + (value % 2));
