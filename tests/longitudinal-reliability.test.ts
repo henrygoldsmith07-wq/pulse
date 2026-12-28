@@ -75,6 +75,19 @@ describe("longitudinal data robustness", () => {
     expect(diag.diagnostics.some((d) => d.includes("that day is 24h long"))).toBe(false);
   });
 
+  it("measures the early half of a sampling-rate window over its real days", async () => {
+    const pulse = new Pulse({ timezone: "UTC", now: () => Date.parse("2025-06-20T12:00:00Z") });
+    const day = (n: number) => `2025-06-${String(n).padStart(2, "0")}`;
+    const events: PulseEvent[] = [];
+    for (let i = 0; i < 28; i++) {
+      const date = i < 10 ? day(1 + (i % 7)) : day(8 + ((i - 10) % 7));
+      events.push(mkEvent({ occurredAt: `${date}T09:${String(i).padStart(2, "0")}:00Z`, localDate: date, metrics: { accuracy: 0.5 + i / 100 } }));
+    }
+    await pulse.store.put(events);
+    const diag = pulse.longitudinalDiagnostics();
+    expect(diag.samplingRateShifts).toEqual([]);
+  });
+
   it("surfaces missing days as diagnostics, not as zero", async () => {
     const pulse = new Pulse({ timezone: "UTC", now: () => Date.parse("2025-06-20T12:00:00Z") });
     const a = mkEvent({ occurredAt: "2025-06-10T10:00:00Z", localDate: "2025-06-10" });

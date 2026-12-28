@@ -199,7 +199,7 @@ export function diagnoseLongitudinal(
   for (const [source, list] of bySource) {
     const early = list.filter((e) => e.localDate < midDate).length;
     const late = list.filter((e) => e.localDate >= midDate).length;
-    const earlyDays = Math.max(1, daysBetween(from, midDate) + 1);
+    const earlyDays = Math.max(1, daysBetween(from, midDate));
     const lateDays = Math.max(1, daysBetween(midDate, to) + 1);
     const earlyRate = (early / earlyDays) * 7;
     const lateRate = (late / lateDays) * 7;
