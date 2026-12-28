@@ -10,6 +10,7 @@ import {
   outlierSensitivity,
   propagateMeasurementError,
   reliabilityWeightedEvidence,
+  robustZ,
   timestampReliability,
   timestampUncertainty,
 } from "../src/statistics/safeguards.js";
@@ -74,6 +75,11 @@ describe("P1 statistical safeguards", () => {
     const small = effectStability([1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]);
     expect(small.blocks).toHaveLength(0);
     expect(small.stable).toBe(false);
+  });
+
+  it("scores a value against a constant reference on the baseline floor", () => {
+    expect(robustZ(5, [5, 5, 5, 5])).toBe(0);
+    expect(robustZ(100, [5, 5, 5, 5])).toBeGreaterThan(3);
   });
 
   it("checks confounder sensitivity and negative controls", () => {
