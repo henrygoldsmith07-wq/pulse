@@ -478,8 +478,9 @@ export function reliabilityWeightedEffect(items: readonly ReliabilityObservation
 
 export function robustZ(value: number, reference: readonly number[]): number {
   assertFinite(reference, "reference");
+  const centre = median(reference);
   const scale = mad(reference);
-  return scale > 0 ? (value - median(reference)) / scale : 0;
+  return (value - centre) / (scale > 0 ? scale : Math.max(1e-9, Math.abs(centre) * 0.05));
 }
 
 export function standardErrorWithAutocorrelation(values: readonly number[], maxLag = 7): number {
