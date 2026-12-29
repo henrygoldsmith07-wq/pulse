@@ -324,7 +324,8 @@ export function buildStatisticalInspection(
   const outlierResult = lower.length >= 2 && higher.length >= 2
     ? outlierSensitivity(lower, higher, { cutoff: normalised.outlierCutoff })
     : null;
-  const stabilityResult = lower.length >= 2 && higher.length >= 2 ? effectStability(lower, higher) : null;
+  const stabilityEstimate = lower.length >= 2 && higher.length >= 2 ? effectStability(lower, higher) : null;
+  const stabilityResult = stabilityEstimate && stabilityEstimate.blocks.length > 0 ? stabilityEstimate : null;
 
   const controls = buildConfounderControls(pair.dates, normalised);
   const confounderResult = pair.exposure.length && Object.keys(controls).length

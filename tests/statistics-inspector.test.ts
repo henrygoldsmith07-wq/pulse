@@ -234,4 +234,17 @@ describe("user-controlled statistical inspector", () => {
     expect(report.robustness.outliers).toBeNull();
     expect(report.limitations).toEqual(expect.arrayContaining([expect.stringMatching(/minimum sample thresholds/)]));
   });
+
+  it("withholds the stability reading when no time block could be estimated", () => {
+    const events = Array.from({ length: 6 }, (_, index) => event(index));
+    const report = buildStatisticalInspection(
+      { events, registry: registry() },
+      { outcomeMetricId: outcomeDefinition.id, exposureMetricId: exposureDefinition.id },
+    );
+
+    expect(report.robustness.stability).toBeNull();
+    const stability = report.checks.find((check) => check.id === "stability");
+    expect(stability?.status).toBe("not-available");
+    expect(stability?.detail).not.toMatch(/0 blocks/);
+  });
 });
