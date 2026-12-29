@@ -27,23 +27,27 @@
   --brand: #4c2f92;
   --brand-contrast: #ffffff;
   --subtle-line: #eaecf0;
-  --radius: 8px;
+  --radius: 12px;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 10px 28px -14px rgba(16, 24, 40, 0.22);
+  --edge: rgba(255, 255, 255, 0.9);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #14161a;
-    --fg: #eceef2;
-    --muted: #a6adb8;
-    --line: #333941;
-    --card: #1c1f25;
+    --bg: #0d1117;
+    --fg: #e9ebf0;
+    --muted: #9aa3b2;
+    --line: #232b38;
+    --card: #151b24;
     --accent: #8dbdf0;
     --warn: #f0a86a;
     --danger: #ff8a80;
     --ok: #77d3ac;
-    --brand: #c9b6ff;
-    --brand-contrast: #14161a;
-    --subtle-line: #333941;
+    --brand: #b8a6ff;
+    --brand-contrast: #0d1117;
+    --subtle-line: #1d2531;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 14px 34px -16px rgba(0, 0, 0, 0.9);
+    --edge: rgba(255, 255, 255, 0.07);
   }
 }
 
@@ -267,6 +271,7 @@ h4 {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  box-shadow: var(--shadow), inset 0 1px 0 var(--edge);
   margin-bottom: 1rem;
   padding: 1rem 1.15rem;
 }
@@ -1460,3 +1465,24 @@ select {
   .causal-map__hint { text-align: left; }
   .causal-map__experiment button { white-space: normal; }
 }
+
+/* --- Design pass: one anchor per screen, one accent, big numerals --------- */
+
+/* Phone: the primary sections become a single row, so the answer sits above the fold. */
+@media (max-width: 700px) {
+  .primary-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.4rem; margin: 0.6rem 0; }
+  .primary-tabs .tab--primary { align-items: center; padding: 0.5rem 0.35rem; }
+  .primary-tabs .tab__question { display: none; }
+  .primary-tabs .tab__label { font-size: 0.86rem; }
+}
+
+.today__answer { font-size: 1.5rem; line-height: 1.38; letter-spacing: -0.015em; font-weight: 650; }
+
+/* The one number the Today screen is about: the biggest move, read at a glance. */
+.today__hero-stat { display: flex; align-items: baseline; gap: 0.6rem; margin: 0.85rem 0 0.2rem; }
+.today__hero-number { font-size: 2.5rem; line-height: 1; font-weight: 700; letter-spacing: -0.03em;
+  color: var(--brand); font-variant-numeric: tabular-nums; }
+.today__hero-label { color: var(--muted); font-size: 0.9rem; }
+
+.today__item { border-radius: var(--radius); box-shadow: var(--shadow), inset 0 1px 0 var(--edge); }
+.evidence-chip { box-shadow: inset 0 1px 0 var(--edge); }
