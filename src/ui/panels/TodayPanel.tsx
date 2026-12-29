@@ -70,6 +70,11 @@ export function TodayPanel({
   const answer = composeTodayAnswer({ brief, findings, recommendations });
   const primary = findings[0] ?? null;
   const actionable = brief.action ?? recommendations[0] ?? null;
+  const topChange = brief.whatChanged[0] ?? null;
+  const heroNumber =
+    topChange && Number.isFinite(topChange.change.relativeChange)
+      ? `${topChange.change.relativeChange >= 0 ? "+" : "−"}${Math.abs(Math.round(topChange.change.relativeChange * 100))}%`
+      : null;
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 
@@ -95,6 +100,12 @@ export function TodayPanel({
             {EVIDENCE_LABEL[answer.mainEvidenceClass]}
           </span>
         </p>
+        {topChange && heroNumber ? (
+          <p className="today__hero-stat">
+            <span className="today__hero-number">{heroNumber}</span>
+            <span className="today__hero-label">{topChange.definition.name} against your typical week</span>
+          </p>
+        ) : null}
       </section>
 
       {answer.whatChanged.length > 0 ? (
