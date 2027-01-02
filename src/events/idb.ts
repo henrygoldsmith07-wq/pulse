@@ -163,7 +163,15 @@ function indexedDbKv(dbName: string): KvDriver {
   };
 }
 
-/** localStorage fallback: same stack, per-key JSON entries under one namespace. */
+/**
+ * localStorage fallback: same stack, per-key JSON entries under one namespace.
+ *
+ * Reads never throw on content this driver did not write: another app (or a
+ * half-finished write) can leave unparseable JSON under a Pulse key, and a
+ * driver that crashes there takes every read of every store down with it. A
+ * corrupt entry instead behaves as absent on `get`, and is passed through raw
+ * by `getAll` so the integrity layer — not the driver — decides its fate.
+ */
 function localStorageKv(namespace: string): KvDriver {
   const full = (store: string, key: string): string => `${namespace}.${store}.${key}`;
   return {
@@ -171,7 +179,12 @@ function localStorageKv(namespace: string): KvDriver {
       await fn({
         get: async (s, k) => {
           const raw = globalThis.localStorage?.getItem(full(s, k));
-          return raw === null || raw === undefined ? undefined : JSON.parse(raw);
+          if (raw === null || raw === undefined) return undefined;
+          try {
+            return JSON.parse(raw);
+          } catch {
+            return undefined;
+          }
         },
         put: async (s, k, v) => void globalThis.localStorage?.setItem(full(s, k), JSON.stringify(v)),
         delete: async (s, k) => void globalThis.localStorage?.removeItem(full(s, k)),
@@ -185,11 +198,22 @@ function localStorageKv(namespace: string): KvDriver {
       for (let i = 0; i < storage.length; i += 1) {
         const storageKey = storage.key(i);
         if (!storageKey || !storageKey.startsWith(prefix)) continue;
-        out.push({ key: storageKey.slice(prefix.length), value: JSON.parse(storage.getItem(storageKey) ?? "null") });
+        const raw = storage.getItem(storageKey);
+        if (raw === null) continue;
+        out.push({ key: storageKey.slice(prefix.length), value: parseJsonLeniently(raw) });
       }
       return out;
     },
   };
+}
+
+/** Parses what this driver wrote; anything else passes through raw so integrity checks see it as corrupt. */
+function parseJsonLeniently(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
 }
 
 /** Picks the strongest driver this environment offers. Injectable for tests. */

@@ -49,7 +49,7 @@ interface EnvelopeRecord {
 }
 
 /** Reads the export envelope and hands each record to the ingest path. */
-function createProtocolReader(storage: ProtocolStorageLike, storageKey: string): SourceReader<unknown> {
+function createProtocolReader(storage: ProtocolStorageLike, storageKey: string, expectedApp: string): SourceReader<unknown> {
   return {
     async read() {
       const raw = storage.getItem(storageKey);
@@ -59,10 +59,16 @@ function createProtocolReader(storage: ProtocolStorageLike, storageKey: string):
         envelope = JSON.parse(raw) as EnvelopeRecord;
       } catch {
         // Corrupt envelope: surface as a single poisoned row so health shows it.
-        return { records: [{ __poisoned: true }], hasMore: false };
+        return { records: [{ __poisoned: `Protocol export at "${storageKey}" is not valid JSON` }], hasMore: false };
       }
       if (envelope.protocol !== EXPORT_PROTOCOL || envelope.exportVersion !== EXPORT_VERSION) {
         return { records: [], hasMore: false };
+      }
+      if (envelope.app !== expectedApp) {
+        return {
+          records: [{ __poisoned: `Protocol export app "${String(envelope.app)}" does not match connector app "${expectedApp}"` }],
+          hasMore: false,
+        };
       }
       return { records: Array.isArray(envelope.events) ? envelope.events : [], hasMore: false };
     },
@@ -90,11 +96,12 @@ export function createProtocolSourceConnector(options: ProtocolConnectorOptions)
       },
     ],
     emits: [],
-    reader: createProtocolReader(storage ?? { getItem: () => null }, options.storageKey),
+    reader: createProtocolReader(storage ?? { getItem: () => null }, options.storageKey, options.app),
     map: (record: unknown): RawEventInput[] => {
       // Poison marker from a corrupt envelope becomes one explicit rejection.
       if (typeof record === "object" && record !== null && "__poisoned" in record) {
-        throw new Error(`Protocol export at "${options.storageKey}" is not valid JSON`);
+        const reason = (record as { __poisoned: unknown }).__poisoned;
+        throw new Error(typeof reason === "string" ? reason : `Protocol export at "${options.storageKey}" is not valid JSON`);
       }
       const issues = validatePulseEventV1(record);
       if (issues.length > 0) throw new Error(`Protocol validation failed: ${issues.join("; ")}`);

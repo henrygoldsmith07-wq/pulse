@@ -150,6 +150,50 @@ describe("sync engine", () => {
     expect(store.size).toBe(0);
   });
 
+  it.each([
+    ["zero page size", { pageSize: 0 }, /pageSize must be a positive safe integer/],
+    ["negative page size", { pageSize: -1 }, /pageSize must be a positive safe integer/],
+    ["zero page limit", { maxPages: 0 }, /maxPages must be a positive safe integer/],
+    ["fractional page limit", { maxPages: 1.5 }, /maxPages must be a positive safe integer/],
+    ["invalid timezone", { timezone: "Mars/Olympus_Mons" }, /Unknown IANA time zone/],
+  ] as const)("rejects %s before fetching", async (_label, override, expected) => {
+    const { engine, connector, consent } = setup();
+    consent.grant(connector);
+    let fetched = false;
+    const guarded: Connector = {
+      ...connector,
+      async fetch(request) {
+        fetched = true;
+        return connector.fetch(request);
+      },
+    };
+    const report = await engine.sync(guarded, {
+      timezone: "UTC",
+      now: clock,
+      ...override,
+    });
+    expect(report.error).toMatch(expected);
+    expect(report.health.status).toBe("failing");
+    expect(report.pages).toBe(0);
+    expect(fetched).toBe(false);
+  });
+
+  it("accepts a one-record page and one-page limit", async () => {
+    const { engine, connector, consent } = setup();
+    consent.grant(connector);
+    const report = await engine.sync(connector, {
+      timezone: "UTC",
+      now: clock,
+      pageSize: 1,
+      maxPages: 1,
+      mode: "backfill",
+      backfillFrom: "2025-06-01",
+    });
+    expect(report.error).toBeUndefined();
+    expect(report.pages).toBe(1);
+    expect(report.warnings).toContain("Stopped after 1 pages; run sync again to continue.");
+  });
+
   it("ingests, normalises and validates once consent is granted", async () => {
     const { engine, connector, consent, store } = setup();
     consent.grant(connector);

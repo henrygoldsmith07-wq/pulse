@@ -102,11 +102,20 @@ export function parseJsonRecords(text: string): TabularRow[] {
     if (!Array.isArray(parsed)) throw new Error("Expected a JSON array of objects");
     return parsed.map(asRow);
   }
-  return trimmed
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => asRow(JSON.parse(line)));
+  const lines = trimmed.split("\n");
+  const rows: TabularRow[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = (lines[index] ?? "").trim();
+    if (!line) continue;
+    try {
+      rows.push(asRow(JSON.parse(line)));
+    } catch (error) {
+      // NDJSON is line-addressable, so say which line failed instead of
+      // leaving the user to hunt for a stray comma across their paste.
+      throw new Error(`Line ${index + 1}: ${(error as Error).message}`, { cause: error });
+    }
+  }
+  return rows;
 }
 
 function asRow(candidate: unknown): TabularRow {
